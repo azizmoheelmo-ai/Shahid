@@ -42,7 +42,7 @@ test('رصد الشهر: تقويم بأيامه، وعدد الحصص في كل
   assert.equal(c.days.daysIn, 30);
   assert.equal(c.days.firstDow, 2, '1 سبتمبر 2026 ثلاثاء');
   assert.deepEqual(J(c.days.counts), { 1: 2, 3: 1 });
-  assert.match(c.caption, /3 حصة مرصودة في 2 يومًا/);
+  assert.match(c.caption, /^3 حصص مرصودة في يومين$/);
 });
 
 test('المتابعة: لا اسم طالب أبدًا في البطاقة (حتى لو أظهره المعلم في النص)', () => {

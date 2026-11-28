@@ -1498,7 +1498,7 @@ function buildFollowupShahidDraft(opts){
     if(seen.has(k)) return false;
     seen.add(k);
     return true;
-  }).map(a => `${FOLLOWUP_ACTIONS[a.action_type] || 'إجراء'}${a.note ? ' — ' + a.note : ''} (${a.action_date})`);
+  }).map(a => `${FOLLOWUP_ACTIONS[a.action_type] || 'إجراء'}${a.note ? ' — ' + a.note : ''} (${shahidDateText(a.action_date)})`);
 
   let quant;
   if(group){
@@ -1519,7 +1519,7 @@ function buildFollowupShahidDraft(opts){
     title: (group ? 'متابعة جماعية: ' : 'متابعة طالب: ') + f0.reason_text,
     classLabel: section,
     date: closed,
-    description: `رصدتُ لدى ${who}: ${f0.reason_text}. فتحتُ متابعة في ${opened} وأغلقتها في ${closed}.`,
+    description: `رصدتُ لدى ${who}: ${f0.reason_text}. فتحتُ متابعة في ${shahidDateText(opened)} وأغلقتها في ${shahidDateText(closed)}.`,
     goal: (group ? 'لمجموعة من الطلاب: ' : '') + (FOLLOWUP_SHAHID_GOALS[f0.reason_type] || FOLLOWUP_SHAHID_GOALS.other),
     steps,
     quant,

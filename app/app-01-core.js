@@ -266,6 +266,26 @@ function arabicCountPhrase(n, forms){
   return tpl.replace('{n}', String(n));
 }
 
+/* تاريخ داخل نص الشاهد: «24/11/2026». صيغة 2026-11-24 تنقلب وتنكسر بين السطرين وسط النص
+   العربي (والشاهد يصل للمقيّم وملف PDF)؛ الأرقام بالشرطة المائلة تبقى كتلة واحدة صحيحة الاتجاه */
+function shahidDateText(iso){
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  return m ? Number(m[3]) + '/' + Number(m[2]) + '/' + m[1] : String(iso || '');
+}
+
+/* صيغ العدد والمعدود لنصوص الشواهد المولَّدة (arabicCountPhrase) */
+const SHAHID_COUNT_FORMS = {
+  replies: { one: 'ردّ واحد', two: 'ردّان', few: '{n} ردود', many: '{n} ردًا' },
+  validReplies: { one: 'ردّ واحد صالح', two: 'ردّان صالحان', few: '{n} ردود صالحة', many: '{n} ردًا صالحًا' },
+  links: { one: 'رابط واحد', two: 'رابطين', few: '{n} روابط', many: '{n} رابطًا' },
+  personalLinks: { one: 'رابط شخصي واحد', two: 'رابطين شخصيين', few: '{n} روابط شخصية', many: '{n} رابطًا شخصيًا' },
+  questions: { one: 'سؤال واحد', two: 'سؤالان', few: '{n} أسئلة', many: '{n} سؤالًا' },
+  lessons: { one: 'حصة واحدة', two: 'حصتان', few: '{n} حصص', many: '{n} حصة' },
+  days: { one: 'يوم واحد', two: 'يومين', few: '{n} أيام', many: '{n} يومًا' },
+  schoolDays: { one: 'يوم دراسي واحد', two: 'يومين دراسيين', few: '{n} أيام دراسية', many: '{n} يومًا دراسيًا' },
+  sections: { one: 'شعبة واحدة', two: 'شعبتين', few: '{n} شعب', many: '{n} شعبة' }
+};
+
 /* تحذير المعلم قبل مغادرة الصفحة بتعديلات غير محفوظة، أو أثناء عملية طباعة/تصدير لم تكتمل بعد */
 window.addEventListener('beforeunload', (e) => {
   const hasUnsavedForm = formDirty && document.getElementById('formView').style.display !== 'none';

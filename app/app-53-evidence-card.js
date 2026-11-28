@@ -83,7 +83,7 @@ function evidenceCardSurvey(o){
   const items = (o.analysis && o.analysis.items) || [];
   const rows = items.filter(a => a.type === 'rating' && a.avg != null)
     .map(a => ({ label: a.label, value: (Math.round(a.avg * 10) / 10).toFixed(1) + ' من 5', pct: evcPct(a.avg, 5) }));
-  return { title: 'استبانة رضا: ' + o.title, sub: '', kind: 'bars', caption: `${(o.analysis && o.analysis.valid) || 0} ردًا (بلا أسماء أصحابها)`, rows: rows.slice(0, EVC_MAX_ROWS) };
+  return { title: 'استبانة رضا: ' + o.title, sub: '', kind: 'bars', caption: `${arabicCountPhrase((o.analysis && o.analysis.valid) || 0, SHAHID_COUNT_FORMS.replies)} (بلا أسماء أصحابها)`, rows: rows.slice(0, EVC_MAX_ROWS) };
 }
 
 /* رصد شهر: تقويم الشهر، واليوم المرصود مظلّل */
@@ -96,7 +96,7 @@ function evidenceCardLessons(o){
   (o.lessons || []).forEach(l => { const d = Number(String(l.lesson_date || '').slice(8, 10)); if(d) counts[d] = (counts[d] || 0) + 1; });
   return {
     title: 'رصد الحصص — ' + (typeof inboxMonthLabel === 'function' ? inboxMonthLabel(o.month) : o.month), sub: '', kind: 'calendar',
-    caption: `${(o.lessons || []).length} حصة مرصودة في ${Object.keys(counts).length} يومًا`,
+    caption: `${arabicCountPhrase((o.lessons || []).length, SHAHID_COUNT_FORMS.lessons)} مرصودة في ${arabicCountPhrase(Object.keys(counts).length, SHAHID_COUNT_FORMS.days)}`,
     days: { daysIn, firstDow, counts }
   };
 }
@@ -114,7 +114,7 @@ function evidenceCardFollowup(o){
 /* خطة درس: خطواتها كما خُطّطت (لا أرقام في الخطة) */
 function evidenceCardPlan(o){
   const steps = (o.steps || []).filter(s => typeof s === 'string' && s.trim()).slice(0, EVC_MAX_ROWS);
-  return { title: 'خطة درس: ' + o.title, sub: o.sectionLabel || '', kind: 'list', caption: o.date ? 'موعد التنفيذ ' + o.date : '', items: steps.length ? steps : ['(لا خطوات مسجّلة في الخطة)'] };
+  return { title: 'خطة درس: ' + o.title, sub: o.sectionLabel || '', kind: 'list', caption: o.date ? 'موعد التنفيذ ' + shahidDateText(o.date) : '', items: steps.length ? steps : ['(لا خطوات مسجّلة في الخطة)'] };
 }
 
 /* حصة برنامج: تقدّم البرنامج بعد هذه الحصة */

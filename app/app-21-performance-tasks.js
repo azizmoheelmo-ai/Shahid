@@ -964,7 +964,7 @@ function buildTaskShahidDraft(o){
     steps: [
       `تصميم المهمة وتحديد درجتها (${formatScore(max)})`,
       groupNos.length ? `توزيع ${who} على ${groupsPhrase}` : `تكليف ${who} بأسمائهم`,
-      t.due_date ? `تحديد موعد التسليم ${t.due_date}` : null,
+      t.due_date ? `تحديد موعد التسليم ${shahidDateText(t.due_date)}` : null,
       'رصد درجات المهمة وتحليل توزيعها'
     ].filter(Boolean),
     quant,

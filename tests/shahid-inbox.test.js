@@ -449,8 +449,10 @@ test('buildLessonsMonthShahidDraft: أرقام الرصد فقط، بلا إجر
     { section_id: 'A', lesson_date: '2026-09-01' }, { section_id: 'A', lesson_date: '2026-09-02' }, { section_id: 'B', lesson_date: '2026-09-02' }
   ], sectionLabel: id => 'ش' + id });
   assert.match(d.title, /سبتمبر 2026/);
-  assert.match(d.description, /3 حصة.*في 2 يومًا.*2 شعب/);
-  assert.match(d.quant, /شA: 2 حصة/);
+  assert.match(d.description, /رصدتُ 3 حصص .*في يومين دراسيين ولـشعبتين\./);
+  assert.match(d.quant, /^3 حصص مرصودة في يومين/);
+  assert.match(d.quant, /شA: حصتان/);
+  assert.doesNotMatch(d.description + d.quant + d.sourceNote, /\d+ (حصة|يومًا|شعب)\b/, 'لا «3 حصة» ولا «2 يومًا»');
   assert.equal(d.date, '2026-09-02');
   assert.equal(d.steps.length, 0);
 });
@@ -482,7 +484,7 @@ test('buildSurveyShahidDraft: من التحليل نفسه (svAnalyze)، وال�
     { id: 'q1', type: 'rating', label: 'التواصل', n: 6, avg: 4.5 }, { id: 'q2', type: 'rating', label: 'الواجبات', n: 6, avg: 3.2 }] };
   const d = app.buildSurveyShahidDraft({ campaign: { title: 'رضا الفصل الأول', audience: 'guardian', questions }, analysis: an, sent: 20, sections: 2, date: '2026-10-05' });
   assert.equal(d.elementKey, 'التفاعل مع أولياء الأمور');
-  assert.match(d.quant, /6 ردًا من 20 رابطًا أُرسل \(30%\)/);
+  assert.match(d.quant, /6 ردود من 20 رابطًا أُرسلت \(30%\)/);
   assert.match(d.quant, /التواصل: 4.5 من 5/);
   assert.match(d.reflection, /«الواجبات» \(3.2 من 5\)/);
   assert.match(d.description, /لا تُربط بأسماء/);
@@ -921,4 +923,54 @@ test('الصور: نتيجة حفظ مجهولة (ضاع الرد وتعذّر �
   await openTaskSheet(app2);
   await runInAppContext(app2, `inboxSheet.files.push({ name: 'bad.jpg', type: 'image/jpeg', size: 1 }, { name: 'slow.jpg', type: 'image/jpeg', size: 1 }); document.getElementById('inboxQual').value = 'أثر'; inboxSave()`);
   assert.equal(removed2.length, 1, 'الرفع المتأخر حُذف بعد اكتماله');
+});
+
+/* ============ المكاسب السريعة (2026-11-28): نصوص الورقة والقائمة ============ */
+
+test('الورقة: مثال الأثر خاص بكل نوع، والأثر الكمي ظاهر افتراضيًا، وإبراز البطاقة = مُرفقة، و«أخفِه» محايد', async () => {
+  const app = inboxApp(SEED(), []);
+  await openTaskSheet(app);
+  const html0 = runInAppContext(app, `document.getElementById('inboxBody').innerHTML`);
+  assert.ok(html0.includes(`placeholder="${runInAppContext(app, 'INBOX_QUAL_HINTS.task')}"`), 'مثال المهمة');
+  assert.doesNotMatch(html0, /تفاعل الطلاب أكثر/);
+  const types = ['lesson_plan', 'program_session', 'task', 'followup', 'survey', 'lessons_month', 'test_analysis', 'rubric_test'];
+  assert.ok(types.every(t => runInAppContext(app, `typeof INBOX_QUAL_HINTS[${JSON.stringify(t)}] === 'string'`)), 'مثال لكل مصدر');
+  const html = runInAppContext(app, `document.getElementById('inboxBody').innerHTML`);
+  assert.match(html, /<small>الأثر الكمي<\/small>/, 'أقوى دليل ظاهر بلا ضغط');
+  assert.match(html, /class="tlx-chip is-on"[^>]*onclick="inboxToggleCard\(\)">✓ بطاقة الدليل/, 'المُبرز = المُرفق، كزر التقرير');
+  assert.match(html, /id="inboxHideBtn" class="tlx-mi"/);
+  assert.doesNotMatch(html, /id="inboxHideBtn" class="tlx-mi is-danger"/, 'الإخفاء يُستعاد — ليس أحمر');
+  runInAppContext(app, `inboxToggleCard()`);
+  assert.match(runInAppContext(app, `document.getElementById('inboxBody').innerHTML`), /class="tlx-chip"[^>]*onclick="inboxToggleCard\(\)">أرفق بطاقة الدليل/);
+});
+
+test('القائمة: النقص يُكتب بجانب عنصره («ينقصه 3 شواهد») بلا شارة غامضة، والحالة الفارغة تذكر كل المصادر', () => {
+  const app = inboxApp(SEED(), []);
+  const row = runInAppContext(app, `inboxRowHtml({ type: 'task', title: 'مهمة', sub: 'س', date: null, elementKey: 'تنوع أساليب التقويم', gap: 3 }, 0)`);
+  assert.match(row, /تنوع أساليب التقويم — ينقصه 3 شواهد/);
+  assert.doesNotMatch(row, /tlx-pill/);
+  assert.match(runInAppContext(app, `inboxRowHtml({ type: 'task', title: 'مهمة', sub: 'س', date: null, elementKey: 'تنوع أساليب التقويم', gap: 1 }, 0)`), /ينقصه شاهد واحد/);
+  assert.doesNotMatch(runInAppContext(app, `inboxRowHtml({ type: 'task', title: 'م', sub: 'س', date: null, elementKey: 'تنوع أساليب التقويم', gap: 0 }, 0)`), /ينقصه/);
+  runInAppContext(app, `inboxItems = []; inboxHidden = []; renderInboxList();`);
+  const empty = runInAppContext(app, `document.getElementById('inboxBody').innerHTML`);
+  assert.match(empty, /استبانات الرضا/);
+  assert.match(empty, /رصد الحصص/);
+  assert.match(empty, /تحليل نتائج اختباراتك/);
+});
+
+test('«تعديل كامل» مع صور أو بطاقة: تأكيد قبل الانتقال، والرفض يُبقي الورقة كما هي', async () => {
+  const app = inboxApp(SEED(), []);
+  await openTaskSheet(app);
+  runInAppContext(app, `window.__asked = []; showConfirm = async (m) => { window.__asked.push(m); return false; };
+    openShahidDraftFromTask = async () => { window.__opened = true; };`);
+  await runInAppContext(app, `inboxOpenFullForm()`);
+  assert.equal(runInAppContext(app, 'window.__asked.length'), 1);
+  assert.match(runInAppContext(app, 'window.__asked[0]'), /لا تنتقل للنموذج الكامل/);
+  assert.equal(runInAppContext(app, 'window.__opened === true'), false, 'لا انتقال بلا موافقة');
+  assert.ok(runInAppContext(app, 'inboxSheet !== null && inboxBusy === false'));
+  /* بلا صور ولا بطاقة: لا سؤال */
+  runInAppContext(app, `inboxSheet.cardOn = false;`);
+  await runInAppContext(app, `inboxOpenFullForm()`);
+  assert.equal(runInAppContext(app, 'window.__asked.length'), 1);
+  assert.equal(runInAppContext(app, 'window.__opened === true'), true);
 });
