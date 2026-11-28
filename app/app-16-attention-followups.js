@@ -1552,6 +1552,7 @@ async function openShahidDraftFromFollowups(followupIds, groupId, forceShowNames
     const q = sb.from('classroom_followups').select('*').eq('teacher_id', uid).eq('status', 'closed');
     const { data: fus, error } = groupId ? await q.eq('group_id', groupId) : await q.in('id', followupIds);
     if(error || !(fus || []).length){ showToast('تعذّر تحميل المتابعة', 'error'); return; }
+    if(fus.some(f => f.shahid_id)){ showToast(SHAHID_DUP_MSG, 'error'); return; }
     const { data: actions } = await sb.from('classroom_followup_actions').select('action_type, note, action_date')
       .eq('teacher_id', uid).in('followup_id', fus.map(f => f.id)).order('action_date', { ascending: true });
     const draft = buildFollowupShahidDraft({
@@ -1562,7 +1563,7 @@ async function openShahidDraftFromFollowups(followupIds, groupId, forceShowNames
     });
     closeCrmModal();
     startNewShahid();
-    followupShahidContext = { followupIds: fus.map(f => f.id) };
+    followupShahidContext = { followupIds: fus.map(f => f.id), groupId: fus[0].group_id || null };
     document.getElementById('mLesson').value = draft.title;
     document.getElementById('mClass').value = draft.classLabel;
     document.getElementById('mDate').value = draft.date;

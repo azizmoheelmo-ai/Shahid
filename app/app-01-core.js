@@ -207,6 +207,20 @@ let planShahidContext = null; // { planId } لو الشاهد الحالي تو�
 let followupShahidContext = null; // { followupIds } لو الشاهد الحالي مسودة من متابعة انتهت بتحسّن (إدارة الصف)
 let taskShahidContext = null; // { taskId } لو الشاهد الحالي مسودة من مهمة أدائية (إدارة الصف)
 
+/* العمل الواحد لا يُوثَّق بشاهدين (قرار المستخدم 2026-11-28) — رسالة المنع موحّدة بكل المسارات */
+const SHAHID_DUP_MSG = 'هذا العمل موثّق بشاهد من قبل، والعمل الواحد لا يُوثَّق مرتين حتى لا يُحسب لك مكررًا عند المقيّم. لتعديله افتح شاهده من «شواهدي»، أو احذفه أولًا إن أردت توثيقه من جديد.';
+
+/* مرجع العمل الذي يوثّقه النموذج (نفس مفاتيح «أعمال تنتظر التوثيق»): الفهرس الفريد (user_id, source_ref)
+   يرفض شاهدًا ثانيًا للعمل نفسه من أي شاشة أو جهاز. null = شاهد عادي بلا عمل */
+function shahidContextSourceRef(){
+  let ref = null;
+  if(programSessionContext) ref = `program:${programSessionContext.programId}:${programSessionContext.sessionNo}:${programSessionContext.sectionId || '-'}`;
+  else if(planShahidContext) ref = 'plan:' + planShahidContext.planId;
+  else if(taskShahidContext) ref = 'task:' + taskShahidContext.taskId;
+  else if(followupShahidContext) ref = 'followup:' + (followupShahidContext.groupId || (followupShahidContext.followupIds || [])[0]);
+  return ref && /^[a-z_]{2,20}:[A-Za-z0-9:-]{1,100}$/.test(ref) ? ref : null;
+}
+
 /* ============ حالة "جاري تصدير/طباعة" موحّدة لكل أزرار الطباعة والتصدير ============ */
 /* عدّاد لا قيمة منطقية — نظريًا قد تكون أكثر من عملية شغّالة معًا. تُستخدم
    لإبقاء الزر المضغوط معطّلاً وبنص "جارٍ التجهيز..." طوال مدة العملية
@@ -429,7 +443,7 @@ function collectFormDraft(){
        فيبقى العمل «ينتظر التوثيق» ويُوثَّق مرة ثانية (مراجعة أعمال تنتظر التوثيق) */
     plan_ctx: planShahidContext ? { planId: planShahidContext.planId } : null,
     task_ctx: taskShahidContext ? { taskId: taskShahidContext.taskId } : null,
-    followup_ctx: followupShahidContext ? { followupIds: (followupShahidContext.followupIds || []).slice() } : null,
+    followup_ctx: followupShahidContext ? { followupIds: (followupShahidContext.followupIds || []).slice(), groupId: followupShahidContext.groupId || null } : null,
     /* مرجع عمل من «أعمال تنتظر التوثيق» (app-51): يُحفظ مع المسودة كي لا يُفقد بعد إعادة تحميل الصفحة
        فيُحفظ الشاهد بلا مرجع ويُقترح العمل نفسه ثانية */
     inbox_ref: (typeof inboxRefContext !== 'undefined' && inboxRefContext) ? inboxRefContext : null,
@@ -550,7 +564,7 @@ function applyDraft(d){
   planShahidContext = pc && draftIdOk(pc.planId) ? { planId: pc.planId } : null;
   taskShahidContext = tc && draftIdOk(tc.taskId) ? { taskId: tc.taskId } : null;
   const fIds = fc && Array.isArray(fc.followupIds) ? fc.followupIds.filter(draftIdOk).slice(0, 200) : [];
-  followupShahidContext = fIds.length ? { followupIds: fIds } : null;
+  followupShahidContext = fIds.length ? Object.assign({ followupIds: fIds }, draftIdOk(fc.groupId) ? { groupId: fc.groupId } : {}) : null;
   if(typeof inboxRefContext !== 'undefined'){
     const r = d.inbox_ref;
     inboxRefContext = (!editingId && r && typeof r.sourceRef === 'string' && /^[a-z_]{2,20}:[A-Za-z0-9:-]{1,100}$/.test(r.sourceRef)
@@ -561,8 +575,9 @@ function applyDraft(d){
   formDirty = true;
 }
 
-/* هل ما زال عمل المسودة المستعادة بلا شاهد؟ (تصفية المعلم صراحةً — CLAUDE.md §1)
-   تعذّر التحقق (شبكة) = نُبقي الربط كما هو */
+/* هل ما زال عمل النموذج (خطة/مهمة/متابعة/حصة برنامج) بلا شاهد؟ يُستدعى عند استعادة مسودة
+   وقبل كل حفظ شاهد جديد (saveShahid). تصفية المعلم صراحةً (CLAUDE.md §1).
+   تعذّر التحقق (شبكة) = نكمل، والفهرس الفريد على المرجع حارس ثانٍ */
 async function draftWorkStillPending(){
   if(!currentUser) return true;
   const uid = currentUser.id;
@@ -578,6 +593,14 @@ async function draftWorkStillPending(){
     if(followupShahidContext){
       const { data, error } = await sb.from('classroom_followups').select('shahid_id').eq('teacher_id', uid).in('id', followupShahidContext.followupIds);
       if(!error && (!(data || []).length || data.some(x => x.shahid_id))) return false;
+    }
+    if(programSessionContext){
+      const { data, error } = await sb.from('activity_programs').select('sessions').eq('user_id', uid).eq('id', programSessionContext.programId).maybeSingle();
+      if(!error && data){
+        const ses = (data.sessions || []).find(x => x.session_no === programSessionContext.sessionNo);
+        const sec = programSessionContext.sectionId;
+        if(ses && (sec ? !!(ses.section_status && ses.section_status[sec] && ses.section_status[sec].done) : !!ses.done)) return false;
+      }
     }
   } catch(e){ /* غير حرج */ }
   return true;
@@ -614,7 +637,7 @@ async function offerDraftRestore(){
     /* العمل المرتبط (خطة/مهمة/متابعة) ربما وُثّق من مكان آخر أو حُذف بعد حفظ المسودة:
        لا نربط الشاهد الجديد به (كان يكتب فوق ربط الشاهد الأول) — يُستعاد شاهدًا عاديًا */
     if(!(await draftWorkStillPending())){
-      planShahidContext = null; taskShahidContext = null; followupShahidContext = null;
+      planShahidContext = null; taskShahidContext = null; followupShahidContext = null; programSessionContext = null;
       if(typeof inboxRefContext !== 'undefined') inboxRefContext = null;
       showToast('العمل المرتبط بهذه المسودة وُثّق من قبل أو لم يعد موجودًا — استُعيدت كشاهد عادي', 'error');
     }
