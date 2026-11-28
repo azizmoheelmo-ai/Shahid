@@ -34,6 +34,22 @@ const SOURCE_LABELS = Object.freeze({
 
 const defaultLimiter = createFailureLimiter();
 
+/* مطابقة لـSTANDALONE_ROLES وcomputeEffectiveElements بـapp-01 (اختبار يتحقق): عناصر حساب بحسب دوره/تكليفه */
+const STANDALONE_ROLES = ['vice_principal', 'school_principal', 'student_counselor', 'lab_technician'];
+function computeEffectiveElements(rawElements, forDutyType){
+  const duty = forDutyType || 'none';
+  if(STANDALONE_ROLES.includes(duty)){
+    return (rawElements || []).filter(el => el.required_duty_type === duty);
+  }
+  const hasDuty = duty !== 'none';
+  return (rawElements || [])
+    .filter(el => !STANDALONE_ROLES.includes(el.required_duty_type) && (!el.required_duty_type || el.required_duty_type === duty))
+    .map(el => {
+      const w = (hasDuty && el.weight_with_duty != null) ? el.weight_with_duty : el.weight;
+      return Object.assign({}, el, { weight: w });
+    });
+}
+
 /* نفس getCycleYear بالتطبيق (app-04): الدورة تبدأ أغسطس */
 function cycleYearOf(iso){
   const d = new Date(iso);
@@ -68,7 +84,7 @@ async function resolvePortfolio(code, supabase, now){
   const share = s.data;
   if(!share || !share.teacher_id || !share.cycle_year) return { ok: false };
   if(!(new Date(share.expires_at).getTime() > (now || Date.now()))) return { ok: false };
-  const p = await supabase.from('profiles').select('disabled').eq('id', share.teacher_id).maybeSingle();
+  const p = await supabase.from('profiles').select('disabled, duty_type').eq('id', share.teacher_id).maybeSingle();
   if(p.error) throw p.error;
   if(p.data && p.data.disabled) return { ok: false };
   const [inYear, noYear, els] = await Promise.all([
@@ -78,7 +94,7 @@ async function resolvePortfolio(code, supabase, now){
     /* شواهد قديمة بلا دورة مخزّنة: تُحسب دورتها من تاريخها كما يفعل التطبيق */
     supabase.from('shawahid').select(COLS).eq('user_id', share.teacher_id).is('cycle_year', null)
       .order('created_at', { ascending: false }).limit(MAX_ROWS + 1),
-    supabase.from('performance_elements').select('key, label, sort_order').order('sort_order', { ascending: true })
+    supabase.from('performance_elements').select('key, label, sort_order, weight, weight_with_duty, required_duty_type').order('sort_order', { ascending: true })
   ]);
   if(inYear.error) throw inYear.error;
   if(noYear.error) throw noYear.error;
@@ -86,30 +102,63 @@ async function resolvePortfolio(code, supabase, now){
   const rows = (inYear.data || []).concat((noYear.data || []).filter(r => cycleYearOf(r.lesson_date || r.created_at) === share.cycle_year))
     .filter(r => r && r.user_id === share.teacher_id) /* دفاع إضافي: لا صف لغير صاحب الرابط مهما حدث بالاستعلام */
     .sort((a, b) => dateKey(b).localeCompare(dateKey(a)));
-  return { ok: true, share, rows: rows.slice(0, MAX_ROWS), truncated: rows.length > MAX_ROWS, elements: els.error ? [] : (els.data || []) };
+  /* عناصر المعلم وحده بأوزانها (نفس computeEffectiveElements بالتطبيق — الجدول يجمع عناصر كل الأدوار) */
+  const elements = els.error ? [] : computeEffectiveElements(els.data || [], (p.data && p.data.duty_type) || 'none');
+  return { ok: true, share, rows: rows.slice(0, MAX_ROWS), truncated: rows.length > MAX_ROWS, elements };
 }
 
-const CSS = ':root{--navy:#1B3245;--gold:#A9852E;--gold-text:#876A25;--paper:#F7F5F0;--card:#fff;--line:#D8D2C4;--ink:#232323;--muted:#6B6659;'
-  + '--ok:#2F6B4F;--ok-bg:#E7F0EA;--divider:#EEE9DF;--icon-bg:#F1ECDF;--body:#4A4539}'
-  + '*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;line-height:1.8}'
-  + 'main{max-width:760px;margin:0 auto;padding:16px 16px 40px}'
-  + '.hero{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:12px}'
-  + '.hero h1{margin:0;font-size:1.25rem;color:var(--navy)}.hero p{margin:2px 0 0;font-size:.9rem;color:var(--muted)}'
-  + '.ro{display:inline-block;margin-top:8px;font-size:.78rem;font-weight:700;color:var(--ok);background:var(--ok-bg);border-radius:999px;padding:2px 10px}'
-  + '.sum{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:16px}'
-  + '.sum a{display:flex;justify-content:space-between;gap:10px;padding:9px 14px;border-bottom:1px solid var(--divider);color:var(--navy);text-decoration:none;font-weight:600;font-size:.92rem}'
-  + '.sum a:last-child{border-bottom:0}.sum b{flex:none;min-width:28px;text-align:center;background:var(--icon-bg);border-radius:6px;font-size:.85rem}'
-  + 'h2{font-size:1.02rem;color:var(--navy);margin:22px 2px 8px;scroll-margin-top:10px}'
-  + '.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:10px}'
+const CSS = ':root{--navy:#1B3245;--navy2:#24465F;--gold:#A9852E;--gold-text:#876A25;--paper:#F4F1EA;--card:#fff;--line:#E4DDCF;--ink:#232323;--muted:#6B6659;'
+  + '--ok:#2F6B4F;--ok-bg:#E7F0EA;--divider:#F0EBE1;--icon-bg:#F1ECDF;--body:#4A4539;--warn:#A3402F;--warn-bg:#FBE9E5}'
+  + '*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--paper);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;line-height:1.8}'
+  + 'main{max-width:760px;margin:0 auto;padding:0 0 40px}.wrap{padding:0 14px}'
+  /* الغلاف */
+  + '.top{background:linear-gradient(160deg,var(--navy) 0%,var(--navy2) 100%);color:#fff;padding:20px 18px 54px;border-radius:0 0 26px 26px}'
+  + '.brand{display:flex;align-items:center;gap:10px;margin-bottom:14px}.brand img{height:42px;width:auto;background:#fff;border-radius:10px;padding:4px 6px}'
+  + '.brand span{font-size:.78rem;color:#B9C8D5;line-height:1.5}'
+  + '.top h1{margin:0;font-size:1.35rem;line-height:1.45;overflow-wrap:anywhere}.top .who{margin:4px 0 0;color:#D6E0E8;font-size:.9rem}'
+  + '.tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}.tags span{font-size:.74rem;font-weight:700;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.18);border-radius:99px;padding:3px 10px}'
+  + '.tags span.ok{background:#DDEFE4;color:#1F5A3E;border-color:#DDEFE4}'
+  + '.stat{margin:-38px 0 14px;background:var(--card);border:1px solid var(--line);border-radius:18px;box-shadow:0 8px 22px rgba(27,50,69,.10);padding:14px 6px;display:grid;grid-template-columns:repeat(3,1fr);text-align:center}'
+  + '.stat div+div{border-inline-start:1px solid var(--divider)}.stat b{display:block;font-size:1.3rem;color:var(--navy);line-height:1.3}.stat small{font-size:.74rem;color:var(--muted);font-weight:600}.stat .g b{color:var(--ok)}'
+  + '.note{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 14px;font-size:.85rem;color:var(--muted);margin-bottom:12px}'
+  /* الفهرس */
+  + '.idx-h{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:6px 4px 8px}.idx-h b{color:var(--navy);font-size:1rem}.idx-h small{color:var(--muted);font-size:.78rem}'
+  + '.idx{background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden}'
+  + '.it{display:grid;grid-template-columns:34px 1fr auto;gap:10px;align-items:center;padding:11px 12px;text-decoration:none;border-bottom:1px solid var(--divider)}.it:last-child{border-bottom:0}'
+  + '.n{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:.82rem;background:#EEF2F5;color:var(--navy)}'
+  + '.t{min-width:0}.t span{display:block;color:var(--navy);font-weight:700;font-size:.9rem;line-height:1.45;overflow-wrap:anywhere}.t em{font-style:normal;font-size:.72rem;color:#8A8270;font-weight:600}'
+  + '.mini{height:4px;border-radius:9px;background:#EFEAE0;margin-top:5px;overflow:hidden}.mini i{display:block;height:100%;background:var(--ok);border-radius:9px}'
+  + '.c{min-width:44px;text-align:center;font-weight:800;color:var(--navy);font-size:.95rem;line-height:1.3}.c small{display:block;font-size:.62rem;color:#8A8270;font-weight:600}'
+  + '.it.z .n{background:var(--warn-bg);color:var(--warn)}.it.z .t span{color:var(--warn)}.it.z .c{color:var(--warn);font-size:.72rem}'
+  + '.go{margin:12px 0 0;display:block;text-align:center;background:var(--navy);color:#fff;border-radius:14px;padding:11px;font-weight:800;text-decoration:none;font-size:.92rem}'
+  /* أقسام العناصر: رأس وشريط ثابتان داخل القسم (بلا سكربت) */
+  + '.sec{position:relative;margin-top:18px;scroll-margin-top:0}.sb{position:relative}'
+  + '.sh{position:sticky;top:0;z-index:3;background:var(--paper);padding:8px 0 6px}'
+  + '.sh-in{display:flex;align-items:center;gap:10px;background:var(--navy);color:#fff;border-radius:14px;padding:10px 12px;box-shadow:0 6px 14px rgba(27,50,69,.18)}'
+  + '.sh-in .n{background:#fff;color:var(--navy);width:40px;height:40px;font-size:.76rem;flex:none}'
+  + '.sh-in h2{margin:0;font-size:.95rem;line-height:1.45;color:#fff;overflow-wrap:anywhere}.sh-in small{font-size:.74rem;color:#C9D4DE}'
+  + '.sec.z .sh-in{background:var(--warn)}.sec.z .sh-in small{color:#F6D9D2}'
+  + '.empty-sec{background:var(--card);border:1.5px dashed #E2B9AF;border-radius:16px;padding:16px;text-align:center;color:var(--warn);font-weight:700;font-size:.9rem}'
+  + '.empty-sec small{display:block;color:#8A8270;font-weight:500;font-size:.78rem}'
+  + '.fn{position:sticky;bottom:10px;z-index:3;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 20px rgba(27,50,69,.14);padding:6px;margin-top:10px}'
+  + '.fn a{text-decoration:none;font-size:.8rem;font-weight:800;color:var(--navy);padding:8px 10px;border-radius:12px;line-height:1.35;display:block;min-width:0}'
+  + '.fn a.nx{background:var(--navy);color:#fff;text-align:left}.fn a.pv{text-align:right}'
+  + '.fn a small{display:block;font-size:.66rem;font-weight:600;opacity:.78;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
+  + '.fn .mid{white-space:nowrap;font-size:.74rem;color:var(--muted);font-weight:800;text-align:center;padding:0 4px}'
+  /* بطاقة الشاهد */
+  + '.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px;margin-bottom:10px}'
   + '.card h3{margin:0;font-size:1rem;color:var(--navy);overflow-wrap:anywhere}.meta{font-size:.8rem;color:var(--muted)}'
   + '.src{display:inline-block;font-size:.78rem;color:var(--ok);background:var(--ok-bg);border-radius:999px;padding:1px 10px;margin:4px 0}'
   + '.f{margin-top:8px}.f small{display:block;font-size:.75rem;font-weight:700;color:var(--gold-text)}.f div,.f ol{font-size:.92rem;color:var(--body);white-space:pre-line;overflow-wrap:anywhere}'
   + '.f ol{margin:0;padding-inline-start:20px;white-space:normal}'
   + '.ph{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.ph img{width:150px;height:112px;object-fit:cover;border:1px solid var(--line);border-radius:8px;background:var(--paper)}'
   + '.doc{display:inline-block;margin-top:6px;font-size:.85rem;color:var(--navy)}'
-  + '.empty{text-align:center;color:var(--muted);padding:30px 10px}.foot{margin-top:24px;text-align:center;font-size:.78rem;color:var(--muted)}'
-  + '.center{text-align:center;padding-top:15vh}h2 .cnt{font-weight:400;color:var(--muted);font-size:.9rem}'
-  + '@media print{body{background:#fff}.card,.hero,.sum{break-inside:avoid}}';
+  + '.foot{margin-top:24px;text-align:center;font-size:.78rem;color:var(--muted)}'
+  + '.center{text-align:center;padding:15vh 16px 0}.center h1{color:var(--navy)}'
+  /* الطباعة/PDF: بلا عناصر ثابتة ولا أزرار تنقّل، وكل عنصر من صفحة جديدة */
+  + '@media print{body{background:#fff}html{scroll-behavior:auto}.top{border-radius:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
+  + '.sh,.fn{position:static}.fn,.go{display:none}.sh{padding-top:0}.sec{break-before:page}.card,.stat,.idx,.sh{break-inside:avoid}'
+  + '.sh-in,.it .n,.mini i{-webkit-print-color-adjust:exact;print-color-adjust:exact}}';
 
 function head(title, nonce){
   return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -126,6 +175,26 @@ function dateText(iso){
   return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
 }
 
+/* «24/11/2026م (14/6/1448هـ)» — مثل shahidDateText بالتطبيق؛ بيئة بلا تقويم أم القرى = الميلادي وحده */
+function dualDate(iso, gregOnly){
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  if(!m) return '';
+  const g = Number(m[3]) + '/' + Number(m[2]) + '/' + m[1];
+  if(gregOnly) return g;
+  try{
+    const parts = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', { day: 'numeric', month: 'numeric', year: 'numeric', timeZone: 'UTC' })
+      .formatToParts(new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12)));
+    const get = t => Number((parts.find(x => x.type === t) || {}).value);
+    const d = get('day'), mo = get('month'), y = get('year');
+    return d && mo && y > 1300 ? `${g}م (${d}/${mo}/${y}هـ)` : g;
+  } catch(e){ return g; }
+}
+
+/* «شاهد واحد/شاهدان/3 شواهد/11 شاهدًا» */
+function countShawahid(n){
+  return n === 1 ? 'شاهد واحد' : n === 2 ? 'شاهدان' : (n >= 3 && n <= 10 ? n + ' شواهد' : n + ' شاهدًا');
+}
+
 function field(label, text){
   return typeof text === 'string' && text.trim() ? `<div class="f"><small>${escapeHtml(label)}</small><div>${escapeHtml(text.trim())}</div></div>` : '';
 }
@@ -137,7 +206,7 @@ function cardHtml(r, prefix){
   const docs = files.filter(u => !isImagePath(u));
   const src = SOURCE_LABELS[r.source_type] ? SOURCE_LABELS[r.source_type] + (r.source_note ? ' — ' + r.source_note : '') : '';
   /* التاريخ داخل bdi باتجاه يسار-يمين فلا ينقلب وسط النص العربي */
-  const meta = [dateText(r.lesson_date) ? `<bdi dir="ltr">${escapeHtml(dateText(r.lesson_date))}</bdi>` : '',
+  const meta = [dualDate(r.lesson_date) ? escapeHtml(dualDate(r.lesson_date)) : '',
     r.class_name ? escapeHtml(String(r.class_name)) : '', r.ref_number ? 'الرقم المرجعي ' + escapeHtml(String(r.ref_number)) : ''].filter(Boolean).join(' · ');
   return `<article class="card"><h3>${escapeHtml(r.lesson_title || r.class_name || 'شاهد')}</h3>`
     + (meta ? `<div class="meta">${meta}</div>` : '')
@@ -150,33 +219,64 @@ function cardHtml(r, prefix){
     + '</article>';
 }
 
+/* اسم العنصر بلا «(10%)» إن خُزّن الوزن داخله */
+function elementName(label){
+  return String(label || '').replace(/\s*\(\s*\d+(?:\.\d+)?\s*%\s*\)\s*$/, '').trim();
+}
+
 function buildPortfolioPage(found, nonce, supabaseUrl){
   const prefix = photoPrefix(supabaseUrl);
   const rows = found.rows || [];
   const first = rows.find(r => r.teacher_name) || {};
-  const order = new Map((found.elements || []).map((e, i) => [e.key, i]));
+  /* كل عناصر المعلم بترتيبها — حتى التي بلا شاهد (قرار المستخدم 2026-11-28) — ثم أي عنصر في شواهده ليس منها */
   const groups = new Map();
+  (found.elements || []).forEach(e => groups.set(e.key, { label: elementName(e.label) || e.key, weight: e.weight, rows: [] }));
   rows.forEach(r => {
     const k = r.element_key || '';
-    if(!groups.has(k)) groups.set(k, { label: r.element_label || 'بلا عنصر', rows: [] });
+    if(!groups.has(k)) groups.set(k, { label: elementName(r.element_label) || 'بلا عنصر', weight: null, rows: [] });
     groups.get(k).rows.push(r);
   });
   groups.forEach(g => g.rows.sort((a, b) => String(a.lesson_date || a.created_at || '').localeCompare(String(b.lesson_date || b.created_at || ''))));
-  const sorted = [...groups.entries()].sort((a, b) => (order.has(a[0]) ? order.get(a[0]) : 999) - (order.has(b[0]) ? order.get(b[0]) : 999));
-  const sub = [first.school, first.subject].filter(Boolean).map(x => escapeHtml(x)).join(' — ');
-  const until = dateText(found.share.expires_at);
-  const hero = `<header class="hero"><h1>شواهد الأداء الوظيفي${first.teacher_name ? ' — ' + escapeHtml(first.teacher_name) : ''}</h1>`
-    + (sub ? `<p>${sub}</p>` : '')
-    + `<p>دورة الأداء ${escapeHtml(found.share.cycle_year)} · ${rows.length} ${rows.length === 1 ? 'شاهد' : (rows.length === 2 ? 'شاهدان' : 'شاهدًا')}</p>`
-    + `<span class="ro">للاطلاع فقط${until ? ` · متاح حتى <bdi dir="ltr">${escapeHtml(until)}</bdi>` : ''}</span></header>`;
-  if(!rows.length){
-    return head('شواهد الأداء الوظيفي', nonce) + `<body><main>${hero}<div class="empty">لا شواهد في هذه الدورة بعد.</div></main></body></html>`;
-  }
-  const cut = found.truncated ? `<p class="hero">تعرض الصفحة أحدث ${MAX_ROWS} شاهد في هذه الدورة؛ وما قبلها محفوظ عند المعلم.</p>` : '';
-  const sum = `<nav class="sum">${sorted.map(([, g], i) => `<a href="#e${i}"><span>${escapeHtml(g.label)}</span><b>${g.rows.length}</b></a>`).join('')}</nav>`;
-  const body = sorted.map(([, g], i) => `<section><h2 id="e${i}">${escapeHtml(g.label)} <span class="cnt">· ${g.rows.length}</span></h2>${g.rows.map(r => cardHtml(r, prefix)).join('')}</section>`).join('');
+  const list = [...groups.values()];
+  const N = list.length;
+  const covered = list.filter(g => g.rows.length).length;
+  const maxRows = Math.max(1, ...list.map(g => g.rows.length));
+  const lastIso = rows.map(r => String(r.lesson_date || r.created_at || '').slice(0, 10)).filter(Boolean).sort().pop() || '';
+  const until = found.share.expires_at ? dualDate(String(found.share.expires_at).slice(0, 10)) : '';
+  const weightTxt = w => (w === null || w === undefined || w === '' || !isFinite(Number(w))) ? '' : `الوزن ${Number(w)}%`;
+
+  const top = `<header class="top" id="top"><div class="brand"><img src="/moe-logo.png" alt="وزارة التعليم"><span>ملف شواهد الأداء الوظيفي<br>للاطلاع فقط</span></div>`
+    + `<h1>${escapeHtml(first.teacher_name || 'شواهد الأداء الوظيفي')}</h1>`
+    + ([first.school, first.subject].filter(Boolean).length ? `<p class="who">${[first.school, first.subject].filter(Boolean).map(x => escapeHtml(x)).join(' — ')}</p>` : '')
+    + `<div class="tags"><span>دورة الأداء ${escapeHtml(found.share.cycle_year)}</span>${until ? `<span class="ok">متاح حتى ${escapeHtml(until)}</span>` : ''}</div></header>`;
+  const stat = `<div class="stat"><div><b>${rows.length}</b><small>${rows.length === 1 ? 'شاهد' : (rows.length === 2 ? 'شاهدان' : 'شاهدًا')}</small></div>`
+    + `<div class="g"><b>${covered}/${N}</b><small>عنصرًا مغطّى</small></div>`
+    + `<div><b>${lastIso ? escapeHtml(dualDate(lastIso, true).replace(/\/\d{4}$/, '')) : '—'}</b><small>آخر شاهد</small></div></div>`;
+  const cut = found.truncated ? `<p class="note">تعرض الصفحة أحدث ${MAX_ROWS} شاهد في هذه الدورة؛ وما قبلها محفوظ عند المعلم.</p>` : '';
+  const idx = `<div class="idx-h" id="idx"><b>عناصر الأداء</b><small>المس العنصر للانتقال إليه</small></div><nav class="idx">`
+    + list.map((g, i) => {
+      const c = g.rows.length;
+      return `<a class="it${c ? '' : ' z'}" href="#e${i}"><span class="n">${i + 1}</span><span class="t"><span>${escapeHtml(g.label)}</span>`
+        + (weightTxt(g.weight) ? `<em>${weightTxt(g.weight)}</em>` : '')
+        + (c ? `<div class="mini"><i style="width:${Math.round(100 * c / maxRows)}%"></i></div>` : '')
+        + `</span><span class="c">${c ? c + '<small>' + (c === 1 ? 'شاهد' : (c === 2 ? 'شاهدان' : 'شواهد')) + '</small>' : 'لا شاهد'}</span></a>`;
+    }).join('') + `</nav>` + (N ? `<a class="go" href="#e0">ابدأ الاطلاع من العنصر الأول ←</a>` : '');
+
+  const body = list.map((g, i) => {
+    const c = g.rows.length;
+    const prev = list[i - 1], next = list[i + 1];
+    const sub = [weightTxt(g.weight), c ? countShawahid(c) : 'لا شاهد بعد'].filter(Boolean).join(' · ');
+    /* الرأس الثابت داخل .sb (الرأس + الشواهد) لا القسم كله: يُفلت قبل شريط التنقّل فلا يغطّيه */
+    return `<section class="sec${c ? '' : ' z'}" id="e${i}"><div class="sb"><div class="sh"><div class="sh-in"><span class="n">${i + 1}/${N}</span><div><h2>${escapeHtml(g.label)}</h2><small>${sub}</small></div></div></div>`
+      + (c ? g.rows.map(r => cardHtml(r, prefix)).join('') : '<div class="empty-sec">لم يُضف المعلم شاهدًا لهذا العنصر بعد<small>يُعرض لتكتمل صورة الملف</small></div>')
+      + `</div><nav class="fn"><a class="pv" href="${prev ? '#e' + (i - 1) : '#idx'}">${prev ? `→ السابق<small>${escapeHtml(prev.label)}</small>` : '↑ الفهرس<small>عناصر الأداء</small>'}</a>`
+      + `<span class="mid">${i + 1} من ${N}</span>`
+      + `<a class="nx" href="${next ? '#e' + (i + 1) : '#idx'}">${next ? `التالي ←<small>${escapeHtml(next.label)}</small>` : '↑ الفهرس<small>انتهت العناصر</small>'}</a></nav></section>`;
+  }).join('');
+
   return head('شواهد الأداء الوظيفي', nonce)
-    + `<body><main>${hero}${cut}${sum}${body}<p class="foot">أرسل المعلم هذا الرابط بنفسه، ويستطيع إلغاءه متى شاء.</p></main></body></html>`;
+    + `<body><main>${top}<div class="wrap">${stat}${cut}${rows.length ? '' : '<p class="note">لا شواهد في هذه الدورة بعد.</p>'}${idx}${body}`
+    + `<p class="foot">أرسل المعلم هذا الرابط بنفسه، ويستطيع إلغاءه متى شاء.</p></div></main></body></html>`;
 }
 
 function securityHeaders(res, nonce, supabaseUrl){
@@ -188,7 +288,7 @@ function securityHeaders(res, nonce, supabaseUrl){
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Content-Security-Policy', "default-src 'none'; "
-    + `style-src 'nonce-${nonce}'; ` + (imgOrigin ? `img-src ${imgOrigin}; ` : '')
+    + `style-src 'nonce-${nonce}'; ` + `img-src 'self'${imgOrigin ? ' ' + imgOrigin : ''}; `
     + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
 }
 
@@ -241,3 +341,6 @@ module.exports.photoPrefix = photoPrefix;
 module.exports.cycleYearOf = cycleYearOf;
 module.exports.SOURCE_LABELS = SOURCE_LABELS;
 module.exports.CODE_RE = CODE_RE;
+module.exports.computeEffectiveElements = computeEffectiveElements;
+module.exports.STANDALONE_ROLES = STANDALONE_ROLES;
+module.exports.dualDate = dualDate;
