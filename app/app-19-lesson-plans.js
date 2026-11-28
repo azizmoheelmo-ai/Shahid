@@ -248,6 +248,7 @@ function openLessonPlanView(id){
 function documentLessonPlan(id){
   const p = crmLessonPlans.find(x => x.id === id);
   if(!p) return;
+  if(p.shahid_id){ showToast(SHAHID_DUP_MSG, 'error'); return; }
   const tpl = p.template_name ? (SHAHID_TEMPLATES[p.element_key] || []).find(t => t.name === p.template_name) : null;
   const f = buildPlanShahidFields(p, tpl, localIsoDate());
   closeCrmModal();

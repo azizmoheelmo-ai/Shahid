@@ -805,7 +805,7 @@ test('مسودة النموذج تحفظ ربط الخطة/المهمة/المت
   const d = J(runInAppContext(app, 'collectFormDraft()'));
   assert.deepEqual(d.plan_ctx, { planId: 'p1' });
   assert.deepEqual(d.task_ctx, { taskId: 't1' });
-  assert.deepEqual(d.followup_ctx, { followupIds: ['f1', 'f2'] });
+  assert.deepEqual(d.followup_ctx, { followupIds: ['f1', 'f2'], groupId: null });
   assert.equal(d.program_section_id, 'S');
 
   runInAppContext(app, `planShahidContext = null; taskShahidContext = null; followupShahidContext = null; programSessionContext = null;
@@ -1040,4 +1040,55 @@ test('بعد الحفظ: يبقى المعلم في موضعه بالقائمة�
   assert.equal(runInAppContext(app, `inboxItems.find(i => i.key === 'plan:p1').gap`), 2, 'خطة نفس العنصر: ينقصه 3 ← 2');
   assert.ok(!log.slice(before).some(l => l.op === 'select' && l.table === 'lesson_plans'), 'لا إعادة تحميل للقائمة');
   assert.equal(J(runInAppContext(app, 'window.__scroll')).pop(), 640, 'نفس الموضع');
+});
+
+/* ============ العمل الواحد لا يُوثَّق مرتين — من أي شاشة (2026-11-28) ============ */
+
+test('مرجع العمل من سياق النموذج: نفس مفاتيح «أعمال تنتظر التوثيق» لكل مسار', () => {
+  const app = loadApp({ currentUser: { id: 'u1' } });
+  const ref = ctx => runInAppContext(app, `programSessionContext = null; planShahidContext = null; taskShahidContext = null; followupShahidContext = null; ${ctx}; shahidContextSourceRef()`);
+  assert.equal(ref(''), null, 'شاهد عادي بلا عمل');
+  assert.equal(ref(`planShahidContext = { planId: 'p1' }`), 'plan:p1');
+  assert.equal(ref(`taskShahidContext = { taskId: 't1' }`), 'task:t1');
+  assert.equal(ref(`followupShahidContext = { followupIds: ['f1', 'f2'], groupId: 'g1' }`), 'followup:g1', 'الجماعية بمعرّف مجموعتها');
+  assert.equal(ref(`followupShahidContext = { followupIds: ['f1'] }`), 'followup:f1');
+  assert.equal(ref(`programSessionContext = { programId: 'PR', sessionNo: 2, sectionId: 'S' }`), 'program:PR:2:S');
+  assert.equal(ref(`programSessionContext = { programId: 'PR', sessionNo: 2 }`), 'program:PR:2:-');
+  assert.equal(ref(`taskShahidContext = { taskId: 'a b' }`), null, 'ما لا يقبله قيد العمود = بلا مرجع');
+});
+
+test('saveShahid: شاهد جديد من عمل موثّق يُمنع قبل رفع الصور، برسالة تشرح السبب، ويحمل مرجع عمله', () => {
+  const src = read('app/app-09-shahid-form.js');
+  const body = src.slice(src.indexOf('async function saveShahid'), src.indexOf('async function deleteRecord'));
+  const guard = body.indexOf('!(await draftWorkStillPending())');
+  assert.ok(guard > 0 && guard < body.indexOf('selectedPhotoFiles.map'), 'الفحص قبل رفع الصور');
+  assert.match(body, /if\(!editingId && shahidContextSourceRef\(\) && !\(await draftWorkStillPending\(\)\)\)\{\s*showSaveMsg\(SHAHID_DUP_MSG/);
+  assert.match(body, /if\(sourceType && !record\.source_ref\)\{\s*const ref = shahidContextSourceRef\(\);/);
+  assert.match(body, /error\.code === '23505' && record\.source_ref\) throw new Error\(SHAHID_DUP_MSG\)/);
+  const app = loadApp();
+  assert.match(runInAppContext(app, 'SHAHID_DUP_MSG'), /لا يُوثَّق مرتين/);
+  assert.match(runInAppContext(app, 'SHAHID_DUP_MSG'), /مكررًا عند المقيّم/, 'السبب');
+});
+
+test('حصة برنامج وُثّقت (لشعبتها) = لم تعد بانتظار التوثيق؛ وغيرها ما زال', async () => {
+  const seed = SEED();
+  seed.activity_programs[0].sessions[1].section_status = { S: { done: true } };
+  const app = inboxApp(seed, []);
+  const pend = ctx => runInAppContext(app, `planShahidContext = null; taskShahidContext = null; followupShahidContext = null; programSessionContext = ${ctx}; draftWorkStillPending()`);
+  assert.equal(await pend(`{ programId: 'PR', sessionNo: 1 }`), false, 'الحصة 1 موثّقة');
+  assert.equal(await pend(`{ programId: 'PR', sessionNo: 3 }`), true);
+  assert.equal(await pend(`{ programId: 'PR', sessionNo: 2, sectionId: 'S' }`), false, 'شعبة S موثّقة');
+  assert.equal(await pend(`{ programId: 'PR', sessionNo: 2, sectionId: 'T' }`), true, 'شعبة أخرى لا');
+});
+
+test('فتح توثيق متابعة أو خطة موثّقة: يُمنع برسالة السبب، ولا نموذج', async () => {
+  const seed = SEED();
+  seed.classroom_followups[0].shahid_id = 'SH';
+  const app = inboxApp(seed, []);
+  runInAppContext(app, `window.__started = 0; startNewShahid = () => { window.__started++; }; closeCrmModal = () => {};`);
+  await runInAppContext(app, `openShahidDraftFromFollowups(['f1', 'f2'], 'g1')`);
+  assert.equal(runInAppContext(app, 'window.__started'), 0);
+  assert.ok(app.__toasts.some(t => /لا يُوثَّق مرتين/.test(t)));
+  runInAppContext(app, `crmLessonPlans = [{ id: 'pd', status: 'done', shahid_id: 'SH', title: 'خ', element_key: 'x' }]; documentLessonPlan('pd');`);
+  assert.equal(runInAppContext(app, 'window.__started'), 0, 'الخطة الموثّقة لا تُفتح');
 });

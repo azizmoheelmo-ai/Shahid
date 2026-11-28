@@ -994,8 +994,9 @@ async function openShahidDraftFromTask(taskId){
       showToast('ارصد درجات المهمة أولًا — الشاهد يقوم على نتائجها', 'error');
       return;
     }
+    /* المهمة الواحدة لا تُوثَّق بشاهدين (قرار المستخدم 2026-11-28 — كان يُسمح بعد سؤال) */
+    if(task.shahid_id){ showToast(SHAHID_DUP_MSG, 'error'); return; }
     closeCrmModal();
-    if(task.shahid_id && !(await showConfirm('هذه المهمة موثّقة كشاهد مسبقًا. فتح مسودة شاهد جديد منها؟'))) return;
     const draft = buildTaskShahidDraft({ task, rows, sectionLabel: crmSectionById(task.section_id) ? crmSectionLabel(task.section_id) : '', todayIso: localIsoDate() });
     startNewShahid();
     taskShahidContext = { taskId: task.id };

@@ -905,6 +905,15 @@ async function saveShahid(){
   saveBtn.disabled = true;
   showSaveMsg('جارٍ الحفظ...', 'ok');
 
+  /* شاهد جديد من عمل: هل وُثّق العمل نفسه من قبل (من شاشة أو جهاز آخر)؟ قبل رفع أي صورة.
+     العمل الواحد لا يُوثَّق مرتين — والسبب يُشرح للمعلم */
+  if(!editingId && shahidContextSourceRef() && !(await draftWorkStillPending())){
+    showSaveMsg(SHAHID_DUP_MSG, 'error');
+    showToast('هذا العمل موثّق بشاهد من قبل — لا يُوثَّق مرتين', 'error');
+    saveBtn.disabled = false;
+    return;
+  }
+
   try{
     /* الصور المحفوظة سابقًا والباقية بعد أي حذف */
     const existingUrls = Array.from(grid.querySelectorAll('.photo-slot[data-existing-url]'))
@@ -973,6 +982,11 @@ async function saveShahid(){
         record.source_ref = inboxRefContext.sourceRef;
         record.source_note = String(inboxRefContext.sourceNote || '').slice(0, 200) || null;
       }
+      /* كل شاهد من عمل يحمل مرجعه، من أي شاشة (لا من «أعمال تنتظر التوثيق» وحدها) */
+      if(sourceType && !record.source_ref){
+        const ref = shahidContextSourceRef();
+        if(ref) record.source_ref = ref;
+      }
     }
 
     if(editingId){
@@ -987,7 +1001,7 @@ async function saveShahid(){
       const { data: inserted, error } = record.source_type
         ? await insertShahidWithSource(record)
         : await sb.from('shawahid').insert(record).select().single();
-      if(error && error.code === '23505' && record.source_ref) throw new Error('هذا العمل موثّق كشاهد من قبل (ربما من جهاز آخر)');
+      if(error && error.code === '23505' && record.source_ref) throw new Error(SHAHID_DUP_MSG);
       if(error) throw error;
       if(typeof inboxRefContext !== 'undefined') inboxRefContext = null;
       formDirty = false;

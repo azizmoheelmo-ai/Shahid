@@ -485,6 +485,19 @@ test('openShahidDraftFromTask — يفتح المسودة ويربطها بال�
   assert.match(runInAppContext(app, 'window.__filled.quant'), /قُيّم 1 من 1/);
 });
 
+test('openShahidDraftFromTask — المهمة الموثّقة لا تُوثَّق مرة ثانية (ولا سؤال)، والرسالة تشرح السبب', async () => {
+  const seed = {
+    classroom_tasks: [{ id: 'T1', teacher_id: 'u1', section_id: 'S', title: 'تقرير', max_score: 10, shahid_id: 'SH' }],
+    classroom_task_students: [{ teacher_id: 'u1', task_id: 'T1', student_id: 'a', score: 7 }],
+  };
+  const app = taskApp(seed, []);
+  runInAppContext(app, `window.__started = 0; window.__asked = 0; startNewShahid = () => { window.__started++; }; showConfirm = async () => { window.__asked++; return true; };`);
+  await app.openShahidDraftFromTask('T1');
+  assert.equal(runInAppContext(app, 'window.__started'), 0, 'لا مسودة');
+  assert.equal(runInAppContext(app, 'window.__asked'), 0, 'منع لا سؤال');
+  assert.match(runInAppContext(app, 'window.__toasts.join("|")'), /لا يُوثَّق مرتين حتى لا يُحسب لك مكررًا/);
+});
+
 test('startNewShahid — يلغي سياق مسودة مهمة سابقة (لا يُربط شاهد آخر بها)', async () => {
   const app = loadApp({ currentUser: { id: 'u1' } });
   runInAppContext(app, `taskShahidContext = { taskId: 'T1' }; showForm = () => {};`);
