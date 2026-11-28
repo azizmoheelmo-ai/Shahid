@@ -344,6 +344,29 @@ async function trashRestoreItem(id, ownerId){
   }
 }
 
+/* إعادة ربط خطة/مهمة/متابعة بشاهدها المسترجَع — فقط ما بقي بلا شاهد (.is null):
+   لو وُثّق العمل بشاهد آخر بعد الحذف لا نكتب فوقه. المعرّفات من السلة فنتحقق من صيغتها */
+async function trashRelinkShahidSources(shahidId, links){
+  if(!currentUser) return;
+  const uid = currentUser.id;
+  const ok = v => typeof v === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(v);
+  const ids = a => (Array.isArray(a) ? a.filter(ok) : []).slice(0, 200);
+  const sid = String(shahidId);
+  const plans = ids(links.planIds), tasks = ids(links.taskIds), fus = ids(links.followupIds);
+  const jobs = [];
+  if(plans.length) jobs.push(sb.from('lesson_plans').update({ shahid_id: sid, updated_at: new Date().toISOString() })
+    .eq('user_id', uid).in('id', plans).eq('status', 'done').is('shahid_id', null));
+  if(tasks.length) jobs.push(sb.from('classroom_tasks').update({ shahid_id: sid })
+    .eq('teacher_id', uid).in('id', tasks).is('shahid_id', null));
+  if(fus.length) jobs.push(sb.from('classroom_followups').update({ shahid_id: sid })
+    .eq('teacher_id', uid).in('id', fus).is('shahid_id', null));
+  if(!jobs.length) return;
+  const res = await Promise.all(jobs);
+  if(res.some(r => r && r.error)) showToast('استُرجع الشاهد، لكن تعذّر إعادة ربطه بعمله', 'error');
+  if(typeof invalidateAttention === 'function') invalidateAttention();
+  if(typeof refreshInboxEntries === 'function') refreshInboxEntries();
+}
+
 /* بعد الاسترجاع: ما يلزم لإعادة الحالة المشتقة (ربط حصة البرنامج، إعادة حساب أعمدة الواجبات/المهام)
    وتحديث القوائم المحمّلة. كله best-effort: الاسترجاع نفسه تم بالقاعدة. */
 async function trashAfterRestore(res, ownerId){
@@ -356,6 +379,7 @@ async function trashAfterRestore(res, ownerId){
       const p = meta.programSession;
       await markProgramSessionDone(p.programId, p.sessionNo, meta.shahidId, p.doneDate, p.sectionId);
     }
+    if(kind === 'shahid' && meta.sourceLinks && meta.shahidId) await trashRelinkShahidSources(meta.shahidId, meta.sourceLinks);
     if(kind === 'homework' && meta.sectionId && typeof afterCrmHomeworkChanged === 'function') await afterCrmHomeworkChanged(meta.sectionId, null, true);
     if(meta.reenableTool && typeof setAppToolOn === 'function') await setAppToolOn(meta.reenableTool, true);
     if(kind === 'custom_tool' && typeof afterCustomToolsChanged === 'function' && currentUser) await afterCustomToolsChanged(currentUser.id);

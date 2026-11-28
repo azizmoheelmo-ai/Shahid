@@ -384,6 +384,11 @@ function purgeLegacyUnscopedDraft(){
   try{ localStorage.removeItem('shahid_draft_v1'); } catch(e){}
 }
 
+/* معرّف من مسودة محفوظة محليًا: نص قصير بلا رموز غريبة (uuid أو رقم) */
+function draftIdOk(v){
+  return typeof v === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(v);
+}
+
 function collectFormDraft(){
   const stepsList = document.getElementById('stepsList');
   const elementSelect = document.getElementById('elementSelect');
@@ -398,6 +403,13 @@ function collectFormDraft(){
        كشاهد عادي منفصل بينما تبقى حصة البرنامج المقابلة "لم تُوثَّق بعد". */
     program_id: programSessionContext ? programSessionContext.programId : null,
     program_session_no: programSessionContext ? programSessionContext.sessionNo : null,
+    /* شعبة الحصة (برنامج متعدد الشعب): بدونها تُعلَّم الحصة كلها موثّقة بدل شعبتها */
+    program_section_id: programSessionContext ? (programSessionContext.sectionId || null) : null,
+    /* ربط الشاهد الجديد بعمله (خطة/مهمة/متابعة): بدونه تُحفظ المسودة المستعادة شاهدًا بلا ربط
+       فيبقى العمل «ينتظر التوثيق» ويُوثَّق مرة ثانية (مراجعة أعمال تنتظر التوثيق) */
+    plan_ctx: planShahidContext ? { planId: planShahidContext.planId } : null,
+    task_ctx: taskShahidContext ? { taskId: taskShahidContext.taskId } : null,
+    followup_ctx: followupShahidContext ? { followupIds: (followupShahidContext.followupIds || []).slice() } : null,
     /* مرجع عمل من «أعمال تنتظر التوثيق» (app-51): يُحفظ مع المسودة كي لا يُفقد بعد إعادة تحميل الصفحة
        فيُحفظ الشاهد بلا مرجع ويُقترح العمل نفسه ثانية */
     inbox_ref: (typeof inboxRefContext !== 'undefined' && inboxRefContext) ? inboxRefContext : null,
@@ -509,14 +521,46 @@ function applyDraft(d){
   /* استعادة ربط "توثيق حصة برنامج" إن كانت المسودة تحمله (انظر collectFormDraft) —
      وإلا يُحفظ عند الضغط على "حفظ" كشاهد عادي منفصل عن البرنامج بالخطأ */
   programSessionContext = (d.program_id && d.program_session_no != null)
-    ? { programId: d.program_id, sessionNo: d.program_session_no }
+    ? Object.assign({ programId: d.program_id, sessionNo: d.program_session_no },
+      draftIdOk(d.program_section_id) ? { sectionId: d.program_section_id } : {})
     : null;
+  /* سياق العمل (خطة/مهمة/متابعة) لشاهد جديد فقط — saveShahid لا يربط إلا عند الإدراج.
+     القيم من التخزين المحلي: تُقبل معرّفات نصية فقط */
+  const pc = !editingId && d.plan_ctx, tc = !editingId && d.task_ctx, fc = !editingId && d.followup_ctx;
+  planShahidContext = pc && draftIdOk(pc.planId) ? { planId: pc.planId } : null;
+  taskShahidContext = tc && draftIdOk(tc.taskId) ? { taskId: tc.taskId } : null;
+  const fIds = fc && Array.isArray(fc.followupIds) ? fc.followupIds.filter(draftIdOk).slice(0, 200) : [];
+  followupShahidContext = fIds.length ? { followupIds: fIds } : null;
   if(typeof inboxRefContext !== 'undefined'){
     const r = d.inbox_ref;
-    inboxRefContext = (!editingId && r && typeof r.sourceRef === 'string' && typeof INBOX_REF_TYPES !== 'undefined' && INBOX_REF_TYPES.includes(r.sourceType))
+    inboxRefContext = (!editingId && r && typeof r.sourceRef === 'string' && /^[a-z_]{2,20}:[A-Za-z0-9:-]{1,100}$/.test(r.sourceRef)
+      && typeof SHAHID_SOURCE_LABELS !== 'undefined' && Object.prototype.hasOwnProperty.call(SHAHID_SOURCE_LABELS, r.sourceType)
+      && r.sourceRef.indexOf(r.sourceType === 'lesson_plan' ? 'plan:' : r.sourceType === 'program_session' ? 'program:' : r.sourceType + ':') === 0)
       ? { sourceType: r.sourceType, sourceRef: r.sourceRef, sourceNote: String(r.sourceNote || '') } : null;
   }
   formDirty = true;
+}
+
+/* هل ما زال عمل المسودة المستعادة بلا شاهد؟ (تصفية المعلم صراحةً — CLAUDE.md §1)
+   تعذّر التحقق (شبكة) = نُبقي الربط كما هو */
+async function draftWorkStillPending(){
+  if(!currentUser) return true;
+  const uid = currentUser.id;
+  try{
+    if(planShahidContext){
+      const { data, error } = await sb.from('lesson_plans').select('status, shahid_id').eq('user_id', uid).eq('id', planShahidContext.planId).maybeSingle();
+      if(!error && (!data || data.shahid_id)) return false;
+    }
+    if(taskShahidContext){
+      const { data, error } = await sb.from('classroom_tasks').select('shahid_id').eq('teacher_id', uid).eq('id', taskShahidContext.taskId).maybeSingle();
+      if(!error && (!data || data.shahid_id)) return false;
+    }
+    if(followupShahidContext){
+      const { data, error } = await sb.from('classroom_followups').select('shahid_id').eq('teacher_id', uid).in('id', followupShahidContext.followupIds);
+      if(!error && (!(data || []).length || data.some(x => x.shahid_id))) return false;
+    }
+  } catch(e){ /* غير حرج */ }
+  return true;
 }
 
 /* عرض عرض استعادة المسودة عند فتح التطبيق */
@@ -546,6 +590,13 @@ async function offerDraftRestore(){
           showToast('البرنامج المرتبط بهذه المسودة لم يعد موجودًا — استُعيد الشاهد كشاهد عادي غير مرتبط ببرنامج', 'error');
         }
       } catch(e){ /* تعذّر التحقق لا يمنع الاستعادة — لو حصل فشل حقيقي لاحقًا، رسالة الخطأ عندها ستوضّح السبب */ }
+    }
+    /* العمل المرتبط (خطة/مهمة/متابعة) ربما وُثّق من مكان آخر أو حُذف بعد حفظ المسودة:
+       لا نربط الشاهد الجديد به (كان يكتب فوق ربط الشاهد الأول) — يُستعاد شاهدًا عاديًا */
+    if(!(await draftWorkStillPending())){
+      planShahidContext = null; taskShahidContext = null; followupShahidContext = null;
+      if(typeof inboxRefContext !== 'undefined') inboxRefContext = null;
+      showToast('العمل المرتبط بهذه المسودة وُثّق من قبل أو لم يعد موجودًا — استُعيدت كشاهد عادي', 'error');
     }
     showToast('تمت استعادة المسودة', 'ok');
   } else {

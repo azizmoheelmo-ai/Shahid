@@ -964,8 +964,11 @@ async function saveShahid(){
       const sourceType = programSessionContext ? 'program_session' : planShahidContext ? 'lesson_plan'
         : taskShahidContext ? 'task' : followupShahidContext ? 'followup' : null;
       if(sourceType) record.source_type = sourceType;
-      /* مصادر المرحلة الثانية (استبانة، شهر رصد، اختبار): المرجع يمنع أن يصير العمل الواحد شاهدين */
-      if(!sourceType && typeof inboxRefContext !== 'undefined' && inboxRefContext){
+      /* مرجع العمل من «أعمال تنتظر التوثيق» (كل المصادر): الفهرس الفريد يمنع أن يصير العمل الواحد شاهدين.
+         مع سياق مصدر (خطة/مهمة/متابعة/حصة) يُقبل المرجع فقط إن كان لنفس النوع */
+      /* مرجع مصدر أوّل (خطة/مهمة/متابعة/حصة) بلا سياقه = لا ربط بعده، فيبقى العمل معلّقًا بمرجع محجوز — لا يُقبل */
+      if(typeof inboxRefContext !== 'undefined' && inboxRefContext && (sourceType ? inboxRefContext.sourceType === sourceType
+        : (typeof INBOX_REF_TYPES !== 'undefined' && INBOX_REF_TYPES.includes(inboxRefContext.sourceType)))){
         record.source_type = inboxRefContext.sourceType;
         record.source_ref = inboxRefContext.sourceRef;
         record.source_note = String(inboxRefContext.sourceNote || '').slice(0, 200) || null;
@@ -1038,6 +1041,20 @@ async function saveShahid(){
 /* afterDelete اختياري: يُستدعى فورًا بعد نجاح الحذف وتفريغ ربط البرنامج
    (لو وُجد) — يُستخدم من شاشة "برامجي" (deleteProgramSessionShahid) لإعادة
    رسم تفاصيل البرنامج مباشرة بدل انتظار انتهاء مهلة التراجع كاملة. */
+/* معرّفات الخطط والمهام والمتابعات المربوطة بشاهد (null = لا شيء أو تعذّرت القراءة — غير حرج) */
+async function readShahidSourceLinks(shahidId, uid){
+  try{
+    const [pl, tk, fu] = await Promise.all([
+      sb.from('lesson_plans').select('id').eq('user_id', uid).eq('shahid_id', shahidId),
+      sb.from('classroom_tasks').select('id').eq('teacher_id', uid).eq('shahid_id', shahidId),
+      sb.from('classroom_followups').select('id').eq('teacher_id', uid).eq('shahid_id', shahidId)
+    ]);
+    const ids = r => (!r || r.error) ? [] : (r.data || []).map(x => x.id);
+    const out = { planIds: ids(pl), taskIds: ids(tk), followupIds: ids(fu) };
+    return (out.planIds.length || out.taskIds.length || out.followupIds.length) ? out : null;
+  } catch(e){ return null; }
+}
+
 async function deleteRecord(id, afterDelete){
   return trashRunOnce('shahid:' + id, async () => {
     const rec = myRecords.find(r => String(r.id) === String(id));
@@ -1055,6 +1072,10 @@ async function deleteRecord(id, afterDelete){
       try{ prev = await readProgramSessionLink(rec.program_id, rec.program_session_no, rec.program_section_id); } catch(e){ /* غير حرج */ }
       meta = { shahidId: rec.id, programSession: { programId: rec.program_id, sessionNo: rec.program_session_no, sectionId: rec.program_section_id || null, doneDate: (prev && prev.done_date) || null } };
     }
+    /* الأعمال المرتبطة به (خطة/مهمة/متابعة): الحذف يفرّغ ربطها بالقاعدة (on delete set null)،
+       فنلتقطها لنعيد ربطها عند الاسترجاع — وإلا يعود العمل «ينتظر التوثيق» فيُوثَّق ثانيةً */
+    const links = await readShahidSourceLinks(id, uid);
+    if(links){ meta.shahidId = rec.id; meta.sourceLinks = links; }
 
     /* لا حذف قبل نجاح حفظ اللقطة (السجل + صوره) بسلة المحذوفات */
     const prot = await trashProtect(() => trashCaptureShahid(id, uid, meta));

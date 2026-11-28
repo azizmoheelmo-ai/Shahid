@@ -790,3 +790,135 @@ test('صفحة التقرير: غير مُرفقة افتراضيًا، وعند
   assert.equal(log2.filter(l => l.table === 'shawahid' && l.op === 'insert').length, 1);
   assert.ok(app2.__toasts.some(t => /تعذّر تجهيز صفحة التقرير/.test(t)));
 });
+
+/* ============ مراجعة شاملة (2026-11-28): لا شاهد مكرر لعمل واحد ============ */
+
+test('مسودة النموذج تحفظ ربط الخطة/المهمة/المتابعة وشعبة الحصة، وتستعيدها لشاهد جديد فقط وبمعرّفات سليمة', () => {
+  const app = loadApp({ currentUser: { id: 'u1' } });
+  runInAppContext(app, `planShahidContext = { planId: 'p1' }; taskShahidContext = { taskId: 't1' };
+    followupShahidContext = { followupIds: ['f1', 'f2'] }; programSessionContext = { programId: 'PR', sessionNo: 2, sectionId: 'S' };`);
+  const d = J(runInAppContext(app, 'collectFormDraft()'));
+  assert.deepEqual(d.plan_ctx, { planId: 'p1' });
+  assert.deepEqual(d.task_ctx, { taskId: 't1' });
+  assert.deepEqual(d.followup_ctx, { followupIds: ['f1', 'f2'] });
+  assert.equal(d.program_section_id, 'S');
+
+  runInAppContext(app, `planShahidContext = null; taskShahidContext = null; followupShahidContext = null; programSessionContext = null;
+    applyDraft(${JSON.stringify(Object.assign({}, d, { editingId: null }))});`);
+  assert.equal(runInAppContext(app, 'planShahidContext && planShahidContext.planId'), 'p1');
+  assert.equal(runInAppContext(app, 'taskShahidContext && taskShahidContext.taskId'), 't1');
+  assert.deepEqual(J(runInAppContext(app, 'followupShahidContext.followupIds')), ['f1', 'f2']);
+  assert.equal(runInAppContext(app, 'programSessionContext.sectionId'), 'S', 'الحصة لشعبتها لا كلها');
+
+  /* تعديل شاهد قائم: لا ربط جديد؛ ومعرّف غير سليم من التخزين المحلي لا يُقبل */
+  runInAppContext(app, `applyDraft(${JSON.stringify(Object.assign({}, d, { editingId: 'old' }))});`);
+  assert.equal(runInAppContext(app, 'planShahidContext'), null);
+  assert.equal(runInAppContext(app, 'taskShahidContext'), null);
+  runInAppContext(app, `editingId = null; applyDraft(${JSON.stringify({ steps: [], task_ctx: { taskId: "x');alert(1)//" }, followup_ctx: { followupIds: [{}, 'f9'] } })});`);
+  assert.equal(runInAppContext(app, 'taskShahidContext'), null);
+  assert.deepEqual(J(runInAppContext(app, 'followupShahidContext.followupIds')), ['f9']);
+
+  /* مرجع المصادر الأولى يُستعاد بنوعه، ومرجع لا يطابق نوعه يُرفض */
+  runInAppContext(app, `editingId = null; inboxRefContext = null; applyDraft(${JSON.stringify({ steps: [], inbox_ref: { sourceType: 'task', sourceRef: 'task:t1' } })});`);
+  assert.equal(runInAppContext(app, 'inboxRefContext && inboxRefContext.sourceRef'), 'task:t1');
+  runInAppContext(app, `editingId = null; inboxRefContext = null; applyDraft(${JSON.stringify({ steps: [], inbox_ref: { sourceType: 'task', sourceRef: 'plan:p1' } })});`);
+  assert.equal(runInAppContext(app, 'inboxRefContext'), null);
+});
+
+test('استعادة مسودة: عمل وُثّق من مكان آخر بعد حفظها لا يُربط ثانية (تصفية المعلم صراحةً)', async () => {
+  const log = [];
+  const seed = SEED();
+  seed.classroom_tasks.find(t => t.id === 't-done').shahid_id = 'sh';
+  const app = inboxApp(seed, log);
+  runInAppContext(app, `taskShahidContext = { taskId: 't1' };`);
+  assert.equal(await runInAppContext(app, 'draftWorkStillPending()'), true);
+  runInAppContext(app, `taskShahidContext = { taskId: 't-done' };`);
+  assert.equal(await runInAppContext(app, 'draftWorkStillPending()'), false);
+  runInAppContext(app, `taskShahidContext = null; planShahidContext = { planId: 'p-other' };`);
+  assert.equal(await runInAppContext(app, 'draftWorkStillPending()'), false, 'خطة معلم آخر = غير موجودة');
+  const q = log.filter(l => l.op === 'select' && (l.table === 'classroom_tasks' || l.table === 'lesson_plans'));
+  assert.ok(q.length && q.every(l => l.filters.some(([op, c, v]) => op === 'eq' && (c === 'teacher_id' || c === 'user_id') && v === 'u1')));
+});
+
+test('حذف شاهد ثم استرجاعه: يُلتقط عمله المربوط ويُعاد ربطه — فقط ما بقي بلا شاهد وبتصفية المعلم', async () => {
+  const log = [];
+  const seed = SEED();
+  seed.lesson_plans.push({ id: 'pd', user_id: 'u1', status: 'done', shahid_id: 'SH1' });
+  seed.classroom_tasks.push({ id: 'tl', teacher_id: 'u1', shahid_id: 'SH1' });
+  seed.classroom_followups.push({ id: 'fl', teacher_id: 'u1', shahid_id: 'SH1' }, { id: 'fx', teacher_id: 'u2', shahid_id: 'SH1' });
+  const app = inboxApp(seed, log);
+  const links = J(await runInAppContext(app, `readShahidSourceLinks('SH1', 'u1')`));
+  assert.deepEqual(links, { planIds: ['pd'], taskIds: ['tl'], followupIds: ['fl'] }, 'أعمال المعلم فقط');
+  assert.equal(await runInAppContext(app, `readShahidSourceLinks('none', 'u1')`), null);
+  assert.match(read('app/app-09-shahid-form.js'), /const links = await readShahidSourceLinks\(id, uid\);\s*if\(links\)\{ meta\.shahidId = rec\.id; meta\.sourceLinks = links; \}/);
+
+  log.length = 0;
+  await runInAppContext(app, `trashAfterRestore({ kind: 'shahid', meta: { shahidId: 'SH1', sourceLinks: ${JSON.stringify(links)} } }, 'u1')`);
+  const ups = log.filter(l => l.op === 'update');
+  assert.deepEqual(ups.map(u => u.table).sort(), ['classroom_followups', 'classroom_tasks', 'lesson_plans']);
+  ups.forEach(u => {
+    assert.equal(u.values.shahid_id, 'SH1');
+    assert.ok(u.filters.some(([op, c, v]) => op === 'eq' && (c === 'teacher_id' || c === 'user_id') && v === 'u1'), u.table + ': تصفية المعلم');
+    assert.ok(u.filters.some(([op, c, v]) => op === 'is' && c === 'shahid_id' && v === null), u.table + ': لا كتابة فوق ربط شاهد آخر');
+  });
+  assert.ok(ups.find(u => u.table === 'lesson_plans').filters.some(([op, c, v]) => op === 'eq' && c === 'status' && v === 'done'), 'خطة غيّر المعلم حالتها لا تُمسّ');
+
+  /* استرجاع المسؤول لمعلم آخر: لا كتابة من هذا الجهاز؛ ومعرّفات غير سليمة تُتجاهل */
+  log.length = 0;
+  await runInAppContext(app, `trashAfterRestore({ kind: 'shahid', meta: { shahidId: 'SH1', sourceLinks: ${JSON.stringify(links)} } }, 'u2')`);
+  await runInAppContext(app, `trashAfterRestore({ kind: 'shahid', meta: { shahidId: 'SH1', sourceLinks: { taskIds: ["a,b"], planIds: 'x' } } }, 'u1')`);
+  assert.equal(log.filter(l => l.op === 'update').length, 0);
+});
+
+test('المصادر الأولى تحمل مرجع عملها: تبويب آخر وثّقه = تعارض على المرجع بلا شاهد مكرر ولا ربط فوقه', async () => {
+  const log = [];
+  const app = inboxApp(SEED(), log);
+  await openTaskSheet(app);
+  await runInAppContext(app, `document.getElementById('inboxQual').value = 'أثر'; inboxSave()`);
+  assert.equal(log.find(l => l.table === 'shawahid' && l.op === 'insert').rows[0].source_ref, 'task:t1');
+
+  const log2 = [];
+  const seed = SEED();
+  seed.shawahid = [];
+  const app2 = inboxApp(seed, log2, { fail: (table, op) => (table === 'shawahid' && op === 'insert')
+    ? { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "shawahid_source_ref_key"' } } : null });
+  runInAppContext(app2, `window.scrollTo = () => {};`);
+  await openTaskSheet(app2);
+  await runInAppContext(app2, `document.getElementById('inboxQual').value = 'أثر'; inboxSave()`);
+  assert.ok(!log2.some(l => l.table === 'classroom_tasks' && l.op === 'update'), 'لا ربط فوق شاهد التبويب الآخر');
+  assert.ok(app2.__toasts.some(t => /^ok:.*وُثّق من قبل/.test(t)));
+  assert.ok(!app2.__toasts.some(t => /تعذّر الحفظ/.test(t)), JSON.stringify(app2.__toasts));
+
+  assert.equal(runInAppContext(app, `inboxSourceRef('program:PR:2:-')`), 'program:PR:2:-');
+  assert.equal(runInAppContext(app, `inboxSourceRef('task:a b')`), null, 'ما لا يقبله قيد العمود = بلا مرجع');
+  /* «تعديل كامل» يحمل المرجع للنموذج، وsaveShahid يقبله لنفس النوع فقط */
+  assert.match(read('app/app-51-shahid-inbox.js'), /inboxRefContext = \{ sourceType: it\.type, sourceRef: inboxSourceRef\(it\.key\)/);
+  assert.match(read('app/app-09-shahid-form.js'), /inboxRefContext && \(sourceType \? inboxRefContext\.sourceType === sourceType\s*: \(typeof INBOX_REF_TYPES !== 'undefined' && INBOX_REF_TYPES\.includes\(inboxRefContext\.sourceType\)\)\)/);
+});
+
+test('الصور: نتيجة حفظ مجهولة (ضاع الرد وتعذّر التحقق) = لا حذف؛ وفشل رفع لا يترك صورًا يتيمة', async () => {
+  const seed = SEED();
+  const removed = [];
+  const app = inboxApp(seed, [], { fail: (table, op) => {
+    if(table === 'shawahid' && op === 'insert') return { data: null, error: { message: 'Failed to fetch' } };
+    if(table === 'shawahid' && op === 'select') return { data: null, error: { message: 'Failed to fetch' } };
+    return null;
+  } });
+  runInAppContext(app, `compressImage = async f => f; renderEvidenceCardFile = async () => { throw new Error('x'); };`);
+  runInAppContext(app, 'sb').storage.from = () => ({ upload: async () => ({ error: null }), getPublicUrl: p => ({ data: { publicUrl: 'u/' + p } }), remove: async (paths) => { removed.push(...paths); return {}; } });
+  await openTaskSheet(app);
+  await runInAppContext(app, `inboxSheet.files.push({ name: 'a.jpg', type: 'image/jpeg', size: 10 }); document.getElementById('inboxQual').value = 'أثر'; inboxSave()`);
+  assert.equal(removed.length, 0, 'ربما حُفظ الشاهد بهذه الصور');
+  assert.ok(app.__toasts.some(t => /تعذّر الحفظ/.test(t)));
+
+  /* رفع يفشل سريعًا وآخر ينجح متأخرًا: يُحذف المتأخر أيضًا */
+  const removed2 = [];
+  const app2 = inboxApp(SEED(), []);
+  runInAppContext(app2, `compressImage = async f => f; renderEvidenceCardFile = async () => { throw new Error('x'); };`);
+  runInAppContext(app2, 'sb').storage.from = () => ({
+    upload: (p, f) => f.name === 'bad.jpg' ? Promise.resolve({ error: { message: 'boom' } }) : new Promise(r => setTimeout(() => r({ error: null }), 30)),
+    getPublicUrl: p => ({ data: { publicUrl: 'u/' + p } }), remove: async (paths) => { removed2.push(...paths); return {}; } });
+  await openTaskSheet(app2);
+  await runInAppContext(app2, `inboxSheet.files.push({ name: 'bad.jpg', type: 'image/jpeg', size: 1 }, { name: 'slow.jpg', type: 'image/jpeg', size: 1 }); document.getElementById('inboxQual').value = 'أثر'; inboxSave()`);
+  assert.equal(removed2.length, 1, 'الرفع المتأخر حُذف بعد اكتماله');
+});
