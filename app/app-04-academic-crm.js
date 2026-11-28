@@ -2904,27 +2904,11 @@ async function loadAndRenderHomeDashboardExtras(){
   const cutoffIso = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
   const tasksNeedingAttention = hasWork ? countTasksNeedingAttention(myTasks, cutoffIso) : 0;
 
-  /* sessionsStatus: 'ok' (فُحصت حصص الأسبوع، أو لا برامج أصلًا)،
-     'no_region' (لا نطاق جغرافي = لا نعرف الأسبوع الحالي — إجراء مطلوب
-     بحد ذاته)، 'failed' (تعذّر جلب التقويم). */
-  let sessionsThisWeek = 0;
-  let sessionsStatus = 'ok';
-  if(hasWork && activityPrograms.length){
-    if(!calendarRegion){
-      sessionsStatus = 'no_region';
-    } else {
-      try{
-        const { weeks, holidays } = await loadCalendarData(calendarRegion);
-        if(!stillOnHome()) return;
-        const info = resolveCurrentWeekInfo(weeks, holidays, todayIso);
-        if(info.status === 'ok'){
-          sessionsThisWeek = countUndocumentedSessionsForWeek(activityPrograms, programSectionIdsMap, info.weekLabel);
-        }
-      } catch(e){ sessionsStatus = 'failed'; }
-    }
-  }
-  if(!stillOnHome()) return;
-
+  /* حصص البرامج غير الموثّقة لا تُعدّ هنا (قرار المستخدم 2026-11-28): مكانها بطاقة «أعمال تنتظر التوثيق»
+     وحدها، حيث تُوثَّق أو تُؤجَّل أو تُخفى — كانت تظهر بالبطاقتين معًا وإخفاؤها في إحداهما لا يُخفيها من الأخرى.
+     يبقى تنبيه النطاق الجغرافي فقط: بدونه لا يُعرف أسبوع الحصص فلا تُقترح في وقتها. */
+  const sessionsThisWeek = 0;
+  const sessionsStatus = (hasWork && activityPrograms.length && !calendarRegion) ? 'no_region' : 'ok';
   renderHomeActionCard(tasksNeedingAttention, sessionsThisWeek, sessionsStatus, tasksOk && programsOk, classroomUrgent);
   if(hasWork && tasksOk && programsOk) renderWorkHomeSummary();
 }
