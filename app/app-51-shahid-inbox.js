@@ -25,7 +25,7 @@ const INBOX_RULE_KEY = 'shahid_inbox';
 /* «ذكّرني بعد أسبوع»: نفس جدول التجاهل بمفتاح آخر؛ يعود العمل تلقائيًا بعد المدة (من dismissed_at) — بلا تعديل بالقاعدة */
 const INBOX_SNOOZE_KEY = 'shahid_inbox_later';
 const INBOX_SNOOZE_DAYS = 7;
-const INBOX_PLAN_DAYS = 30;       /* خطط حلّ موعدها خلال آخر 30 يومًا */
+const INBOX_PLAN_DAYS = 60;       /* خطط حلّ موعدها خلال آخر 60 يومًا (30 كانت تُسقط خطط ما بعد الإجازات) */
 const INBOX_TASK_DAYS = 180;      /* مهام أُنشئت خلال آخر 180 يومًا */
 const INBOX_FOLLOWUP_DAYS = 120;  /* متابعات أُغلقت بتحسّن خلال آخر 120 يومًا */
 const INBOX_MAX_FILES = 4;

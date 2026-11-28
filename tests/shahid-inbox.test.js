@@ -866,7 +866,9 @@ test('حذف شاهد ثم استرجاعه: يُلتقط عمله المربو�
     assert.ok(u.filters.some(([op, c, v]) => op === 'eq' && (c === 'teacher_id' || c === 'user_id') && v === 'u1'), u.table + ': تصفية المعلم');
     assert.ok(u.filters.some(([op, c, v]) => op === 'is' && c === 'shahid_id' && v === null), u.table + ': لا كتابة فوق ربط شاهد آخر');
   });
-  assert.ok(ups.find(u => u.table === 'lesson_plans').filters.some(([op, c, v]) => op === 'eq' && c === 'status' && v === 'done'), 'خطة غيّر المعلم حالتها لا تُمسّ');
+  const pu = ups.find(u => u.table === 'lesson_plans');
+  assert.equal(pu.values.status, 'done', 'الاسترجاع يعيد الخطة منفّذة');
+  assert.ok(pu.filters.some(([op, c, v]) => op === 'in' && c === 'status' && J(v).join() === 'planned,done'), 'خطة ألغاها المعلم لا تُمسّ');
 
   /* استرجاع المسؤول لمعلم آخر: لا كتابة من هذا الجهاز؛ ومعرّفات غير سليمة تُتجاهل */
   log.length = 0;
@@ -1091,4 +1093,43 @@ test('فتح توثيق متابعة أو خطة موثّقة: يُمنع برس
   assert.ok(app.__toasts.some(t => /لا يُوثَّق مرتين/.test(t)));
   runInAppContext(app, `crmLessonPlans = [{ id: 'pd', status: 'done', shahid_id: 'SH', title: 'خ', element_key: 'x' }]; documentLessonPlan('pd');`);
   assert.equal(runInAppContext(app, 'window.__started'), 0, 'الخطة الموثّقة لا تُفتح');
+});
+
+/* ============ صغيرة (2026-11-28): خطة بلا شاهد، صور النموذج، مدة الخطط ============ */
+
+test('حذف شاهد خطة: تعود الخطة «مخطّطة» فتظهر بـ«أعمال تنتظر التوثيق» (لا تبقى منفّذة بلا شاهد)', async () => {
+  const log = [];
+  const seed = SEED();
+  seed.lesson_plans.push({ id: 'pd', user_id: 'u1', status: 'done', shahid_id: 'SH1', planned_date: daysAgo(3), title: 'خطة', element_key: 'x' });
+  seed.shawahid = [{ id: 'SH1', user_id: 'u1', photo_urls: [] }];
+  const app = inboxApp(seed, log);
+  runInAppContext(app, `myRecords = [{ id: 'SH1', user_id: 'u1', photo_urls: [] }];
+    trashProtect = async () => ({ id: 'TR1' }); trashOfferUndo = () => {}; filterMyShawahid = () => {}; loadMyShawahid = async () => {};`);
+  await runInAppContext(app, `deleteRecord('SH1')`);
+  assert.ok(log.some(l => l.table === 'shawahid' && l.op === 'delete'), 'حُذف الشاهد');
+  const up = log.find(l => l.table === 'lesson_plans' && l.op === 'update');
+  assert.ok(up, 'الخطة حُدّثت');
+  assert.equal(up.values.status, 'planned');
+  [['eq', 'user_id', 'u1'], ['eq', 'status', 'done'], ['is', 'shahid_id', null]].forEach(([o, c, v]) =>
+    assert.ok(up.filters.some(([op, cc, vv]) => op === o && cc === c && vv === v), c));
+  assert.ok(up.filters.some(([op, c, v]) => op === 'in' && c === 'id' && J(v).join() === 'pd'));
+});
+
+test('نموذج الشاهد: فشل الحفظ لا يترك صورًا يتيمة، والنتيجة المجهولة لا تحذفها، والنجاح يثبّتها', () => {
+  const src = read('app/app-09-shahid-form.js');
+  const body = src.slice(src.indexOf('async function saveShahid'), src.indexOf('async function readShahidSourceLinks'));
+  assert.match(body, /const ups = await Promise\.allSettled\(selectedPhotoFiles\.map/);
+  assert.match(body, /newPaths\.push\(path\)/);
+  assert.equal((body.match(/if\(error && !error\.code\) newPaths\.length = 0;/g) || []).length, 2, 'التحديث والإدراج');
+  assert.equal((body.match(/if\(error\) throw error;\s*newPaths\.length = 0;/g) || []).length, 2, 'بعد نجاح الكتابة');
+  assert.match(body, /\} catch\(err\)\{[\s\S]*if\(newPaths\.length\) sb\.storage\.from\('shawahid-photos'\)\.remove\(newPaths\.splice\(0\)\)/);
+});
+
+test('مدة الخطط 60 يومًا: خطة حلّ موعدها قبل 45 يومًا ما زالت تُقترح، وقبل 70 لا', async () => {
+  const seed = SEED();
+  seed.lesson_plans.push({ id: 'p45', user_id: 'u1', status: 'planned', planned_date: daysAgo(45), title: 'قديمة', element_key: 'x' },
+    { id: 'p70', user_id: 'u1', status: 'planned', planned_date: daysAgo(70), title: 'أقدم', element_key: 'x' });
+  const keys = J(await runInAppContext(inboxApp(seed, []), 'loadInboxItems()')).items.map(i => i.key);
+  assert.ok(keys.includes('plan:p45'));
+  assert.ok(!keys.includes('plan:p70'));
 });

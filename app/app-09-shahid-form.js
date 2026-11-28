@@ -914,6 +914,10 @@ async function saveShahid(){
     return;
   }
 
+  /* مسارات الصور المرفوعة في هذه المحاولة: تُحذف إن فشل الحفظ (لا صور يتيمة بالتخزين)،
+     وتُترك بعد نجاح الكتابة بالقاعدة، أو حين تكون النتيجة مجهولة (ضاع الرد: ربما حُفظ الشاهد بها) */
+  const newPaths = [];
+
   try{
     /* الصور المحفوظة سابقًا والباقية بعد أي حذف */
     const existingUrls = Array.from(grid.querySelectorAll('.photo-slot[data-existing-url]'))
@@ -921,14 +925,20 @@ async function saveShahid(){
 
     /* رفع الصور الجديدة فقط — بالتوازي بدل التتابع لتسريع الحفظ عند إرفاق
        أكثر من صورة (المسارات فريدة أصلاً عبر الوقت + رقم عشوائي فلا خطر تعارض) */
-    const newUrls = await Promise.all(selectedPhotoFiles.map(async (item) => {
-      const ext = item.file.name.split('.').pop() || 'jpg';
+    /* allSettled لا all: ننتظر كل الرفعات قبل أي تنظيف — وإلا رفعٌ ينتهي بعد فشل غيره يبقى يتيمًا */
+    const ups = await Promise.allSettled(selectedPhotoFiles.map(async (item) => {
+      const rawExt = (item.file.name.split('.').pop() || 'jpg').toLowerCase();
+      const ext = /^[a-z0-9]{1,5}$/.test(rawExt) ? rawExt : 'jpg';
       const path = `${currentUser.id}/${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`;
       const { error: upErr } = await sb.storage.from('shawahid-photos').upload(path, item.file);
       if(upErr) throw upErr;
+      newPaths.push(path);
       const { data: pub } = sb.storage.from('shawahid-photos').getPublicUrl(path);
       return pub.publicUrl;
     }));
+    const upFail = ups.find(r => r.status === 'rejected');
+    if(upFail) throw upFail.reason;
+    const newUrls = ups.map(r => r.value);
     const photoUrls = existingUrls.concat(newUrls);
 
     /* جمع الخطوات */
@@ -991,7 +1001,9 @@ async function saveShahid(){
 
     if(editingId){
       const { error } = await sb.from('shawahid').update(record).eq('id', editingId);
+      if(error && !error.code) newPaths.length = 0; /* نتيجة مجهولة: لا نحذف صورًا ربما صارت للشاهد */
       if(error) throw error;
+      newPaths.length = 0; /* الصور صارت للشاهد */
       formDirty = false;
       clearDraft();
       showSaveMsg('تم تحديث الشاهد بنجاح ✓', 'ok');
@@ -1001,8 +1013,10 @@ async function saveShahid(){
       const { data: inserted, error } = record.source_type
         ? await insertShahidWithSource(record)
         : await sb.from('shawahid').insert(record).select().single();
+      if(error && !error.code) newPaths.length = 0; /* نتيجة مجهولة: لا نحذف صورًا ربما صارت للشاهد */
       if(error && error.code === '23505' && record.source_ref) throw new Error(SHAHID_DUP_MSG);
       if(error) throw error;
+      newPaths.length = 0; /* الصور صارت للشاهد: لا تُحذف لو فشل ما بعده */
       if(typeof inboxRefContext !== 'undefined') inboxRefContext = null;
       formDirty = false;
       clearDraft();
@@ -1045,6 +1059,7 @@ async function saveShahid(){
        لو أعدنا تفعيله فورًا كما كان سابقًا، تبقى نافذة زمنية قصيرة والنموذج
        لا يزال ظاهرًا بنفس بياناته — نقرة "حفظ" ثانية خلالها (خصوصًا لو تأخر
        الانتقال أو لم يلاحظ المستخدم رسالة النجاح) تُنشئ شاهدًا مكررًا. */
+    if(newPaths.length) sb.storage.from('shawahid-photos').remove(newPaths.splice(0)).catch(() => {});
     saveBtn.disabled = false;
     showSaveMsg('حدث خطأ أثناء الحفظ: ' + err.message, 'error');
     showToast('حدث خطأ أثناء الحفظ', 'error');
@@ -1109,6 +1124,14 @@ async function deleteRecord(id, afterDelete){
        تبقى عالقة على شاهد غير موجود. best-effort: الحذف نفسه منجَز أعلاه. */
     if(rec.program_id && rec.program_session_no != null){
       try{ await clearProgramSessionLink(rec.program_id, rec.program_session_no, rec.program_section_id); } catch(e){ /* غير حرج */ }
+    }
+    /* خطة كان هذا شاهدها: تعود «مخطّطة» (فرّغت القاعدة ربطها) فتظهر بـ«أعمال تنتظر التوثيق» —
+       لا تبقى «منفّذة» بلا شاهد. الاسترجاع من السلة يعيدها «منفّذة» بربطها (trashRelinkShahidSources) */
+    if(links && links.planIds.length){
+      try{
+        await sb.from('lesson_plans').update({ status: 'planned', updated_at: new Date().toISOString() })
+          .eq('user_id', uid).in('id', links.planIds).eq('status', 'done').is('shahid_id', null);
+      } catch(e){ /* غير حرج */ }
     }
 
     const originalIndex = myRecords.findIndex(r => String(r.id) === String(id));
