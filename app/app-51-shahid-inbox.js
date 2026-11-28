@@ -22,6 +22,9 @@
    ============================================================ */
 
 const INBOX_RULE_KEY = 'shahid_inbox';
+/* «ذكّرني بعد أسبوع»: نفس جدول التجاهل بمفتاح آخر؛ يعود العمل تلقائيًا بعد المدة (من dismissed_at) — بلا تعديل بالقاعدة */
+const INBOX_SNOOZE_KEY = 'shahid_inbox_later';
+const INBOX_SNOOZE_DAYS = 7;
 const INBOX_PLAN_DAYS = 30;       /* خطط حلّ موعدها خلال آخر 30 يومًا */
 const INBOX_TASK_DAYS = 180;      /* مهام أُنشئت خلال آخر 180 يومًا */
 const INBOX_FOLLOWUP_DAYS = 120;  /* متابعات أُغلقت بتحسّن خلال آخر 120 يومًا */
@@ -113,6 +116,22 @@ function sortInboxItems(items, gapOf){
 
 function inboxIsDismissed(dismissals, key){
   return (dismissals || []).some(d => d.rule_key === INBOX_RULE_KEY && d.subject_key === key);
+}
+
+/* تاريخ عودة عمل مؤجَّل لم يحن بعد ('YYYY-MM-DD')، أو null إن لم يُؤجَّل أو انتهى تأجيله */
+function inboxSnoozedUntil(dismissals, key, todayIso){
+  const d = (dismissals || []).find(x => x.rule_key === INBOX_SNOOZE_KEY && x.subject_key === key);
+  if(!d || !d.dismissed_at) return null;
+  const t = new Date(d.dismissed_at);
+  if(isNaN(t.getTime())) return null;
+  const until = addDaysIso(localIsoDate(t), INBOX_SNOOZE_DAYS);
+  return until > todayIso ? until : null;
+}
+
+/* بداية العام الدراسي الحالي (1 أغسطس — نفس حدّ getCycleYear): الاستبانات والمهام من عام سابق لا تُقترح */
+function inboxCycleStartIso(todayIso){
+  const y = Number(String(todayIso).slice(0, 4)), m = Number(String(todayIso).slice(5, 7));
+  return (m >= 8 ? y : y - 1) + '-08-01';
 }
 
 /* اسم الأسبوع ← أول يوم في كل ظهور له، تصاعديًا. الاسم يتكرر بالفصلين («الأسبوع الأول» مرتين)،
@@ -464,11 +483,11 @@ async function loadInboxItems(){
   const sinceIso = days => new Date(Date.now() - days * 86400000).toISOString();
 
   const [dRes, plRes, tRes, fRes, sRes, gRes, progOk] = await Promise.all([
-    sb.from('classroom_attention_dismissals').select('rule_key, subject_key').eq('teacher_id', uid).eq('rule_key', INBOX_RULE_KEY),
+    sb.from('classroom_attention_dismissals').select('rule_key, subject_key, dismissed_at').eq('teacher_id', uid).in('rule_key', [INBOX_RULE_KEY, INBOX_SNOOZE_KEY]),
     f.plans ? sb.from('lesson_plans').select('*').eq('user_id', uid).eq('status', 'planned')
       .lte('planned_date', todayIso).gte('planned_date', addDaysIso(todayIso, -INBOX_PLAN_DAYS)) : none,
     f.tasks ? sb.from('classroom_tasks').select('id, section_id, title, description, max_score, due_date, shahid_id, created_at')
-      .eq('teacher_id', uid).is('shahid_id', null).gte('created_at', sinceIso(INBOX_TASK_DAYS)) : none,
+      .eq('teacher_id', uid).is('shahid_id', null).gte('created_at', [sinceIso(INBOX_TASK_DAYS), inboxCycleStartIso(todayIso)].sort().pop()) : none,
     f.followups ? sb.from('classroom_followups').select('id, student_id, group_id, section_id, reason_type, reason_text, status, outcome, closed_at, shahid_id')
       .eq('teacher_id', uid).eq('status', 'closed').eq('outcome', 'improved').is('shahid_id', null).gte('closed_at', sinceIso(INBOX_FOLLOWUP_DAYS)) : none,
     (f.plans || f.tasks || f.followups || f.programs) ? sb.from('classroom_sections').select('id, name, grade_level_id').eq('teacher_id', uid) : none,
@@ -559,9 +578,10 @@ async function loadInboxItems(){
   if(p2 === null) return null;
   p2.forEach(it => items.push(it));
 
-  const visible = items.filter(it => !inboxIsDismissed(dismissals, it.key));
+  items.forEach(it => { const u = inboxSnoozedUntil(dismissals, it.key, todayIso); if(u) it.snoozeUntil = u; });
+  const visible = items.filter(it => !inboxIsDismissed(dismissals, it.key) && !it.snoozeUntil);
   /* المخفية: ما أخفاه المعلم وما زال عملًا قائمًا غير موثّق — تُعرض بقائمة «الأعمال المخفية» للإعادة */
-  const hidden = items.filter(it => inboxIsDismissed(dismissals, it.key))
+  const hidden = items.filter(it => inboxIsDismissed(dismissals, it.key) || it.snoozeUntil)
     .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
   return {
     items: sortInboxItems(visible, key => inboxElementGap(key, myPlan, planShahidCounts)),
@@ -581,7 +601,7 @@ async function inboxLoadPhase2(uid, f, todayIso, secLabel){
   const monthFrom = (() => { const [y, m] = todayIso.split('-').map(Number); const d = new Date(y, m - 1 - INBOX_LESSON_MONTHS, 1); return localIsoDate(d); })();
   const term = typeof crmAttentionTerm === 'function' ? crmAttentionTerm() : null;
   const [cRes, lRes, gRes] = await Promise.all([
-    f.surveys ? sb.from('survey_campaigns').select('id, title, audience, questions, min_results, created_at').eq('teacher_id', uid) : none,
+    f.surveys ? sb.from('survey_campaigns').select('id, title, audience, questions, min_results, created_at').eq('teacher_id', uid).gte('created_at', inboxCycleStartIso(todayIso)) : none,
     f.lessons ? fetchAllRows((from, to) => sb.from('classroom_lessons').select('id, section_id, lesson_date').eq('teacher_id', uid)
       .gte('lesson_date', monthFrom).lt('lesson_date', todayIso.slice(0, 8) + '01').order('id', { ascending: true }).range(from, to)) : none,
     f.tests && term ? sb.from('classroom_grade_columns').select('*').eq('teacher_id', uid).eq('academic_year', term.year).eq('semester', term.semester).eq('category', 'tests') : none
@@ -607,7 +627,7 @@ async function inboxLoadPhase2(uid, f, todayIso, secLabel){
       const key = 'survey:' + c.id;
       if(done.has(key)) return;
       items.push({ key, type: 'survey', ref: { campaignId: c.id }, elementKey: INBOX_SURVEY_ELEMENT[c.audience] || '',
-        title: 'استبانة رضا: ' + c.title, date: String(c.created_at || '').slice(0, 10), sub: `${n} ${n <= 10 ? 'ردود' : 'ردًا'} وصلت` });
+        title: 'استبانة رضا: ' + c.title, date: String(c.created_at || '').slice(0, 10), sub: 'وصل ' + arabicCountPhrase(n, SHAHID_COUNT_FORMS.replies) });
     });
   }
 
@@ -764,12 +784,12 @@ function renderInboxList(){
 /* «الأعمال المخفية (n)»: مطوية افتراضيًا، وكل عمل بزر «إعادة» (الإخفاء لا يحذف شيئًا، فالإعادة آمنة) */
 function inboxHiddenHtml(){
   if(!inboxHidden.length) return '';
-  const head = `<button type="button" class="tlx-more ibx-hidden-toggle" aria-expanded="${inboxHiddenOpen}" onclick="inboxToggleHidden()">${inboxHiddenOpen ? 'طيّ الأعمال المخفية' : 'الأعمال المخفية'} (${inboxHidden.length})</button>`;
+  const head = `<button type="button" class="tlx-more ibx-hidden-toggle" aria-expanded="${inboxHiddenOpen}" onclick="inboxToggleHidden()">${inboxHiddenOpen ? 'طيّ الأعمال المخفية والمؤجّلة' : 'الأعمال المخفية والمؤجّلة'} (${inboxHidden.length})</button>`;
   if(!inboxHiddenOpen) return `<div class="ibx-hidden">${head}</div>`;
   const rows = inboxHidden.map((it, i) => `<div class="tlx-ind ibx-hidden-row">
-      <span><b>${escapeHtml(it.title)}</b><small>${escapeHtml(it.sub)}</small></span>
+      <span><b>${escapeHtml(it.title)}</b><small>${escapeHtml(it.sub)}${it.snoozeUntil ? ' · مؤجّل — يعود ' + escapeHtml(inboxDateText(it.snoozeUntil) || it.snoozeUntil) : ''}</small></span>
       <button type="button" class="tlx-chip" ${inboxBusy ? 'disabled' : ''} onclick="inboxRestoreHidden(${i})">إعادة</button></div>`).join('');
-  return `<div class="ibx-hidden">${head}<div class="tlx-grp is-calm">أعمال أخفيتها — أعدها للقائمة متى شئت</div><div class="tlx-box">${rows}</div></div>`;
+  return `<div class="ibx-hidden">${head}<div class="tlx-grp is-calm">أعمال أخفيتها أو أجّلتها — أعدها للقائمة متى شئت</div><div class="tlx-box">${rows}</div></div>`;
 }
 
 function inboxToggleHidden(){
@@ -787,13 +807,13 @@ async function inboxRestoreHidden(i){
   inboxBusy = true;
   renderInboxList();
   const { error } = await sb.from('classroom_attention_dismissals').delete()
-    .eq('teacher_id', uid).eq('rule_key', INBOX_RULE_KEY).eq('subject_key', it.key);
+    .eq('teacher_id', uid).in('rule_key', [INBOX_RULE_KEY, INBOX_SNOOZE_KEY]).eq('subject_key', it.key);
   inboxBusy = false;
   if(seq !== inboxViewSeq || !isInboxViewOpen() || !currentUser || currentUser.id !== uid) return;
   if(error){ showToast('تعذّرت الإعادة: ' + error.message, 'error'); renderInboxList(); return; }
   inboxHidden = inboxHidden.filter(x => x.key !== it.key);
   if(!inboxHidden.length) inboxHiddenOpen = false;
-  inboxItems = sortInboxItems(inboxItems.concat([it]), key => inboxElementGap(key, myPlan, planShahidCounts));
+  inboxItems = sortInboxItems(inboxItems.concat([Object.assign({}, it, { snoozeUntil: undefined })]), key => inboxElementGap(key, myPlan, planShahidCounts));
   showToast('أُعيد العمل إلى القائمة', 'ok');
   renderInboxList();
 }
@@ -964,6 +984,7 @@ async function inboxOpen(i){
     if(hide && still()) await inboxDismissKey(it.key);
     return;
   }
+  sheet.listScroll = typeof window.scrollY === 'number' ? window.scrollY : 0; /* للعودة لنفس الموضع بالقائمة */
   inboxSheet = sheet;
   inboxAutoAll = false;
   renderInboxSheet();
@@ -1030,6 +1051,7 @@ function renderInboxSheet(){
     <div class="tlx-box">
       <button type="button" id="inboxFullBtn" class="tlx-mi" onclick="inboxOpenFullForm()"><i><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></i><span>تعديل كامل في نموذج الشاهد</span></button>
       ${isProg ? `<button type="button" id="inboxLinkBtn" class="tlx-mi" onclick="inboxLinkExisting()"><i><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></i><span>وثّقتها سابقًا — اربطها بشاهد موجود</span></button>` : ''}
+      <button type="button" id="inboxLaterBtn" class="tlx-mi" onclick="inboxSnooze()"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></i><span>ذكّرني بعد أسبوع</span></button>
       <button type="button" id="inboxHideBtn" class="tlx-mi" onclick="inboxDismiss()"><i><svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6c2 0 3.7.8 5 1.8M21 12s-3.5 6-9 6c-2 0-3.7-.8-5-1.8M4 4l16 16"/></svg></i><span>${isProg ? 'لم أنفّذها — أخفِها من القائمة' : 'ليس عملًا يُوثَّق — أخفِه من القائمة'}</span></button>
     </div>
     <div class="tlx-cta"><button type="button" id="inboxSaveBtn" class="tlx-btn is-navy" onclick="inboxSave()">${isProg ? 'نفّذتها — احفظ الشاهد' : 'حفظ الشاهد'}</button></div>`;
@@ -1074,10 +1096,27 @@ function inboxToggleCard(){
   renderInboxSheet();
 }
 
-function inboxBackToList(){
-  if(inboxBusy) return;
+/* العودة لموضع المعلم بالقائمة (لا لأعلاها) */
+function inboxRestoreListScroll(pos){
+  if(typeof pos === 'number' && pos > 0 && typeof window.scrollTo === 'function') window.scrollTo({ top: pos, behavior: 'auto' });
+}
+
+/* بعد حفظ شاهد: يُرفع العمل من القائمة محليًا (بلا إعادة تحميل كاملة)، وينقص «ينقصه» لعنصره بواحد،
+   والمعلم يعود لنفس موضعه ليكمل التوثيق */
+function inboxAfterSaved(s, elementKey){
+  inboxItems = inboxItems.filter(x => x.key !== s.item.key)
+    .map(x => (x.gap > 0 && x.elementKey === elementKey) ? Object.assign({}, x, { gap: x.gap - 1 }) : x);
   inboxSheet = null;
   renderInboxList();
+  inboxRestoreListScroll(s.listScroll);
+}
+
+function inboxBackToList(){
+  if(inboxBusy) return;
+  const pos = inboxSheet && inboxSheet.listScroll;
+  inboxSheet = null;
+  renderInboxList();
+  inboxRestoreListScroll(pos);
 }
 
 function inboxSetNames(on){
@@ -1119,7 +1158,7 @@ function inboxLinkExisting(){
 }
 
 function inboxSetButtons(disabled){
-  ['inboxSaveBtn', 'inboxFullBtn', 'inboxHideBtn', 'inboxLinkBtn'].forEach(id => { const b = document.getElementById(id); if(b) b.disabled = disabled; });
+  ['inboxSaveBtn', 'inboxFullBtn', 'inboxHideBtn', 'inboxLaterBtn', 'inboxLinkBtn'].forEach(id => { const b = document.getElementById(id); if(b) b.disabled = disabled; });
 }
 
 /* هل ما زال العمل بانتظار التوثيق؟ قراءة أحدث حالة من القاعدة قبل الحفظ مباشرة
@@ -1260,10 +1299,10 @@ async function inboxSave(){
       if(typeof loadPlan === 'function') loadPlan();
     }
     showToast('تم حفظ الشاهد ✓' + (inserted.ref_number ? ' — ' + inserted.ref_number : ''), 'ok');
-    /* لو بقي على الشاشة نفسها: نعود للقائمة محدّثة */
+    /* لو بقي على الشاشة نفسها: نعود للقائمة في نفس الموضع، بلا العمل المحفوظ */
     if(isInboxViewOpen() && inboxSheet === s && currentUser && currentUser.id === uid){
       inboxBusy = false;
-      await showInbox();
+      inboxAfterSaved(s, el.key);
     }
   } catch(err){
     cleanup();
@@ -1347,26 +1386,36 @@ async function inboxOpenFullForm(){
 }
 
 /* يحفظ الإخفاء بجدول التجاهل باسم المعلم؛ true عند النجاح */
-async function inboxDismissKey(key){
+async function inboxDismissKey(key, later){
   if(inboxBusy || !currentUser) return false;
   inboxBusy = true;
   inboxSetButtons(true);
   const uid = currentUser.id;
   const sheet = inboxSheet;
   const { error } = await sb.from('classroom_attention_dismissals').upsert(
-    { teacher_id: uid, rule_key: INBOX_RULE_KEY, subject_key: key, dismissed_at: new Date().toISOString() },
+    { teacher_id: uid, rule_key: later ? INBOX_SNOOZE_KEY : INBOX_RULE_KEY, subject_key: key, dismissed_at: new Date().toISOString() },
     { onConflict: 'teacher_id,rule_key,subject_key' });
   inboxBusy = false;
-  if(error){ showToast('تعذّر الإخفاء: ' + error.message, 'error'); if(inboxSheet === sheet) inboxSetButtons(false); return false; }
-  showToast('أُخفي من القائمة', 'ok');
+  if(error){ showToast((later ? 'تعذّر التأجيل: ' : 'تعذّر الإخفاء: ') + error.message, 'error'); if(inboxSheet === sheet) inboxSetButtons(false); return false; }
+  const until = later ? addDaysIso(localIsoDate(), INBOX_SNOOZE_DAYS) : null;
+  showToast(later ? 'أُجّل — يعود للقائمة ' + (inboxDateText(until) || 'بعد أسبوع') : 'أُخفي من القائمة', 'ok');
   if(isInboxViewOpen() && inboxSheet === sheet && currentUser && currentUser.id === uid){
     const moved = inboxItems.find(x => x.key === key);
     inboxItems = inboxItems.filter(x => x.key !== key);
-    if(moved && !inboxHidden.some(x => x.key === key)) inboxHidden = [moved].concat(inboxHidden);
+    if(moved && !inboxHidden.some(x => x.key === key)) inboxHidden = [Object.assign({}, moved, until ? { snoozeUntil: until } : {})].concat(inboxHidden);
+    const pos = sheet && sheet.listScroll;
     inboxSheet = null;
     renderInboxList();
+    inboxRestoreListScroll(pos);
   }
   return true;
+}
+
+/* «ذكّرني بعد أسبوع»: لا تأكيد — قابل للتراجع بزر «إعادة» */
+async function inboxSnooze(){
+  const s = inboxSheet;
+  if(!s || inboxBusy) return;
+  await inboxDismissKey(s.item.key, true);
 }
 
 async function inboxDismiss(){
