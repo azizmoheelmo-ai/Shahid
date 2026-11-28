@@ -13,8 +13,10 @@
    - الترتيب بنواقص الخطة: العنصر الذي ينقصه شواهد عن مستهدفه أولًا.
    - «أخفِ هذا العمل»: يُحفظ بجدول التجاهل القائم (rule_key = 'shahid_inbox')، بلا مدة.
    - كل استعلام بتصفية المعلم صراحةً (CLAUDE.md §1) لا بالسياسات وحدها.
-   - الحفظ بمعرّف يُولَّد عند فتح الورقة: نقرة ثانية أو تبويب آخر يصطدم بالمفتاح
+   - الحفظ بمعرّف يُولَّد عند فتح الورقة: نقرة ثانية على الورقة نفسها تصطدم بالمفتاح
      الأساسي (23505) بدل شاهد مكرر، ثم نكمل الربط على الشاهد الموجود.
+   - وكل شاهد من هنا يحمل مرجع عمله (source_ref = مفتاح البند) لكل المصادر: تبويبان أو
+     جهازان يحفظان العمل نفسه معًا يصطدمان بالفهرس الفريد (user_id, source_ref) فلا شاهد مكرر.
    - ختم المصدر: source_type + source_note على الشاهد (يظهر بالبطاقة والـPDF).
      لو لم يُشغَّل SQL الأعمدة بعد، يُحفظ الشاهد بدونها (لا يتعطل الحفظ).
    ============================================================ */
@@ -263,6 +265,12 @@ function shahidSourceStamp(rec){
   const label = rec && SHAHID_SOURCE_LABELS[rec.source_type];
   if(!label) return '';
   return label + (rec.source_note ? ' — ' + rec.source_note : '');
+}
+
+/* مرجع العمل للفهرس الفريد: مفتاح البند إن طابق قيد العمود في القاعدة، وإلا بلا مرجع */
+function inboxSourceRef(key){
+  const k = String(key || '');
+  return /^[a-z_]{2,20}:[A-Za-z0-9:-]{1,100}$/.test(k) ? k : null;
 }
 
 function inboxNewId(){
@@ -1159,7 +1167,10 @@ async function inboxSave(){
   inboxBusy = true;
   inboxSetButtons(true);
   const uploaded = [];
-  const cleanup = () => { if(uploaded.length) sb.storage.from('shawahid-photos').remove(uploaded).catch(() => {}); };
+  /* نتيجة الإدراج مجهولة (ضاع الرد وتعذّر التحقق): ربما حُفظ الصف بهذه الصور — لا نحذفها.
+     صورة يتيمة بالتخزين أهون من شاهد محفوظ بصور معطوبة؛ وإعادة المحاولة تكمل على الصف الموجود */
+  let outcomeUnknown = false;
+  const cleanup = () => { if(uploaded.length && !outcomeUnknown) sb.storage.from('shawahid-photos').remove(uploaded.splice(0)).catch(() => {}); };
   try{
     if(!(await inboxStillPending(s.item))){
       showToast('هذا العمل وُثّق من قبل (ربما من جهاز آخر) — لا شاهد مكرر', 'ok');
@@ -1177,7 +1188,8 @@ async function inboxSave(){
       try{ files.unshift(await renderEvidenceCardFile(s.card)); }
       catch(e){ showToast('تعذّر رسم بطاقة الدليل — يُحفظ الشاهد بدونها', 'error'); }
     }
-    const urls = await Promise.all(files.map(async (file) => {
+    /* allSettled لا all: ننتظر كل الرفعات قبل أي تنظيف — وإلا رفعٌ ينتهي بعد فشل غيره يبقى يتيمًا */
+    const ups = await Promise.allSettled(files.map(async (file) => {
       const rawExt = (file.name.split('.').pop() || 'jpg').toLowerCase();
       const ext = /^[a-z0-9]{1,5}$/.test(rawExt) ? rawExt : 'jpg';
       const path = `${uid}/${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`;
@@ -1186,6 +1198,9 @@ async function inboxSave(){
       uploaded.push(path);
       return sb.storage.from('shawahid-photos').getPublicUrl(path).data.publicUrl;
     }));
+    const upFail = ups.find(r => r.status === 'rejected');
+    if(upFail) throw upFail.reason;
+    const urls = ups.map(r => r.value);
     /* هدف واحد للعنصر = يُربط تلقائيًا (نفس سلوك نموذج الشاهد: updateExample بـapp-09) */
     const goals = ((typeof myPlanGoals !== 'undefined' && myPlanGoals[el.key]) || []).filter(g => g.id);
     const meta = (currentUser && currentUser.user_metadata) || {};
@@ -1194,14 +1209,17 @@ async function inboxSave(){
       school: getProfileSchool(), subject: getProfileSubject(),
       draft: s.draft, qual: s.qual, elementKey: el.key, elementLabel: el.label,
       goalId: goals.length === 1 ? goals[0].id : null, photoUrls: urls, sourceType: s.item.type,
-      sourceRef: INBOX_REF_TYPES.includes(s.item.type) ? s.item.key : null,
+      sourceRef: inboxSourceRef(s.item.key),
       program: s.item.type === 'program_session' ? s.item.ref : null
     });
     let { data: inserted, error } = await insertShahidWithSource(record);
     if(error && !error.code){
       /* خطأ شبكة لا خطأ قاعدة: ربما حُفظ الصف وضاع الرد — نتحقق قبل حذف الصور المرفوعة */
-      const { data: maybe } = await sb.from('shawahid').select('*').eq('id', s.id).eq('user_id', uid).maybeSingle();
+      let maybe = null, maybeErr = null;
+      try{ ({ data: maybe, error: maybeErr } = await sb.from('shawahid').select('*').eq('id', s.id).eq('user_id', uid).maybeSingle()); }
+      catch(e){ maybeErr = e; }
       if(maybe){ inserted = maybe; error = null; }
+      else if(maybeErr) outcomeUnknown = true;
     }
     if(error && error.code === '23505'){
       /* حُفظ من قبل (نقرة/تبويب آخر): لا شاهد مكرر — نكمل الربط على الموجود */
@@ -1209,7 +1227,7 @@ async function inboxSave(){
       const { data: existing } = await sb.from('shawahid').select('*').eq('id', s.id).eq('user_id', uid).maybeSingle();
       if(!existing){
         /* تعارض على المرجع (source_ref) لا على المعرّف: العمل وُثّق بشاهد آخر — لا تكرار */
-        if(INBOX_REF_TYPES.includes(s.item.type)){
+        if(record.source_ref){
           showToast('هذا العمل وُثّق من قبل (ربما من جهاز آخر) — لا شاهد مكرر', 'ok');
           if(isInboxViewOpen() && inboxSheet === s && currentUser && currentUser.id === uid){ inboxBusy = false; await showInbox(); }
           return;
@@ -1288,6 +1306,11 @@ async function inboxOpenFullForm(){
       if(it.type === 'program_session' && !descBox.value.trim()){
         descBox.value = s.draft.description || '';
         quantBox.value = s.draft.quant || '';
+      }
+      /* المصادر الأولى: مرجع العمل يرافق النموذج (saveShahid) كما في الورقة — لا شاهد مكرر من تبويب آخر.
+         (دوال فتح النموذج تبدأ بـstartNewShahid الذي يصفّر المرجع، فيُضبط بعدها) */
+      if(!INBOX_REF_TYPES.includes(it.type) && inboxSourceRef(it.key)){
+        inboxRefContext = { sourceType: it.type, sourceRef: inboxSourceRef(it.key), sourceNote: (s.draft && s.draft.sourceNote) || '' };
       }
       if(s.files.length || (s.card && s.cardOn)) showToast('الصور وبطاقة الدليل لا تنتقل للنموذج الكامل — أرفق صورك فيه', 'error');
       inboxSheet = null;
