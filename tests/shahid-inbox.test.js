@@ -87,6 +87,8 @@ function inboxApp(seed, log, opts){
     getProfileSchool = () => 'مدرسة'; getProfileSubject = () => 'مادة';
     loadPlan = async () => ({ ok: true });
     myPlan = {}; planShahidCounts = {};
+    /* بيانات الاختبارات نسبية لليوم (daysAgo): حدّ العام الدراسي ثابت هنا كي لا تفشل في أوائل أغسطس */
+    inboxCycleStartIso = () => '2000-08-01';
   `);
   return app;
 }
@@ -713,8 +715,9 @@ test('إعادة عمل مخفي: حذف الإخفاء باسم المعلم و
   const dels = log.filter(l => l.table === 'classroom_attention_dismissals' && l.op === 'delete');
   assert.equal(dels.length, 1);
   const f = dels[0].filters;
-  [['teacher_id', 'u1'], ['rule_key', 'shahid_inbox'], ['subject_key', 'plan:p1']].forEach(([c, v]) =>
+  [['teacher_id', 'u1'], ['subject_key', 'plan:p1']].forEach(([c, v]) =>
     assert.ok(f.some(([op, cc, vv]) => op === 'eq' && cc === c && vv === v), c));
+  assert.ok(f.some(([op, cc, vv]) => op === 'in' && cc === 'rule_key' && J(vv).join() === 'shahid_inbox,shahid_inbox_later'), 'الإخفاء والتأجيل معًا');
   assert.ok(J(runInAppContext(app, 'inboxItems.map(i => i.key)')).includes('plan:p1'));
   assert.deepEqual(J(runInAppContext(app, 'inboxHidden.map(i => i.key)')), ['task:t-hidden'], 'المعاد وحده يخرج');
 });
@@ -973,4 +976,68 @@ test('«تعديل كامل» مع صور أو بطاقة: تأكيد قبل ا�
   await runInAppContext(app, `inboxOpenFullForm()`);
   assert.equal(runInAppContext(app, 'window.__asked.length'), 1);
   assert.equal(runInAppContext(app, 'window.__opened === true'), true);
+});
+
+/* ============ المستوى المتوسط (2026-11-28): التأجيل، العام الحالي، البقاء في الموضع ============ */
+
+test('«ذكّرني بعد أسبوع»: يُحفظ تأجيلًا باسم المعلم، ينتقل للمخفية بتاريخ عودته، ويعود تلقائيًا بعد 7 أيام', async () => {
+  const log = [];
+  const app = inboxApp(SEED(), log);
+  runInAppContext(app, `window.scrollTo = () => {};`);
+  await openTaskSheet(app);
+  assert.match(runInAppContext(app, `document.getElementById('inboxBody').innerHTML`), /id="inboxLaterBtn"[^>]*>.*ذكّرني بعد أسبوع/s);
+  runInAppContext(app, `inboxHidden = [];`);
+  await runInAppContext(app, `Promise.all([inboxSnooze(), inboxSnooze()])`);
+  const ups = log.filter(l => l.table === 'classroom_attention_dismissals' && l.op === 'upsert');
+  assert.equal(ups.length, 1, 'نقرتان = طلب واحد');
+  assert.deepEqual({ t: ups[0].rows[0].teacher_id, r: ups[0].rows[0].rule_key, s: ups[0].rows[0].subject_key }, { t: 'u1', r: 'shahid_inbox_later', s: 'task:t1' });
+  assert.ok(!J(runInAppContext(app, 'inboxItems.map(i => i.key)')).includes('task:t1'));
+  const h = J(runInAppContext(app, 'inboxHidden'));
+  assert.equal(h[0].key, 'task:t1');
+  assert.equal(h[0].snoozeUntil, daysAgo(-7));
+  assert.match(runInAppContext(app, `inboxHiddenOpen = true; renderInboxList(); document.getElementById('inboxBody').innerHTML`), /مؤجّل — يعود/);
+
+  /* من القاعدة: تأجيل اليوم مخفي، وتأجيل قبل 8 أيام انتهى فيظهر العمل */
+  const seed = SEED();
+  seed.classroom_attention_dismissals.push({ teacher_id: 'u1', rule_key: 'shahid_inbox_later', subject_key: 'task:t1', dismissed_at: new Date().toISOString() });
+  const r1 = J(await runInAppContext(inboxApp(seed, []), 'loadInboxItems()'));
+  assert.ok(!r1.items.some(i => i.key === 'task:t1'));
+  assert.ok(r1.hidden.some(i => i.key === 'task:t1' && i.snoozeUntil));
+  seed.classroom_attention_dismissals[seed.classroom_attention_dismissals.length - 1].dismissed_at = new Date(Date.now() - 8 * 86400000).toISOString();
+  const r2 = J(await runInAppContext(inboxApp(seed, []), 'loadInboxItems()'));
+  assert.ok(r2.items.some(i => i.key === 'task:t1'), 'انتهى التأجيل');
+  assert.ok(!r2.hidden.some(i => i.key === 'task:t1'));
+});
+
+test('العام الدراسي الحالي: المهام والاستبانات من عام سابق لا تُقترح (الحد 1 أغسطس)', async () => {
+  const pure = loadApp();
+  assert.equal(pure.inboxCycleStartIso('2026-11-28'), '2026-08-01');
+  assert.equal(pure.inboxCycleStartIso('2027-03-01'), '2026-08-01');
+  assert.equal(pure.inboxCycleStartIso('2026-07-31'), '2025-08-01');
+  assert.equal(pure.inboxCycleStartIso('2026-08-01'), '2026-08-01');
+  const log = [];
+  const app = inboxApp(SEED(), log);
+  runInAppContext(app, `inboxCycleStartIso = () => '2999-08-01';`);
+  const r = J(await runInAppContext(app, 'loadInboxItems()'));
+  assert.ok(!r.items.some(i => i.type === 'task'), 'مهام قبل بداية العام لا تظهر');
+  const q = log.find(l => l.table === 'classroom_tasks' && l.op === 'select');
+  assert.ok(q.filters.some(([op, c, v]) => op === 'gte' && c === 'created_at' && v === '2999-08-01'));
+  assert.match(read('app/app-51-shahid-inbox.js'), /from\('survey_campaigns'\)[^\n]*\.gte\('created_at', inboxCycleStartIso\(todayIso\)\)/);
+});
+
+test('بعد الحفظ: يبقى المعلم في موضعه بالقائمة، بلا إعادة تحميل، وينقص «ينقصه» لعنصره', async () => {
+  const log = [];
+  const app = inboxApp(SEED(), log);
+  runInAppContext(app, `window.__scroll = []; window.scrollTo = (o) => window.__scroll.push(o.top); window.scrollY = 640;`);
+  await runInAppContext(app, `(async () => { const r = await loadInboxItems(); inboxItems = r.items.map(i => Object.assign({}, i, { gap: i.elementKey === 'تنوع أساليب التقويم' ? 3 : 0 }));
+    document.getElementById('inboxView').style.display = 'block'; await inboxOpen(inboxItems.findIndex(i => i.key === 'task:t1')); document.getElementById('inboxElement').value = inboxSheet.elementKey; })()`);
+  const before = log.length;
+  await runInAppContext(app, `document.getElementById('inboxQual').value = 'أثر'; inboxSave()`);
+  assert.equal(runInAppContext(app, 'inboxSheet'), null);
+  const keys = J(runInAppContext(app, 'inboxItems.map(i => i.key)'));
+  assert.ok(!keys.includes('task:t1'), 'المحفوظ رُفع');
+  assert.ok(keys.includes('plan:p1'), 'الباقي كما هو');
+  assert.equal(runInAppContext(app, `inboxItems.find(i => i.key === 'plan:p1').gap`), 2, 'خطة نفس العنصر: ينقصه 3 ← 2');
+  assert.ok(!log.slice(before).some(l => l.op === 'select' && l.table === 'lesson_plans'), 'لا إعادة تحميل للقائمة');
+  assert.equal(J(runInAppContext(app, 'window.__scroll')).pop(), 640, 'نفس الموضع');
 });
