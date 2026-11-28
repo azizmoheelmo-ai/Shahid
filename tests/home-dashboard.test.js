@@ -73,3 +73,12 @@ test('homeActionCardState', async (t) => {
     assert.equal(s.items[0].text, '3 مهام مستحقة هذا الأسبوع');
   });
 });
+
+test('«يحتاج إجراء الآن» لا تعدّ حصص البرامج (مكانها «أعمال تنتظر التوثيق» وحدها)، ويبقى تنبيه النطاق', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'app-04-academic-crm.js'), 'utf8');
+  const body = src.slice(src.indexOf('async function loadAndRenderHomeDashboardExtras'), src.indexOf('function homeActionCardState'));
+  assert.doesNotMatch(body, /countUndocumentedSessionsForWeek/, 'لا عدّ للحصص هنا');
+  assert.doesNotMatch(body, /loadCalendarData/, 'ولا جلب للتقويم لأجلها');
+  assert.match(body, /const sessionsThisWeek = 0;/);
+  assert.match(body, /\(hasWork && activityPrograms\.length && !calendarRegion\) \? 'no_region' : 'ok'/);
+});
