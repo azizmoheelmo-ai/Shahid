@@ -1000,9 +1000,12 @@ async function saveShahid(){
     }
 
     if(editingId){
-      const { error } = await sb.from('shawahid').update(record).eq('id', editingId);
+      /* تصفية المعلم صراحةً (CLAUDE.md §1) — المعلم لا يعدّل إلا شواهده (myRecords مصفّاة به).
+         صفر صفوف = الشاهد حُذف (من جهاز آخر غالبًا): خطأ واضح لا «نجاح» وهمي */
+      const { data: upd, error } = await sb.from('shawahid').update(record).eq('id', editingId).eq('user_id', currentUser.id).select('id');
       if(error && !error.code) newPaths.length = 0; /* نتيجة مجهولة: لا نحذف صورًا ربما صارت للشاهد */
       if(error) throw error;
+      if(!(upd || []).length) throw new Error('هذا الشاهد لم يعد موجودًا — ربما حُذف من جهاز آخر');
       newPaths.length = 0; /* الصور صارت للشاهد */
       formDirty = false;
       clearDraft();

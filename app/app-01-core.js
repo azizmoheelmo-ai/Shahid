@@ -282,9 +282,29 @@ function arabicCountPhrase(n, forms){
 
 /* تاريخ داخل نص الشاهد: «24/11/2026». صيغة 2026-11-24 تنقلب وتنكسر بين السطرين وسط النص
    العربي (والشاهد يصل للمقيّم وملف PDF)؛ الأرقام بالشرطة المائلة تبقى كتلة واحدة صحيحة الاتجاه */
-function shahidDateText(iso){
+/* والهجري تلقائيًا بجانبه (قرار المستخدم 2026-11-28): «24/11/2026م (14/6/1448هـ)». حرف «م» بعد الميلادي
+   ضروري: بدونه تنقلب الأقواس وترتيب التاريخين وسط النص العربي (جُرّب).
+   mode: 'paren' داخل قوسين قائمين («24/11/2026م — 14/6/1448هـ»)، 'short' الميلادي وحده (ختم المصدر القصير).
+   بيئة بلا تقويم أم القرى (Intl) = الميلادي وحده بلا خطأ */
+function shahidHijriText(iso){
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
-  return m ? Number(m[3]) + '/' + Number(m[2]) + '/' + m[1] : String(iso || '');
+  if(!m) return '';
+  try{
+    const parts = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', { day: 'numeric', month: 'numeric', year: 'numeric' })
+      .formatToParts(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12));
+    const get = t => (parts.find(p => p.type === t) || {}).value;
+    const d = Number(get('day')), mo = Number(get('month')), y = Number(get('year'));
+    return d && mo && y > 1300 ? d + '/' + mo + '/' + y + 'هـ' : '';
+  } catch(e){ return ''; }
+}
+function shahidDateText(iso, mode){
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  if(!m) return String(iso || '');
+  const g = Number(m[3]) + '/' + Number(m[2]) + '/' + m[1];
+  if(mode === 'short') return g;
+  const h = shahidHijriText(iso);
+  if(!h) return g;
+  return mode === 'paren' ? g + 'م — ' + h : g + 'م (' + h + ')';
 }
 
 /* صيغ العدد والمعدود لنصوص الشواهد المولَّدة (arabicCountPhrase) */
@@ -298,7 +318,8 @@ const SHAHID_COUNT_FORMS = {
   days: { one: 'يوم واحد', two: 'يومين', few: '{n} أيام', many: '{n} يومًا' },
   schoolDays: { one: 'يوم دراسي واحد', two: 'يومين دراسيين', few: '{n} أيام دراسية', many: '{n} يومًا دراسيًا' },
   sections: { one: 'شعبة واحدة', two: 'شعبتين', few: '{n} شعب', many: '{n} شعبة' },
-  criteria: { one: 'معيار واحد', two: 'معيارين', few: '{n} معايير', many: '{n} معيارًا' }
+  criteria: { one: 'معيار واحد', two: 'معيارين', few: '{n} معايير', many: '{n} معيارًا' },
+  participants: { one: 'مشارك واحد', two: 'مشاركَين', few: '{n} مشاركين', many: '{n} مشاركًا' }
 };
 
 /* تحذير المعلم قبل مغادرة الصفحة بتعديلات غير محفوظة، أو أثناء عملية طباعة/تصدير لم تكتمل بعد */
@@ -570,7 +591,8 @@ function applyDraft(d){
     const r = d.inbox_ref;
     inboxRefContext = (!editingId && r && typeof r.sourceRef === 'string' && /^[a-z_]{2,20}:[A-Za-z0-9:-]{1,100}$/.test(r.sourceRef)
       && typeof SHAHID_SOURCE_LABELS !== 'undefined' && Object.prototype.hasOwnProperty.call(SHAHID_SOURCE_LABELS, r.sourceType)
-      && r.sourceRef.indexOf(r.sourceType === 'lesson_plan' ? 'plan:' : r.sourceType === 'program_session' ? 'program:' : r.sourceType + ':') === 0)
+      && (r.sourceRef.indexOf(r.sourceType === 'lesson_plan' ? 'plan:' : r.sourceType === 'program_session' ? 'program:' : r.sourceType + ':') === 0
+        || (r.sourceType === 'test_analysis' && r.sourceRef.indexOf('improve:') === 0)))
       ? { sourceType: r.sourceType, sourceRef: r.sourceRef, sourceNote: String(r.sourceNote || '') } : null;
   }
   formDirty = true;

@@ -1121,7 +1121,7 @@ test('نموذج الشاهد: فشل الحفظ لا يترك صورًا يتي
   assert.match(body, /const ups = await Promise\.allSettled\(selectedPhotoFiles\.map/);
   assert.match(body, /newPaths\.push\(path\)/);
   assert.equal((body.match(/if\(error && !error\.code\) newPaths\.length = 0;/g) || []).length, 2, 'التحديث والإدراج');
-  assert.equal((body.match(/if\(error\) throw error;\s*newPaths\.length = 0;/g) || []).length, 2, 'بعد نجاح الكتابة');
+  assert.equal((body.match(/if\(error\) throw error;\s*(if\(!\(upd \|\| \[\]\)\.length\) throw new Error\([^)]*\);\s*)?newPaths\.length = 0;/g) || []).length, 2, 'بعد نجاح الكتابة');
   assert.match(body, /\} catch\(err\)\{[\s\S]*if\(newPaths\.length\) sb\.storage\.from\('shawahid-photos'\)\.remove\(newPaths\.splice\(0\)\)/);
 });
 
@@ -1207,4 +1207,113 @@ test('شاهد الاختبار: العنوان يذكر الشعبة (اختب�
   assert.match(d.sourceNote, /^سلّم تقدير من معيارين لـ/);
   assert.doesNotMatch(d.description + d.sourceNote, /\d+ معايير/);
   assert.match(read('app/app-51-shahid-inbox.js'), /title: 'تحليل نتائج اختبار: ' \+ c\.name \+ \(sec \? ' — ' \+ sec : ''\)/);
+});
+
+/* ============ التاريخ الهجري، جهد المتابعة، من التشخيص إلى النتيجة، حفظ التعديل (2026-11-28) ============ */
+
+test('التاريخ الهجري تلقائيًا بجانب الميلادي في نص الشاهد («م» يمنع انقلاب الأقواس)', () => {
+  const app = loadApp();
+  assert.equal(app.shahidDateText('2026-11-24'), '24/11/2026م (14/6/1448هـ)');
+  assert.equal(app.shahidDateText('2026-10-14', 'paren'), '14/10/2026م — 3/5/1448هـ');
+  assert.equal(app.shahidDateText('2026-11-24', 'short'), '24/11/2026');
+  assert.equal(app.shahidDateText(''), '');
+  assert.equal(app.shahidDateText('x'), 'x');
+});
+
+test('حفظ تعديل شاهد: بتصفية المعلم صراحةً، وشاهد حُذف من جهاز آخر = خطأ واضح لا نجاح وهمي', () => {
+  const src = read('app/app-09-shahid-form.js');
+  assert.match(src, /from\('shawahid'\)\.update\(record\)\.eq\('id', editingId\)\.eq\('user_id', currentUser\.id\)\.select\('id'\)/);
+  assert.match(src, /if\(!\(upd \|\| \[\]\)\.length\) throw new Error\('هذا الشاهد لم يعد موجودًا/);
+});
+
+test('جهد متابعة: متابعة أُغلقت بلا تحسّن وبإجراء مسجّل تُقترح بعنصرها حسب السبب، وبلا إجراء لا', async () => {
+  const seed = SEED();
+  seed.classroom_followups.push(
+    { id: 'fe', teacher_id: 'u1', group_id: null, student_id: 'a', section_id: 'S', reason_type: 'absence', reason_text: 'غاب 4 من 8', status: 'closed', outcome: 'not_improved', closed_at: daysAgo(3) + 'T00:00:00Z', created_at: daysAgo(40) + 'T00:00:00Z', shahid_id: null },
+    { id: 'fg', teacher_id: 'u1', group_id: null, student_id: 'b', section_id: 'S', reason_type: 'grades', reason_text: 'ضعف', status: 'closed', outcome: 'partial', closed_at: daysAgo(3) + 'T00:00:00Z', created_at: daysAgo(40) + 'T00:00:00Z', shahid_id: null },
+    { id: 'fn', teacher_id: 'u1', group_id: null, student_id: 'a', section_id: 'S', reason_type: 'behavior', reason_text: 'بلا إجراء', status: 'closed', outcome: 'not_improved', closed_at: daysAgo(3) + 'T00:00:00Z', created_at: daysAgo(40) + 'T00:00:00Z', shahid_id: null });
+  seed.classroom_students.forEach(x => { x.is_active = true; });
+  seed.classroom_followup_actions = [
+    { id: 'a1', teacher_id: 'u1', followup_id: 'fe', action_type: 'guardian_contact', note: null, action_date: daysAgo(30) },
+    { id: 'a2', teacher_id: 'u1', followup_id: 'fe', action_type: 'individual_session', note: null, action_date: daysAgo(20) },
+    { id: 'a3', teacher_id: 'u1', followup_id: 'fg', action_type: 'individual_session', note: null, action_date: daysAgo(20) }];
+  const r = J(await runInAppContext(inboxApp(seed, []), 'loadInboxItems()'));
+  const fe = r.items.find(i => i.key === 'followup:fe');
+  assert.ok(fe, 'جهد متابعة مقترح');
+  assert.equal(fe.ref.effort, true);
+  assert.match(fe.title, /^جهد متابعة: /);
+  assert.match(fe.sub, /أُغلقت دون تحسّن · إجراءان/);
+  assert.equal(fe.elementKey, 'الإدارة الصفية', 'الغياب ← الإدارة الصفية');
+  assert.equal(r.items.find(i => i.key === 'followup:fg').elementKey, 'تحسين نتائج المتعلمين', 'الدرجات ← تحسين النتائج');
+  assert.ok(!r.items.some(i => i.key === 'followup:fn'), 'بلا إجراء مسجّل لا جهد يُوثَّق');
+  const g = r.items.find(i => i.key === 'followup:g1');
+  assert.ok(g && !g.ref.effort && /^متابعة جماعية/.test(g.title), 'المتحسّنة كما كانت');
+});
+
+test('نص «جهد متابعة»: صادق بلا ادّعاء تحسّن، ويعدّ الإجراءات، والبطاقة بعنوانه', () => {
+  const app = loadApp();
+  const f = { id: 'F', reason_type: 'absence', reason_text: 'غاب 4 من 8', outcome: 'not_improved', baseline: { count: 4, of: 8 }, result: { sufficient: true, count: 3, of: 8 },
+    created_at: '2026-10-12T08:00:00Z', closed_at: '2026-11-20T08:00:00Z' };
+  const actions = [{ action_type: 'individual_session', note: null, action_date: '2026-10-19' }, { action_type: 'counselor', note: null, action_date: '2026-11-03' }];
+  const d = app.buildFollowupShahidDraft({ members: [{ followup: f, studentName: 'خالد' }], actions, sectionLabel: 'ثاني — 6' });
+  assert.equal(d.title, 'جهد متابعة: غاب 4 من 8');
+  assert.match(d.description, /فتحتُ متابعة في 12\/10\/2026م \(1\/5\/1448هـ\) وأغلقتها في 20\/11\/2026م \(10\/6\/1448هـ\)، ونفّذتُ خلالها إجراءين\./);
+  assert.equal(d.qual, 'النتيجة بحكم المعلم: لم يتحسّن.');
+  assert.match(d.reflection, /لم يتحقق التحسّن المطلوب بعد/);
+  assert.doesNotMatch(JSON.stringify(d), /خالد/);
+  const card = app.evidenceCardFollowup({ members: [{ followup: f }], reason: f.reason_text });
+  assert.match(card.title, /^جهد متابعة: /);
+  assert.equal(app.followupIsEffort([{ outcome: 'partial' }, { outcome: 'improved' }]), false, 'عضو متحسّن = متابعة متحسّنة');
+});
+
+test('من التشخيص إلى النتيجة: الإحصاء من الأرقام (إعادة بالأعلى)، وبلا أسماء', () => {
+  const app = loadApp();
+  const st = J(app.diagnosisResultStats({ column: { max_score: 10 }, pass: 50, imp: { retake: 'max', max_score: 10 },
+    rawScores: [{ student_id: 's1', score: 2 }, { student_id: 's2', score: 4 }, { student_id: 's3', score: 6 }, { student_id: 's4', score: 3 }],
+    impScores: [{ student_id: 's1', score: 7 }, { student_id: 's2', score: 4 }, { student_id: 's3', score: 9 }] }));
+  assert.deepEqual(st, { weak: 3, joined: 2, notJoined: 1, passedAfter: 1, stillWeak: 1, beforeAvg: 30, joinedBeforeAvg: 30, afterAvg: 55, othersJoined: 1 });
+  const d = app.buildDiagnosisResultShahidDraft({ column: { name: 'الوحدة 3' }, imp: { name: 'إعادة الوحدة 3', retake: 'max' }, stats: st, pass: 50, sectionLabel: 'ثاني — 7', date: '2026-11-24' });
+  assert.equal(d.title, 'من التشخيص إلى النتيجة: الوحدة 3 — ثاني — 7');
+  assert.equal(d.elementKey, 'تحسين نتائج المتعلمين');
+  assert.match(d.description, /فشخّصتُ 3 طلاب دون 50%\. نفّذتُ نشاط تحسين «إعادة الوحدة 3» \(إعادة يُعتمد فيها الأعلى من الدرجتين\) يوم 24\/11\/2026م \(14\/6\/1448هـ\)، وشارك فيه 2 منهم ومعهم طالب واحد آخرون\./);
+  assert.match(d.quant, /قبل التدخّل: 3 طلاب دون 50% · متوسطهم 30%/);
+  assert.match(d.quant, /بعد التدخّل: تجاوز 50% 1 من مشاركَين · متوسطهم 55% \(كان 30%\)/);
+  assert.match(d.quant, /لم يشارك: طالب واحد/);
+  assert.ok(d.sourceNote.length <= 200);
+});
+
+test('من التشخيص إلى النتيجة: يُقترح لنشاط تحسين على اختبار شارك فيه ضعيف، ويُحفظ بختم «تحليل اختبار» ومرجع improve:', async () => {
+  const log = [];
+  const { s } = seedPhase2();
+  s.classroom_improvements = [
+    { id: 'I1', teacher_id: 'u1', section_id: 'S', academic_year: '1448-1449', semester: 1, target: 'tests', name: 'إعادة الاختبار', max_score: 10, retake: 'max', column_id: 'T1', created_at: '2026-11-01T00:00:00Z' },
+    { id: 'I2', teacher_id: 'u1', section_id: 'S', academic_year: '1448-1449', semester: 1, target: 'tests', name: 'بلا ضعاف مشاركين', max_score: 10, retake: 'max', column_id: 'T1', created_at: '2026-11-01T00:00:00Z' },
+    { id: 'I3', teacher_id: 'u2', section_id: 'S', academic_year: '1448-1449', semester: 1, target: 'tests', name: 'لغيري', max_score: 10, retake: 'max', column_id: 'T1' }];
+  s.classroom_improvement_scores = [
+    { id: 'x1', teacher_id: 'u1', improvement_id: 'I1', student_id: 's1', score: 7, updated_at: '2026-11-24T08:00:00Z' },
+    { id: 'x2', teacher_id: 'u1', improvement_id: 'I2', student_id: 's5', score: 10 }];
+  const app = phase2App(s, log);
+  runInAppContext(app, `gradeRulesNow = () => ({ pass: 50, top: 90 }); window.scrollTo = () => {};
+    const els2 = getElementsOrder(); getElementsOrder = () => els2.concat([{ key: 'تحسين نتائج المتعلمين', label: 'تحسين نتائج المتعلمين (10%)' }]);`);
+  const r = J(await runInAppContext(app, 'loadInboxItems()'));
+  const it = r.items.find(i => i.key === 'improve:I1');
+  assert.ok(it, 'نشاط شارك فيه ضعيف');
+  assert.equal(it.type, 'diagnosis_result');
+  assert.ok(!r.items.some(i => i.key === 'improve:I2'), 'لم يشارك فيه ضعيف');
+  assert.ok(!r.items.some(i => i.key === 'improve:I3'), 'نشاط معلم آخر');
+  assert.ok(r.items.some(i => i.key === 'test_analysis:T1'), 'شاهد إضافي: تحليل الاختبار باقٍ');
+  const q = log.find(l => l.table === 'classroom_improvements');
+  assert.ok(q.filters.some(([op, c, v]) => op === 'eq' && c === 'teacher_id' && v === 'u1'));
+  await runInAppContext(app, `(async () => { inboxItems = (await loadInboxItems()).items; document.getElementById('inboxView').style.display = 'block';
+    await inboxOpen(inboxItems.findIndex(i => i.key === 'improve:I1')); document.getElementById('inboxElement').value = inboxSheet.elementKey; })()`);
+  assert.match(runInAppContext(app, 'inboxSheet.draft.quant'), /تجاوز 50% 1 من مشارك واحد/);
+  await runInAppContext(app, `document.getElementById('inboxQual').value = 'أثر'; inboxSave()`);
+  const ins = log.filter(l => l.table === 'shawahid' && l.op === 'insert');
+  assert.equal(ins.length, 1);
+  assert.equal(ins[0].rows[0].source_type, 'test_analysis', 'قيد القاعدة لا يعرف نوعًا جديدًا');
+  assert.equal(ins[0].rows[0].source_ref, 'improve:I1');
+  /* مسودة «تعديل كامل» تستعيد المرجع */
+  const app2 = loadApp({ currentUser: { id: 'u1' } });
+  runInAppContext(app2, `editingId = null; inboxRefContext = null; applyDraft(${JSON.stringify({ steps: [], inbox_ref: { sourceType: 'test_analysis', sourceRef: 'improve:I1' } })});`);
+  assert.equal(runInAppContext(app2, 'inboxRefContext && inboxRefContext.sourceRef'), 'improve:I1');
 });

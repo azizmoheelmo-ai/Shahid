@@ -45,7 +45,12 @@ const SHAHID_SOURCE_LABELS = {
 };
 /* مصادر المرحلة الثانية: لا عمود ربط في جداولها، فتُعرَّف بمرجع ثابت (shawahid.source_ref = مفتاح البند)
    والفهرس الفريد (user_id, source_ref) يمنع الشاهد المكرر. */
-const INBOX_REF_TYPES = ['survey', 'lessons_month', 'test_analysis', 'rubric_test'];
+const INBOX_REF_TYPES = ['survey', 'lessons_month', 'test_analysis', 'rubric_test', 'diagnosis_result'];
+/* «من التشخيص إلى النتيجة» (قرار المستخدم 2026-11-28، شاهد إضافي بجانب تحليل الاختبار): يُختم بنوع «تحليل نتائج
+   اختبار» (قيد source_type بالقاعدة لا يعرف نوعًا جديدًا — بلا تعديل SQL) ومرجعه improve:<نشاط التحسين> يميّزه */
+const INBOX_STAMP_TYPES = { diagnosis_result: 'test_analysis' };
+function inboxStampType(type){ return INBOX_STAMP_TYPES[type] || type; }
+const INBOX_TYPE_LABELS = { diagnosis_result: 'تشخيص وتدخّل ونتيجة في التطبيق' };
 const INBOX_LESSON_MONTHS = 3;   /* آخر 3 أشهر منتهية */
 const INBOX_LESSONS_MIN = 10;    /* شهر فيه أقل من 10 حصص مرصودة لا يُقترح */
 const INBOX_TEST_MIN = 5;        /* كحدّ تقرير الشعبة (SS_MIN_STUDENTS): لا حكم على أقل من 5 طلاب */
@@ -60,7 +65,8 @@ const INBOX_ICONS = {
   survey: '<svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg>',
   lessons_month: '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 14h2M12 14h2M16 14h0"/></svg>',
   test_analysis: '<svg viewBox="0 0 24 24"><path d="M5 20V10M10 20V4M15 20v-7M20 20v-4"/></svg>',
-  rubric_test: '<svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>'
+  rubric_test: '<svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>',
+  diagnosis_result: '<svg viewBox="0 0 24 24"><path d="M4 19l5-6 4 3 7-9"/><path d="M15 7h5v5"/><circle cx="4" cy="19" r="1"/></svg>'
 };
 
 let inboxItems = [];          /* آخر قائمة محمّلة */
@@ -491,8 +497,9 @@ async function loadInboxItems(){
       .lte('planned_date', todayIso).gte('planned_date', addDaysIso(todayIso, -INBOX_PLAN_DAYS)) : none,
     f.tasks ? sb.from('classroom_tasks').select('id, section_id, title, description, max_score, due_date, shahid_id, created_at')
       .eq('teacher_id', uid).is('shahid_id', null).gte('created_at', [sinceIso(INBOX_TASK_DAYS), inboxCycleStartIso(todayIso)].sort().pop()) : none,
+    /* كل المتابعات المغلقة غير الموثّقة: المتحسّنة كما كانت، وما لم يتحسّن فيه أحد = «جهد متابعة» (بإجراء مسجّل) */
     f.followups ? sb.from('classroom_followups').select('id, student_id, group_id, section_id, reason_type, reason_text, status, outcome, closed_at, shahid_id')
-      .eq('teacher_id', uid).eq('status', 'closed').eq('outcome', 'improved').is('shahid_id', null).gte('closed_at', sinceIso(INBOX_FOLLOWUP_DAYS)) : none,
+      .eq('teacher_id', uid).eq('status', 'closed').is('shahid_id', null).gte('closed_at', sinceIso(INBOX_FOLLOWUP_DAYS)) : none,
     (f.plans || f.tasks || f.followups || f.programs) ? sb.from('classroom_sections').select('id, name, grade_level_id').eq('teacher_id', uid) : none,
     (f.plans || f.tasks || f.followups || f.programs) ? sb.from('classroom_grade_levels').select('id, name').eq('teacher_id', uid) : none,
     f.programs ? loadActivityPrograms() : Promise.resolve(true)
@@ -544,14 +551,28 @@ async function loadInboxItems(){
     if(!fGroups.has(k)) fGroups.set(k, []);
     fGroups.get(k).push(x);
   });
+  /* «جهد متابعة» يحتاج إجراءً مسجّلًا واحدًا على الأقل (الشاهد يوثّق ما فُعل) */
+  const effortIds = [].concat(...[...fGroups.values()].filter(l => followupIsEffort(l)).map(l => l.map(x => x.id)));
+  const acted = new Map();
+  for(const ids of chunkArray(effortIds, 100)){
+    const { data, error } = await sb.from('classroom_followup_actions').select('followup_id').eq('teacher_id', uid).in('followup_id', ids);
+    if(error) return null;
+    (data || []).forEach(r => acted.set(r.followup_id, (acted.get(r.followup_id) || 0) + 1));
+  }
   fGroups.forEach((list, k) => {
     const f0 = list[0];
+    const effort = followupIsEffort(list);
+    /* المتحسّنة: أعضاؤها المتحسّنون فقط (كما كانت)؛ الجهد: كل الأعضاء */
+    const members = effort ? list : list.filter(x => x.outcome === 'improved');
+    const nActs = effort ? list.reduce((n, x) => n + (acted.get(x.id) || 0), 0) : 0;
+    if(effort && !nActs) return;
+    const sl = secLabel(f0.section_id);
     items.push({
-      key: 'followup:' + k, type: 'followup', ref: { followupIds: list.map(x => x.id), groupId: f0.group_id || null },
+      key: 'followup:' + k, type: 'followup', ref: { followupIds: members.map(x => x.id), groupId: f0.group_id || null, effort },
       elementKey: f0.reason_type === 'grades' ? 'تحسين نتائج المتعلمين' : 'الإدارة الصفية',
-      title: (f0.group_id ? 'متابعة جماعية: ' : 'متابعة طالب: ') + f0.reason_text,
+      title: effort ? (f0.group_id ? 'جهد متابعة جماعية: ' : 'جهد متابعة: ') + f0.reason_text : (f0.group_id ? 'متابعة جماعية: ' : 'متابعة طالب: ') + f0.reason_text,
       date: String(f0.closed_at || '').slice(0, 10),
-      sub: 'أُغلقت بتحسّن' + (secLabel(f0.section_id) ? ' · ' + secLabel(f0.section_id) : '')
+      sub: (effort ? 'أُغلقت دون تحسّن · ' + arabicCountPhrase(nActs, { one: 'إجراء واحد', two: 'إجراءان', few: '{n} إجراءات', many: '{n} إجراءً' }) : 'أُغلقت بتحسّن') + (sl ? ' · ' + sl : '')
     });
   });
 
@@ -646,11 +667,16 @@ async function inboxLoadPhase2(uid, f, todayIso, secLabel){
   const cols = (gRes.data || []).filter(c => !c.tool_id && (typeof gradeColumnVisible !== 'function' || gradeColumnVisible(c)));
   if(cols.length){
     const scored = new Map();
+    const rawByCol = new Map();
     for(const ids of chunkArray(cols.map(c => c.id), 100)){
-      const r = await fetchAllRows((from, to) => sb.from('classroom_grade_scores').select('id, column_id, score').eq('teacher_id', uid).in('column_id', ids)
+      const r = await fetchAllRows((from, to) => sb.from('classroom_grade_scores').select('id, column_id, student_id, score').eq('teacher_id', uid).in('column_id', ids)
         .not('score', 'is', null).order('id', { ascending: true }).range(from, to));
       if(r.error) return null;
-      (r.data || []).forEach(x => scored.set(x.column_id, (scored.get(x.column_id) || 0) + 1));
+      (r.data || []).forEach(x => {
+        scored.set(x.column_id, (scored.get(x.column_id) || 0) + 1);
+        if(!rawByCol.has(x.column_id)) rawByCol.set(x.column_id, []);
+        rawByCol.get(x.column_id).push(x);
+      });
     }
     const ready = cols.filter(c => (scored.get(c.id) || 0) >= INBOX_TEST_MIN);
     const rubric = new Set();
@@ -669,8 +695,94 @@ async function inboxLoadPhase2(uid, f, todayIso, secLabel){
       if(rubric.has(c.id) && !done.has(rKey)) items.push({ key: rKey, type: 'rubric_test', ref: { columnId: c.id }, elementKey: 'تنوع أساليب التقويم',
         title: 'اختبار بسلّم تقدير: ' + c.name + (sl ? ' — ' + sl : ''), date: String(c.created_at || '').slice(0, 10), sub: 'سلّم تقدير بمعايير' + (sl ? ' · ' + sl : '') });
     });
+    /* من التشخيص إلى النتيجة: نشاط تحسين مربوط باختبار بعينه، شارك فيه طالب واحد على الأقل ممن كانوا دون الحد */
+    const dr = await inboxDiagnosisItems(uid, term, ready, rawByCol, done, secLabel);
+    if(dr === null) return null;
+    dr.forEach(x => items.push(x));
   }
   return items;
+}
+
+/* أنشطة التحسين على اختبارات الفصل الحالي ← بنود «من التشخيص إلى النتيجة». قبل تحديث القاعدة (لا جدول/أعمدة) = لا بنود */
+async function inboxDiagnosisItems(uid, term, cols, rawByCol, done, secLabel){
+  const byCol = new Map((cols || []).map(c => [c.id, c]));
+  if(!byCol.size) return [];
+  const iRes = await sb.from('classroom_improvements').select('id, section_id, target, name, max_score, retake, column_id, created_at')
+    .eq('teacher_id', uid).eq('academic_year', term.year).eq('semester', term.semester).eq('target', 'tests').not('column_id', 'is', null);
+  if(iRes.error) return ['42P01', '42703', 'PGRST204', 'PGRST205'].includes(iRes.error.code) ? [] : null;
+  const imps = (iRes.data || []).filter(i => byCol.has(i.column_id) && !done.has('improve:' + i.id));
+  if(!imps.length) return [];
+  const scoresBy = new Map();
+  for(const ids of chunkArray(imps.map(i => i.id), 100)){
+    const r = await fetchAllRows((a, b) => sb.from('classroom_improvement_scores').select('id, improvement_id, student_id, score').eq('teacher_id', uid)
+      .in('improvement_id', ids).order('id', { ascending: true }).range(a, b));
+    if(r.error) return null;
+    (r.data || []).forEach(x => { if(!scoresBy.has(x.improvement_id)) scoresBy.set(x.improvement_id, []); scoresBy.get(x.improvement_id).push(x); });
+  }
+  const pass = Number((typeof gradeRulesNow === 'function' ? gradeRulesNow() : {}).pass) || 50;
+  const out = [];
+  imps.forEach(i => {
+    const c = byCol.get(i.column_id);
+    const st = diagnosisResultStats({ column: c, rawScores: rawByCol.get(c.id) || [], imp: i, impScores: scoresBy.get(i.id) || [], pass });
+    if(!st.weak || !st.joined) return;
+    const sl = secLabel(c.section_id);
+    out.push({ key: 'improve:' + i.id, type: 'diagnosis_result', ref: { improvementId: i.id, columnId: c.id }, elementKey: 'تحسين نتائج المتعلمين',
+      title: 'من التشخيص إلى النتيجة: ' + c.name + (sl ? ' — ' + sl : ''), date: String(i.created_at || '').slice(0, 10),
+      sub: `تحليل اختبار + نشاط «${i.name}» · تجاوز الحدَّ ${st.passedAfter} من ${arabicCountPhrase(st.joined, SHAHID_COUNT_FORMS.participants)}` });
+  });
+  return out;
+}
+
+/* إحصاء «من التشخيص إلى النتيجة» (دالة صرفة): الضعاف = دون pass% في الاختبار الأصلي، والنتيجة = درجتهم بعد هذا النشاط
+   وحده (improveApplyItem: إعادة/زيادة بسقف الاختبار). الأسماء لا تُستعمل أبدًا */
+function diagnosisResultStats(o){
+  const max = Number(o.column && o.column.max_score) || 0;
+  if(!(max > 0)) return { weak: 0, joined: 0, passedAfter: 0, notJoined: 0, beforeAvg: 0, afterAvg: 0, stillWeak: 0, othersJoined: 0 };
+  const pct = v => 100 * Number(v) / max;
+  const imp = new Map((o.impScores || []).filter(x => x.score !== null && x.score !== undefined && Number(x.score) >= 0).map(x => [x.student_id, Number(x.score)]));
+  const weakRows = (o.rawScores || []).filter(x => x.score !== null && x.score !== undefined && pct(x.score) < o.pass);
+  const joinedRows = weakRows.filter(x => imp.has(x.student_id));
+  const after = joinedRows.map(x => {
+    const r = typeof improveApplyItem === 'function' ? improveApplyItem(Number(x.score), [{ imp: o.imp, score: imp.get(x.student_id) }], max) : { score: Number(x.score) };
+    return pct(r.score === null ? x.score : r.score);
+  });
+  const avg = a => a.length ? Math.round(a.reduce((s, v) => s + v, 0) / a.length) : 0;
+  const weakIds = new Set(weakRows.map(x => x.student_id));
+  return {
+    weak: weakRows.length, joined: joinedRows.length, notJoined: weakRows.length - joinedRows.length,
+    passedAfter: after.filter(v => v >= o.pass).length, stillWeak: after.filter(v => v < o.pass).length,
+    beforeAvg: avg(weakRows.map(x => pct(x.score))), joinedBeforeAvg: avg(joinedRows.map(x => pct(x.score))), afterAvg: avg(after),
+    othersJoined: [...imp.keys()].filter(id => !weakIds.has(id)).length
+  };
+}
+
+const INBOX_IMPROVE_KIND = { replace: 'إعادة تحلّ محل الدرجة الأصلية', max: 'إعادة يُعتمد فيها الأعلى من الدرجتين' };
+
+/* نص «من التشخيص إلى النتيجة» — من الأرقام فقط، بلا ادّعاء سببية كاملة */
+function buildDiagnosisResultShahidDraft(o){
+  const c = o.column, i = o.imp, st = o.stats, pass = o.pass;
+  const sec = o.sectionLabel || '';
+  const kind = INBOX_IMPROVE_KIND[i.retake] || 'زيادة على درجة الاختبار';
+  const students = n => arabicCountPhrase(n, CRM_STUDENT_COUNT_FORMS);
+  return {
+    elementKey: 'تحسين نتائج المتعلمين',
+    title: 'من التشخيص إلى النتيجة: ' + c.name + (sec ? ' — ' + sec : ''),
+    classLabel: sec,
+    date: o.date || null,
+    description: `حلّلتُ نتائج «${c.name}»${sec ? ' في ' + sec : ''} فشخّصتُ ${students(st.weak)} دون ${pass}%. نفّذتُ نشاط تحسين «${i.name}» (${kind})`
+      + `${o.date ? ' يوم ' + shahidDateText(o.date) : ''}، وشارك فيه ${st.joined} منهم${st.othersJoined ? ' ومعهم ' + students(st.othersJoined) + ' آخرون' : ''}.`,
+    goal: 'رفع مستوى الطلاب الذين كشف التحليل ضعفهم، والتحقق من أثر التدخّل بالأرقام.',
+    steps: ['تحليل نتائج الاختبار وتصنيف الطلاب', `تحديد ${students(st.weak)} دون ${pass}% يحتاجون تدخّلًا`, `تنفيذ نشاط «${i.name}»`, 'رصد درجات النشاط ومقارنتها بالتشخيص'],
+    quant: `قبل التدخّل: ${students(st.weak)} دون ${pass}% · متوسطهم ${st.beforeAvg}%\n`
+      + `بعد التدخّل: تجاوز ${pass}% ${st.passedAfter} من ${arabicCountPhrase(st.joined, SHAHID_COUNT_FORMS.participants)} · متوسطهم ${st.afterAvg}% (كان ${st.joinedBeforeAvg}%)`
+      + (st.notJoined ? `\nلم يشارك: ${students(st.notJoined)}` : ''),
+    qual: '',
+    reflection: [
+      st.stillWeak ? `${students(st.stillWeak)} بقي دون ${pass}% بعد النشاط` : '',
+      st.notJoined ? `${students(st.notJoined)} لم يشارك` : ''
+    ].filter(Boolean).join('، ') + ((st.stillWeak || st.notJoined) ? ' — يحتاجون متابعة فردية.' : 'الأرقام تُظهر تحسّنًا بعد التدخّل ولا تثبت أنه سببه وحده.'),
+    sourceNote: `تشخيص ${st.weak} دون ${pass}% ← تجاوز ${st.passedAfter} من ${st.joined} بعد «${String(i.name).slice(0, 60)}»`
+  };
 }
 
 /* ============ بطاقات الدخول (الرئيسية + الشواهد) ============ */
@@ -903,6 +1015,27 @@ async function inboxPrepareSheet(it){
     for(const id of new Set((lRes.data || []).map(l => l.section_id))) labels.set(id, await inboxSectionLabel(id));
     sheet.draft = buildLessonsMonthShahidDraft({ month: it.ref.month, lessons: lRes.data || [], sectionLabel: id => labels.get(id) || '' });
     sheet.card = evidenceCardLessons({ month: it.ref.month, lessons: lRes.data || [] });
+  } else if(it.type === 'diagnosis_result'){
+    const [cRes, scRes, iRes, isRes] = await Promise.all([
+      sb.from('classroom_grade_columns').select('*').eq('teacher_id', uid).eq('id', it.ref.columnId).maybeSingle(),
+      fetchAllRows((a, b) => sb.from('classroom_grade_scores').select('id, student_id, score').eq('teacher_id', uid).eq('column_id', it.ref.columnId).order('id', { ascending: true }).range(a, b)),
+      sb.from('classroom_improvements').select('id, section_id, target, name, max_score, retake, column_id, created_at').eq('teacher_id', uid).eq('id', it.ref.improvementId).maybeSingle(),
+      fetchAllRows((a, b) => sb.from('classroom_improvement_scores').select('id, student_id, score, updated_at').eq('teacher_id', uid).eq('improvement_id', it.ref.improvementId).order('id', { ascending: true }).range(a, b))
+    ]);
+    if(cRes.error || scRes.error || iRes.error || isRes.error) throw new Error('تعذّر تحميل الاختبار ونشاط التحسين');
+    if(!cRes.data) throw new Error('الاختبار غير موجود — ربما حُذف');
+    if(!iRes.data || iRes.data.column_id !== it.ref.columnId) throw new Error('نشاط التحسين غير موجود — ربما حُذف');
+    const pass = Number((typeof gradeRulesNow === 'function' ? gradeRulesNow() : {}).pass) || 50;
+    const stats = diagnosisResultStats({ column: cRes.data, rawScores: scRes.data || [], imp: iRes.data, impScores: isRes.data || [], pass });
+    if(!stats.weak) throw new Error(`لم يكشف الاختبار طلابًا دون ${pass}% — لا تشخيص يُبنى عليه`);
+    if(!stats.joined) throw new Error(`لم يُرصد في النشاط أحد ممن كانوا دون ${pass}%`);
+    const sl = await inboxSectionLabel(cRes.data.section_id);
+    const date = (isRes.data || []).map(x => String(x.updated_at || '').slice(0, 10)).filter(Boolean).sort().pop() || String(iRes.data.created_at || '').slice(0, 10) || todayIso;
+    sheet.draft = buildDiagnosisResultShahidDraft({ column: cRes.data, imp: iRes.data, stats, pass, sectionLabel: sl, date });
+    sheet.card = { title: 'من التشخيص إلى النتيجة: ' + cRes.data.name, sub: sl, kind: 'pairs', caption: 'قبل التدخّل ← بعده', items: [
+      { label: `دون ${pass}%`, before: arabicCountPhrase(stats.weak, CRM_STUDENT_COUNT_FORMS), after: arabicCountPhrase(stats.stillWeak + stats.notJoined, CRM_STUDENT_COUNT_FORMS) },
+      { label: 'متوسط المشاركين منهم', before: stats.joinedBeforeAvg + '%', after: stats.afterAvg + '%' },
+      { label: `تجاوزوا ${pass}%`, before: '—', after: `${stats.passedAfter} من ${arabicCountPhrase(stats.joined, SHAHID_COUNT_FORMS.participants)}` }] };
   } else if(it.type === 'test_analysis' || it.type === 'rubric_test'){
     const [cRes, scRes] = await Promise.all([
       sb.from('classroom_grade_columns').select('*').eq('teacher_id', uid).eq('id', it.ref.columnId).maybeSingle(),
@@ -953,7 +1086,8 @@ function inboxRebuildFollowupDraft(sheet){
   const f0 = sheet.members[0].followup;
   const d = buildFollowupShahidDraft({ members: sheet.members, actions: sheet.actions, sectionLabel: sheet.sectionLabel,
     showNames: sheet.showNames, todayIso: localIsoDate() });
-  d.sourceNote = `متابعة فُتحت في ${String(f0.created_at || '').slice(0, 10)} وأُغلقت بتحسّن في ${String(f0.closed_at || '').slice(0, 10)}`;
+  const effort = typeof followupIsEffort === 'function' && followupIsEffort(sheet.members.map(m => m.followup));
+  d.sourceNote = `متابعة فُتحت في ${shahidDateText(String(f0.created_at || '').slice(0, 10), 'short')} وأُغلقت ${effort ? 'دون تحسّن كامل' : 'بتحسّن'} في ${shahidDateText(String(f0.closed_at || '').slice(0, 10), 'short')}`;
   sheet.draft = d;
 }
 
@@ -1032,21 +1166,21 @@ function renderInboxSheet(){
   body.innerHTML = `
     <button type="button" class="tlx-crumb" onclick="inboxBackToList()">› أعمال تنتظر التوثيق</button>
     <div class="tlx-hero"><div class="tlx-hero-top"><div><b>${escapeHtml(d.title)}</b>
-      <small>${escapeHtml(SHAHID_SOURCE_LABELS[s.item.type] || '')}${inboxDateText(d.date) ? ' · ' + escapeHtml(inboxDateText(d.date)) : ''}${d.classLabel ? ' · ' + escapeHtml(d.classLabel) : ''}</small></div></div></div>
+      <small>${escapeHtml(INBOX_TYPE_LABELS[s.item.type] || SHAHID_SOURCE_LABELS[s.item.type] || '')}${inboxDateText(d.date) ? ' · ' + escapeHtml(inboxDateText(d.date)) : ''}${d.classLabel ? ' · ' + escapeHtml(d.classLabel) : ''}</small></div></div></div>
     <div class="tlx-lbl">عنصر الأداء</div>
     <select id="inboxElement" class="tlx-inp" onchange="inboxSyncInputs()">${opts}</select>
     <div class="tlx-lbl">ما عبّأه التطبيق من بياناتك <small>تعدّله من «تعديل كامل»</small></div>
     <div class="tlx-box">${auto || '<div class="tlx-ans"><small>لا تفاصيل مسجّلة لهذا العمل — اكتب الأثر أدناه، أو أكمل الوصف من «تعديل كامل».</small></div>'}</div>
     ${names}
     <div class="tlx-lbl">الأثر الذي لاحظته <small>مطلوب — ما الذي تغيّر عند طلابك؟</small></div>
-    <textarea id="inboxQual" class="tlx-inp" rows="3" maxlength="${INBOX_QUAL_MAX}" placeholder="${escapeHtml(INBOX_QUAL_HINTS[s.item.type] || INBOX_QUAL_HINTS.lesson_plan)}" oninput="inboxSyncInputs()">${escapeHtml(s.qual || '')}</textarea>
+    <textarea id="inboxQual" class="tlx-inp" rows="3" maxlength="${INBOX_QUAL_MAX}" placeholder="${escapeHtml(INBOX_QUAL_HINTS[inboxHintKey(s.item)] || INBOX_QUAL_HINTS.lesson_plan)}" oninput="inboxSyncInputs()">${escapeHtml(s.qual || '')}</textarea>
     ${s.card ? `<div class="tlx-lbl">بطاقة الدليل <small>${s.cardOn ? 'تُرفق أول صورة في الشاهد' : 'لن تُرفق'}</small></div>
     ${s.cardOn ? `<div class="ibx-card-prev" aria-label="معاينة بطاقة الدليل"><div class="ibx-card-zoom">${buildEvidenceCardHtml(s.card)}</div></div>` : ''}
     <button type="button" class="tlx-chip${s.cardOn ? ' is-on' : ''}" ${inboxBusy ? 'disabled' : ''} onclick="inboxToggleCard()">${s.cardOn ? '✓ بطاقة الدليل — تُرفق (اضغط للإزالة)' : 'أرفق بطاقة الدليل'}</button>` : ''}
     ${s.report ? `<div class="tlx-lbl">صفحة التقرير الرسمي <small>${s.report.kind === 'survey' ? 'بلا التعليقات الحرة' : 'بلا أسماء طلاب'}</small></div>
     <button type="button" class="tlx-chip${s.reportOn ? ' is-on' : ''}" ${inboxBusy ? 'disabled' : ''} onclick="inboxToggleReport()">${s.reportOn ? '✓ ' + escapeHtml(s.report.label) + ' — تُرفق' : 'أرفق ' + escapeHtml(s.report.label)}</button>` : ''}
     <div class="tlx-lbl">صور أخرى أو مستند <small>اختياري — حتى ${INBOX_MAX_FILES}</small></div>
-    ${INBOX_PHOTO_TIPS[s.item.type] ? `<p class="ibx-tip">${escapeHtml(INBOX_PHOTO_TIPS[s.item.type])}</p>` : ''}
+    ${INBOX_PHOTO_TIPS[inboxHintKey(s.item)] ? `<p class="ibx-tip">${escapeHtml(INBOX_PHOTO_TIPS[inboxHintKey(s.item)])}</p>` : ''}
     <div class="tlx-chips">${files}${s.files.length < INBOX_MAX_FILES && !inboxBusy
       ? `<label class="tlx-chip ibx-add">تصوير<input type="file" accept="image/*" capture="environment" hidden onchange="inboxAddFiles(this)"></label>`
       + `<label class="tlx-chip ibx-add">＋ إرفاق<input type="file" accept="image/*,application/pdf" multiple hidden onchange="inboxAddFiles(this)"></label>` : ''}</div>
@@ -1069,8 +1203,14 @@ const INBOX_QUAL_HINTS = {
   survey: 'مثال: ما الذي غيّرته أو ستغيّره بعد نتائج الاستبانة؟',
   lessons_month: 'مثال: كيف ساعدك الرصد المنتظم في متابعة طلابك؟',
   test_analysis: 'مثال: ماذا فعلت مع الضعاف بعد الاختبار؟ وهل تحسّنوا؟',
-  rubric_test: 'مثال: ما المعيار الأضعف، وكيف عالجته مع الطلاب؟'
+  rubric_test: 'مثال: ما المعيار الأضعف، وكيف عالجته مع الطلاب؟',
+  followup_effort: 'مثال: كيف تجاوب وليّ الأمر أو الطالب؟ وما خطوتك التالية معه؟',
+  diagnosis_result: 'مثال: ماذا لاحظت على الطلاب بعد النشاط؟ ومن يحتاج متابعة بعد؟'
 };
+/* مفتاح الأمثلة والتلميحات: «جهد متابعة» نوعه followup لكن له أمثلته */
+function inboxHintKey(item){
+  return item && item.type === 'followup' && item.ref && item.ref.effort ? 'followup_effort' : (item && item.type);
+}
 const INBOX_SHAHID_FORMS = { one: 'شاهد واحد', two: 'شاهدان', few: '{n} شواهد', many: '{n} شاهدًا' };
 
 /* ما يمكن تصويره بلا وجوه طلاب، لكل نوع عمل (مقترح 4) */
@@ -1082,7 +1222,9 @@ const INBOX_PHOTO_TIPS = {
   survey: 'تصوّر: شاشة النتائج، أو رسالة الإرسال.',
   lessons_month: 'تصوّر: ورقة الرصد، أو جدول الحصص.',
   test_analysis: 'تصوّر: نموذج الاختبار، أو أوراق مصحّحة بلا أسماء.',
-  rubric_test: 'تصوّر: ورقة سلّم التقدير المطبوعة، أو ورقة طالب بلا اسم.'
+  rubric_test: 'تصوّر: ورقة سلّم التقدير المطبوعة، أو ورقة طالب بلا اسم.',
+  followup_effort: 'تصوّر بلا أسماء: سجل التواصل مع وليّ الأمر، أو نموذج الإحالة.',
+  diagnosis_result: 'تصوّر بلا أسماء: ورقة النشاط العلاجي، أو كشف المقارنة.'
 };
 
 function inboxToggleReport(){
@@ -1265,7 +1407,7 @@ async function inboxSave(){
       id: s.id, userId: uid, email: currentUser.email, teacherName: meta.full_name || '',
       school: getProfileSchool(), subject: getProfileSubject(),
       draft: s.draft, qual: s.qual, elementKey: el.key, elementLabel: el.label,
-      goalId: goals.length === 1 ? goals[0].id : null, photoUrls: urls, sourceType: s.item.type,
+      goalId: goals.length === 1 ? goals[0].id : null, photoUrls: urls, sourceType: inboxStampType(s.item.type),
       sourceRef: inboxSourceRef(s.item.key),
       program: s.item.type === 'program_session' ? s.item.ref : null
     });
@@ -1345,7 +1487,7 @@ async function inboxOpenFullForm(){
       /* مصادر المرحلة الثانية: النموذج المعتاد معبّأً، ومرجع المصدر يُحفظ معه (saveShahid يقرأ inboxRefContext) */
       const d = s.draft;
       startNewShahid();
-      inboxRefContext = { sourceType: it.type, sourceRef: it.key, sourceNote: d.sourceNote || '' };
+      inboxRefContext = { sourceType: inboxStampType(it.type), sourceRef: it.key, sourceNote: d.sourceNote || '' };
       document.getElementById('mLesson').value = d.title || '';
       document.getElementById('mClass').value = d.classLabel || '';
       document.getElementById('mDate').value = d.date || '';
