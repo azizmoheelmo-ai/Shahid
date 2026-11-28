@@ -354,8 +354,9 @@ async function trashRelinkShahidSources(shahidId, links){
   const sid = String(shahidId);
   const plans = ids(links.planIds), tasks = ids(links.taskIds), fus = ids(links.followupIds);
   const jobs = [];
-  if(plans.length) jobs.push(sb.from('lesson_plans').update({ shahid_id: sid, updated_at: new Date().toISOString() })
-    .eq('user_id', uid).in('id', plans).eq('status', 'done').is('shahid_id', null));
+  /* الحذف أعاد الخطة «مخطّطة»: الاسترجاع يعيدها «منفّذة». خطة ألغاها المعلم بعد الحذف لا تُمسّ */
+  if(plans.length) jobs.push(sb.from('lesson_plans').update({ shahid_id: sid, status: 'done', updated_at: new Date().toISOString() })
+    .eq('user_id', uid).in('id', plans).in('status', ['planned', 'done']).is('shahid_id', null));
   if(tasks.length) jobs.push(sb.from('classroom_tasks').update({ shahid_id: sid })
     .eq('teacher_id', uid).in('id', tasks).is('shahid_id', null));
   if(fus.length) jobs.push(sb.from('classroom_followups').update({ shahid_id: sid })
