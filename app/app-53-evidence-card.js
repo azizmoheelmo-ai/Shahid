@@ -106,9 +106,12 @@ function evidenceCardFollowup(o){
   const members = o.members || [];
   const items = members.slice(0, EVC_MAX_ROWS).map((m, i) => {
     const ba = typeof followupBeforeAfter === 'function' ? followupBeforeAfter(m.followup) : { before: null, after: null };
-    return { label: members.length > 1 ? 'طالب ' + (i + 1) : 'الطالب', before: ba.before || '—', after: ba.after || 'بحكم المعلم: تحسّن' };
+    const out = typeof FOLLOWUP_OUTCOMES !== 'undefined' && FOLLOWUP_OUTCOMES[m.followup && m.followup.outcome] || 'تحسّن';
+    return { label: members.length > 1 ? 'طالب ' + (i + 1) : 'الطالب', before: ba.before || '—', after: ba.after || 'بحكم المعلم: ' + out };
   });
-  return { title: (members.length > 1 ? 'متابعة جماعية: ' : 'متابعة طالب: ') + (o.reason || ''), sub: o.sectionLabel || '', kind: 'pairs', caption: 'قبل المتابعة ← بعدها', items };
+  const effort = typeof followupIsEffort === 'function' && followupIsEffort(members.map(m => m.followup));
+  const head = effort ? (members.length > 1 ? 'جهد متابعة جماعية: ' : 'جهد متابعة: ') : (members.length > 1 ? 'متابعة جماعية: ' : 'متابعة طالب: ');
+  return { title: head + (o.reason || ''), sub: o.sectionLabel || '', kind: 'pairs', caption: 'قبل المتابعة ← بعدها', items };
 }
 
 /* خطة درس: خطواتها كما خُطّطت (لا أرقام في الخطة) */

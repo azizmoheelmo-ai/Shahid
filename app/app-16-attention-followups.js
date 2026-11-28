@@ -1459,6 +1459,13 @@ const FOLLOWUP_SHAHID_GOALS = {
   grades: 'رفع مستوى التحصيل', other: 'متابعة الطالب وتحسين وضعه'
 };
 
+/* «جهد متابعة»: متابعة (أو مجموعة) أُغلقت ولم يتحسّن فيها أحد — تحسّن جزئي أو لم يتحسّن */
+function followupIsEffort(followups){
+  const list = followups || [];
+  return list.length > 0 && !list.some(f => f.outcome === 'improved');
+}
+const FOLLOWUP_ACTION_COUNT_FORMS = { one: 'إجراءً واحدًا', two: 'إجراءين', few: '{n} إجراءات', many: '{n} إجراءً' };
+
 function followupBeforeAfter(f){
   const base = f.baseline || {}, res = f.result || {};
   if(['absence', 'lateness', 'exits'].includes(f.reason_type)){
@@ -1498,7 +1505,7 @@ function buildFollowupShahidDraft(opts){
     if(seen.has(k)) return false;
     seen.add(k);
     return true;
-  }).map(a => `${FOLLOWUP_ACTIONS[a.action_type] || 'إجراء'}${a.note ? ' — ' + a.note : ''} (${shahidDateText(a.action_date)})`);
+  }).map(a => `${FOLLOWUP_ACTIONS[a.action_type] || 'إجراء'}${a.note ? ' — ' + a.note : ''} (${shahidDateText(a.action_date, 'paren')})`);
 
   let quant;
   if(group){
@@ -1514,17 +1521,23 @@ function buildFollowupShahidDraft(opts){
   }
 
   const firstAction = steps.length ? FOLLOWUP_ACTIONS[(opts.actions || [])[0].action_type] : null;
+  /* متابعة لم يتحسّن فيها أحد = «جهد متابعة» (قرار المستخدم 2026-11-28): شاهد صادق يوثّق ما فُعل بلا ادّعاء نتيجة */
+  const effort = followupIsEffort(members.map(m => m.followup));
+  const outcomeLabel = FOLLOWUP_OUTCOMES[f0.outcome] || FOLLOWUP_OUTCOMES.not_improved;
   return {
     elementKey: f0.reason_type === 'grades' ? 'تحسين نتائج المتعلمين' : 'الإدارة الصفية',
-    title: (group ? 'متابعة جماعية: ' : 'متابعة طالب: ') + f0.reason_text,
+    title: effort ? (group ? 'جهد متابعة جماعية: ' : 'جهد متابعة: ') + f0.reason_text : (group ? 'متابعة جماعية: ' : 'متابعة طالب: ') + f0.reason_text,
     classLabel: section,
     date: closed,
-    description: `رصدتُ لدى ${who}: ${f0.reason_text}. فتحتُ متابعة في ${shahidDateText(opened)} وأغلقتها في ${shahidDateText(closed)}.`,
+    description: `رصدتُ لدى ${who}: ${f0.reason_text}. فتحتُ متابعة في ${shahidDateText(opened)} وأغلقتها في ${shahidDateText(closed)}`
+      + (effort && steps.length ? `، ونفّذتُ خلالها ${arabicCountPhrase(steps.length, FOLLOWUP_ACTION_COUNT_FORMS)}.` : '.'),
     goal: (group ? 'لمجموعة من الطلاب: ' : '') + (FOLLOWUP_SHAHID_GOALS[f0.reason_type] || FOLLOWUP_SHAHID_GOALS.other),
     steps,
     quant,
-    qual: group ? 'النتيجة بحكم المعلم لكل طالب: ' + groupOutcomeSummary(members.map(m => m.followup)) : 'النتيجة بحكم المعلم: تحسّن.',
-    reflection: 'الأرقام تُظهر تغيّرًا بعد التدخل ولا تثبت أنه سببه وحده.' + (firstAction ? ` سأستمر في "${firstAction}" مع الحالات المشابهة وأتابع أثره.` : '')
+    qual: group ? 'النتيجة بحكم المعلم لكل طالب: ' + groupOutcomeSummary(members.map(m => m.followup)) : 'النتيجة بحكم المعلم: ' + (effort ? outcomeLabel : 'تحسّن') + '.',
+    reflection: effort
+      ? 'لم يتحقق التحسّن المطلوب بعد؛ هذا الشاهد يوثّق جهد المتابعة والتواصل.' + (firstAction ? ` سأستمر في "${firstAction}" وأراجع الخطة مع المعنيين.` : '')
+      : 'الأرقام تُظهر تغيّرًا بعد التدخل ولا تثبت أنه سببه وحده.' + (firstAction ? ` سأستمر في "${firstAction}" مع الحالات المشابهة وأتابع أثره.` : '')
   };
 }
 

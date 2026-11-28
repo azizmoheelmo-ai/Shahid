@@ -472,7 +472,7 @@ test('buildFollowupShahidDraft — مسودة بلا اسم الطالب افت�
     assert.match(d.description, /طالب في ثاني ثانوي — الشعبة ٦/);
     assert.doesNotMatch(JSON.stringify(d), /خالد/);
     assert.match(d.quant, /قبل: غاب 3 من 8 حصص · بعد: غاب 1 من 7 حصص/);
-    assert.deepEqual([...d.steps], ['جلسة فردية — حوار عن أسباب الغياب (17/9/2026)']);
+    assert.deepEqual([...d.steps], ['جلسة فردية — حوار عن أسباب الغياب (17/9/2026م — 6/4/1448هـ)']);
     assert.match(d.reflection, /لا تثبت أنه سببه/);
     assert.equal(d.date, '2026-10-05');
   });

@@ -62,7 +62,7 @@ test('buildPlanShahidFields — الشاهد من الخطة بعد التنفي
     const f = app.buildPlanShahidFields(plan, tpl, '2026-10-07');
     assert.equal(f.date, '2026-10-07');
     assert.match(f.description, /^مراجعة شاملة/);
-    assert.match(f.description, /خُطط لهذا الإجراء مسبقًا في 5\/10\/2026 ونُفّذ في 7\/10\/2026/);
+    assert.match(f.description, /خُطط لهذا الإجراء مسبقًا في 5\/10\/2026م \(24\/4\/1448هـ\) ونُفّذ في 7\/10\/2026م \(26\/4\/1448هـ\)/);
     assert.deepEqual([...f.steps], ['أ', 'ب']);
     assert.equal(f.quant, 'نسبة الإجابات الصحيحة', 'حقول الأثر من النموذج نفسه');
   });
