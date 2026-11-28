@@ -172,8 +172,11 @@ function inboxDueProgramSessions(programs, sectionIdsMap, weekOcc, todayIso, cyc
     const slots = sectionIds.length ? sectionIds : [null];
     const sessions = (p.sessions || []).slice().sort((x, y) => (x.session_no || 0) - (y.session_no || 0));
     slots.forEach(secId => {
+      /* حصة وُثّقت «كاملة» قبل ربط الشعب: لا تُقترح شعبها هنا (لا يُعرف لأي شعبة شاهدها) — تُحسم بشاشة البرنامج
+         (ربط الشاهد بشعبته) كي لا يُوثَّق العمل نفسه مرتين */
       const pending = sessions.filter(s => secId
         ? !(s.section_status && s.section_status[secId] && s.section_status[secId].done)
+          && !(typeof programLegacyWholeDoc === 'function' && programLegacyWholeDoc(s, sectionIds))
         : !s.done);
       pending.forEach((s, i) => {
         const start = inboxResolveWeekStart(weekOcc, s.week_label, createdIso);
@@ -371,7 +374,7 @@ function buildTestAnalysisShahidDraft(o){
   const sec = o.sectionLabel || '';
   return {
     elementKey: 'تحليل نتائج المتعلمين وتشخيص مستوياتهم',
-    title: 'تحليل نتائج اختبار: ' + c.name,
+    title: 'تحليل نتائج اختبار: ' + c.name + (sec ? ' — ' + sec : ''),
     classLabel: sec,
     date: o.date || null,
     description: `حلّلتُ نتائج اختبار «${c.name}»${c.measures ? ` (يقيس: ${c.measures})` : ''} لـ${evcStudents(n)}${sec ? ' في ' + sec : ''}، وصنّفتهم بحدود ثابتة: ضعاف دون ${pass}%، ومتفوقون من ${top}%.`,
@@ -402,16 +405,16 @@ function buildRubricTestShahidDraft(o){
   const r2 = x => Math.round(Number(x) * 100) / 100;
   return {
     elementKey: 'تنوع أساليب التقويم',
-    title: 'اختبار بسلّم تقدير: ' + c.name,
+    title: 'اختبار بسلّم تقدير: ' + c.name + (sec ? ' — ' + sec : ''),
     classLabel: sec,
     date: o.date || null,
-    description: `قوّمتُ ${evcStudents(students)}${sec ? ' في ' + sec : ''} في «${c.name}» بسلّم تقدير من ${crit.length} معايير، ولكل معيار مستوى إنجاز (كامل، كبير، جزئي، بداية، صفر).`,
+    description: `قوّمتُ ${evcStudents(students)}${sec ? ' في ' + sec : ''} في «${c.name}» بسلّم تقدير من ${arabicCountPhrase(crit.length, SHAHID_COUNT_FORMS.criteria)}، ولكل معيار مستوى إنجاز (كامل، كبير، جزئي، بداية، صفر).`,
     goal: 'تقويم أداء الطلاب بمعايير واضحة بدل درجة واحدة، لتحديد مواطن القوة والضعف في كل معيار.',
     steps: crit.map(k => `${k.name} (${r2(k.points)} ${Number(k.points) === 1 ? 'درجة' : 'درجات'})`),
     quant: rated.map(x => `${x.name}: أتقنه ${x.good} من ${x.n} (كامل أو كبير)`).join('\n'),
     qual: '',
     reflection: weakest ? `أضعف معيار في النتائج: «${weakest.name}» (أتقنه ${weakest.good} من ${weakest.n}).` : '',
-    sourceNote: `سلّم تقدير من ${crit.length} معايير لـ${evcStudents(students)}`
+    sourceNote: `سلّم تقدير من ${arabicCountPhrase(crit.length, SHAHID_COUNT_FORMS.criteria)} لـ${evcStudents(students)}`
   };
 }
 
@@ -661,10 +664,10 @@ async function inboxLoadPhase2(uid, f, todayIso, secLabel){
       const n = scored.get(c.id);
       const tKey = 'test_analysis:' + c.id;
       if(!done.has(tKey)) items.push({ key: tKey, type: 'test_analysis', ref: { columnId: c.id }, elementKey: 'تحليل نتائج المتعلمين وتشخيص مستوياتهم',
-        title: 'تحليل نتائج اختبار: ' + c.name, date: String(c.created_at || '').slice(0, 10), sub: `رُصد لـ${evcStudents(n)}` + (sl ? ' · ' + sl : '') });
+        title: 'تحليل نتائج اختبار: ' + c.name + (sl ? ' — ' + sl : ''), date: String(c.created_at || '').slice(0, 10), sub: `رُصد لـ${evcStudents(n)}` + (sl ? ' · ' + sl : '') });
       const rKey = 'rubric_test:' + c.id;
       if(rubric.has(c.id) && !done.has(rKey)) items.push({ key: rKey, type: 'rubric_test', ref: { columnId: c.id }, elementKey: 'تنوع أساليب التقويم',
-        title: 'اختبار بسلّم تقدير: ' + c.name, date: String(c.created_at || '').slice(0, 10), sub: 'سلّم تقدير بمعايير' + (sl ? ' · ' + sl : '') });
+        title: 'اختبار بسلّم تقدير: ' + c.name + (sl ? ' — ' + sl : ''), date: String(c.created_at || '').slice(0, 10), sub: 'سلّم تقدير بمعايير' + (sl ? ' · ' + sl : '') });
     });
   }
   return items;
@@ -1353,7 +1356,7 @@ async function inboxOpenFullForm(){
     } else if(it.type === 'program_session'){
       if(it.ref.sectionId){
         if(!programDetailSections.some(x => x.id === it.ref.sectionId)) programDetailSections = [{ id: it.ref.sectionId, label: it.ref.sectionLabel || '' }];
-        documentProgramSessionForSection(it.ref.programId, it.ref.sessionNo, it.ref.sectionId);
+        await documentProgramSessionForSection(it.ref.programId, it.ref.sessionNo, it.ref.sectionId);
       } else {
         documentProgramSession(it.ref.programId, it.ref.sessionNo);
       }

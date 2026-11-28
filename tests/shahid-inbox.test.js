@@ -1133,3 +1133,78 @@ test('مدة الخطط 60 يومًا: خطة حلّ موعدها قبل 45 يو
   assert.ok(keys.includes('plan:p45'));
   assert.ok(!keys.includes('plan:p70'));
 });
+
+/* ============ حصة وُثّقت «كاملة» قبل ربط البرنامج بالشعب (وُجد مكررًا بالقاعدة 2026-11-28) ============ */
+
+test('programLegacyWholeDoc: شاهد «الحصة كاملة» غير مربوط بشعبة في برنامج صار بشُعب', () => {
+  const app = loadApp();
+  const s = { session_no: 1, done: true, shahid_id: 'W', section_status: { B: { done: true, shahid_id: 'SB' } } };
+  assert.equal(app.programLegacyWholeDoc(s, ['A', 'B']), 'W');
+  assert.equal(app.programLegacyWholeDoc(s, []), null, 'برنامج بلا شعب: التوثيق الكامل طبيعي');
+  assert.equal(app.programLegacyWholeDoc({ session_no: 1, done: true, shahid_id: 'W', section_status: { A: { done: true, shahid_id: 'W' } } }, ['A']), null, 'مربوط بشعبة');
+  assert.equal(app.programLegacyWholeDoc({ session_no: 1, done: false }, ['A']), null);
+});
+
+test('ربط شاهد «الحصة كاملة» بشعبته: من أحدث نسخة بالقاعدة، يُحسب لها ويختفي التنبيه، والشعبة الموثّقة تُرفض', async () => {
+  const log = [];
+  const seed = SEED();
+  seed.activity_programs[0].sessions[0] = { session_no: 1, done: true, done_date: '2026-09-17', shahid_id: 'W', week_label: 'الأسبوع 1', section_status: { B: { done: true, shahid_id: 'SB' } } };
+  const app = inboxApp(seed, log);
+  runInAppContext(app, `window.__rendered = 0; renderProgramDetail = () => { window.__rendered++; }; currentProgramId = 'PR';`);
+  await runInAppContext(app, `assignWholeSessionShahid('PR', 1, 'B')`);
+  assert.ok(!log.some(l => l.op === 'update'), 'شعبة موثّقة بشاهد آخر: لا ربط (المكرر يُحذف لا يُربط)');
+  await runInAppContext(app, `Promise.all([assignWholeSessionShahid('PR', 1, 'A'), assignWholeSessionShahid('PR', 1, 'A')])`);
+  const pu = log.filter(l => l.table === 'activity_programs' && l.op === 'update');
+  assert.equal(pu.length, 1, 'نقرتان = ربط واحد');
+  assert.ok(pu[0].filters.some(([op, c, v]) => op === 'eq' && c === 'user_id' && v === 'u1'));
+  const s1 = J(pu[0].values.sessions).find(x => x.session_no === 1);
+  assert.deepEqual(s1.section_status.A, { done: true, done_date: '2026-09-17', shahid_id: 'W' });
+  assert.equal(s1.section_status.B.shahid_id, 'SB', 'الشعبة الأخرى كما هي');
+  assert.equal(s1.done, false);
+  assert.equal(s1.shahid_id, null);
+  assert.equal(runInAppContext(app, `programLegacyWholeDoc(${JSON.stringify(s1)}, ['A', 'B'])`), null, 'لا تنبيه بعد الربط');
+  const su = log.find(l => l.table === 'shawahid' && l.op === 'update');
+  assert.deepEqual(J(su.values), { program_section_id: 'A', source_ref: 'program:PR:1:A' });
+  assert.ok(su.filters.some(([op, c, v]) => op === 'eq' && c === 'user_id' && v === 'u1'));
+  assert.equal(runInAppContext(app, 'window.__rendered'), 1);
+});
+
+test('«وثّق» لشعبة في حصة موثّقة «كاملة»: يسأل أولًا عن ربط الشاهد السابق بدل شاهد ثانٍ', async () => {
+  const seed = SEED();
+  seed.activity_programs[0].sessions[0] = { session_no: 1, done: true, shahid_id: 'W', section_status: {} };
+  const run = async (answers) => {
+    const app = inboxApp(seed, []);
+    runInAppContext(app, `activityPrograms = ${JSON.stringify(seed.activity_programs)}; programDetailSections = [{ id: 'A', label: 'ش1' }, { id: 'B', label: 'ش2' }];
+      window.__answers = ${JSON.stringify(answers)}; window.__asked = 0; showConfirm = async () => window.__answers[window.__asked++];
+      window.__assigned = 0; assignWholeSessionShahid = async () => { window.__assigned++; };
+      window.__started = 0; startNewShahid = () => { window.__started++; }; updateExample = () => {}; window.scrollTo = () => {};`);
+    await runInAppContext(app, `documentProgramSessionForSection('PR', 1, 'A')`);
+    return { assigned: runInAppContext(app, 'window.__assigned'), started: runInAppContext(app, 'window.__started'), ctx: J(runInAppContext(app, 'programSessionContext')) };
+  };
+  assert.deepEqual(await run([true]), { assigned: 1, started: 0, ctx: null }, 'ربطه بها');
+  assert.deepEqual(await run([false, false]), { assigned: 0, started: 0, ctx: null }, 'تراجع');
+  const r = await run([false, true]);
+  assert.equal(r.started, 1, 'شاهد جديد لشعبة أخرى بعد التأكيد');
+  assert.deepEqual(r.ctx, { programId: 'PR', sessionNo: 1, sectionId: 'A' });
+});
+
+test('«أعمال تنتظر التوثيق» لا تقترح شعب حصة وُثّقت «كاملة» قبل ربط الشعب (تُحسم بشاشة البرنامج)', () => {
+  const app = loadApp();
+  const p = { id: 'P', created_at: '2026-08-20T00:00:00Z', sessions: [
+    { session_no: 1, week_label: 'و1', done: true, shahid_id: 'W' }, { session_no: 2, week_label: 'و2' }
+  ] };
+  const out = app.inboxDueProgramSessions([p], new Map([['P', ['A', 'B']]]), { 'و1': ['2026-09-01'], 'و2': ['2026-09-08'] }, '2026-09-10');
+  assert.deepEqual(J(out.map(x => x.sessionNo + x.sectionId)), ['2A', '2B']);
+});
+
+test('شاهد الاختبار: العنوان يذكر الشعبة (اختبار واحد لشعبتين لا يبدو مكررًا)، و«معيارين» لا «2 معايير»', () => {
+  const app = loadApp();
+  const d = app.buildRubricTestShahidDraft({ column: { name: 'القراءة' }, sectionLabel: 'ثاني ثانوي — الشعبة 7',
+    criteria: [{ id: 'k1', name: 'الطلاقة', points: 2, position: 1 }, { id: 'k2', name: 'الدقة', points: 1, position: 0 }],
+    marks: [{ criterion_id: 'k1', student_id: 'a', level: 0 }, { criterion_id: 'k2', student_id: 'a', level: 3 }] });
+  assert.equal(d.title, 'اختبار بسلّم تقدير: القراءة — ثاني ثانوي — الشعبة 7');
+  assert.match(d.description, /من معيارين،/);
+  assert.match(d.sourceNote, /^سلّم تقدير من معيارين لـ/);
+  assert.doesNotMatch(d.description + d.sourceNote, /\d+ معايير/);
+  assert.match(read('app/app-51-shahid-inbox.js'), /title: 'تحليل نتائج اختبار: ' \+ c\.name \+ \(sec \? ' — ' \+ sec : ''\)/);
+});

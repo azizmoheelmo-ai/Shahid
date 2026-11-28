@@ -128,6 +128,16 @@ function countUndocumentedSessionsForWeek(programs, sectionIdsMap, weekLabel){
   return count;
 }
 
+/* شاهد «الحصة كاملة» في برنامج صار بشُعب: وُثّقت الحصة قبل ربط البرنامج بالشعب، فلا يُعرف لأي شعبة هو.
+   بدون التنبيه تُعرض كل الشعب «غير موثّقة» فيوثّق المعلم الحصة نفسها مرتين (وُجد فعلًا بالقاعدة 2026-11-28).
+   يُرجع معرّف الشاهد، أو null إن لم توجد الحالة أو كان الشاهد مربوطًا بشعبة أصلًا. دالة صرفة. */
+function programLegacyWholeDoc(s, sectionIds){
+  if(!(sectionIds && sectionIds.length) || !s || !s.done || !s.shahid_id) return null;
+  const st = s.section_status || {};
+  if(Object.keys(st).some(k => st[k] && String(st[k].shahid_id) === String(s.shahid_id))) return null;
+  return String(s.shahid_id);
+}
+
 /* هل الحصة ناقصة التوثيق؟ برنامج بشُعب: ناقصة لو أي شعبة لم تُوثَّق. */
 function programSessionIncomplete(s, sectionIds){
   if(sectionIds && sectionIds.length){
@@ -679,7 +689,12 @@ function renderProgramDetail(programId, weekLabel){
           ? `<span class="pg-sc-grp"><button type="button" class="pg-sc ok" onclick="viewProgramSessionShahid('${escapeHtml(String(st.shahid_id || ''))}')">✓ ${escapeHtml(sec.label)}</button><button type="button" class="pg-del" aria-label="حذف الشاهد" title="حذف الشاهد" onclick="deleteProgramSessionShahid('${escapeHtml(String(st.shahid_id || ''))}', '${pid}')">🗑</button></span>`
           : `<span class="pg-sc-grp"><button type="button" class="pg-sc todo" onclick="documentProgramSessionForSection('${pid}', ${s.session_no}, '${escapeHtml(String(sec.id))}')">+ وثّق ${escapeHtml(sec.label)}</button><button type="button" class="pg-sc pg-link" title="وثّقتها سابقًا — اربطها بشاهد موجود" onclick="linkProgramSessionFromDetail('${pid}', ${s.session_no}, '${escapeHtml(String(sec.id))}', '${escapeHtml(String(sec.label).replace(/'/g, ''))}')">ربط</button></span>`;
       }).join('');
-      inner = `<div class="pg-sbox-h"><b>${title}</b>${weekChip}<small>${doneCount} من ${sectionIds.length} شُعب</small></div><div class="pg-secrow">${chips}</div>`;
+      const legacy = programLegacyWholeDoc(s, sectionIds);
+      const legacyHtml = legacy ? `<div class="pg-legacy">هذه الحصة وُثّقت «كاملة» بشاهد قبل ربط البرنامج بالشعب — لأي شعبة هو؟ اربطه بها بدل توثيقها مرتين، أو احذفه إن كان مكررًا.</div>
+        <div class="pg-secrow"><span class="pg-sc-grp"><button type="button" class="pg-sc" onclick="viewProgramSessionShahid('${escapeHtml(legacy)}')">عرض الشاهد</button><button type="button" class="pg-del" aria-label="حذف الشاهد" title="حذف الشاهد" onclick="deleteProgramSessionShahid('${escapeHtml(legacy)}', '${pid}')">🗑</button></span>${programDetailSections
+          .filter(sec => !(s.section_status && s.section_status[sec.id] && s.section_status[sec.id].done))
+          .map(sec => `<button type="button" class="pg-sc todo" onclick="assignWholeSessionShahid('${pid}', ${s.session_no}, '${escapeHtml(String(sec.id))}')">هو لـ${escapeHtml(sec.label)}</button>`).join('')}</div>` : '';
+      inner = `<div class="pg-sbox-h"><b>${title}</b>${weekChip}<small>${doneCount} من ${sectionIds.length} شُعب</small></div><div class="pg-secrow">${chips}</div>${legacyHtml}`;
     } else {
       const act = s.done
         ? `<button type="button" class="pg-sbtn o" onclick="viewProgramSessionShahid('${escapeHtml(String(s.shahid_id || ''))}')">عرض الشاهد</button><button type="button" class="pg-del" aria-label="حذف الشاهد" title="حذف الشاهد" onclick="deleteProgramSessionShahid('${escapeHtml(String(s.shahid_id || ''))}', '${pid}')">🗑</button>`
@@ -725,10 +740,20 @@ function documentProgramSession(programId, sessionNo){
    شعبة تُوثَّق بوقتها الخاص بشاهد مستقل (باتفاق صريح مع المستخدم). يملأ
    "الصف/الفصل" تلقائيًا باسم الشعبة المحدَّدة — بدل الصف الافتراضي
    بالإعدادات الشخصية الذي لا علاقة له بالشعبة الفعلية المُدرَّسة. */
-function documentProgramSessionForSection(programId, sessionNo, sectionId){
+async function documentProgramSessionForSection(programId, sessionNo, sectionId){
   const p = activityPrograms.find(x => String(x.id) === String(programId));
   if(!p) return;
   const sec = programDetailSections.find(s => s.id === sectionId);
+  /* الحصة موثّقة «كاملة» قبل ربط الشعب: ربما هذا شاهد هذه الشعبة — نسأل قبل شاهد ثانٍ لنفس العمل */
+  const ses = (p.sessions || []).find(x => x.session_no === sessionNo);
+  if(programLegacyWholeDoc(ses, programDetailSections.map(x => x.id))){
+    const label = sec ? sec.label : 'هذه الشعبة';
+    if(await showConfirm(`هذه الحصة وُثّقت «كاملة» بشاهد سابق قبل ربط البرنامج بالشعب.\nإن كان هو شاهد ${label} فاربطه بها، فالعمل الواحد لا يُوثَّق مرتين.\n\nربط الشاهد السابق بـ${label}؟`)){
+      await assignWholeSessionShahid(programId, sessionNo, sectionId);
+      return;
+    }
+    if(!(await showConfirm(`توثيق الحصة ${sessionNo} لـ${label} بشاهد جديد؟ (الشاهد السابق لشعبة أخرى)`))) return;
+  }
 
   startNewShahid();
   programSessionContext = { programId: p.id, sessionNo, sectionId };
@@ -740,6 +765,44 @@ function documentProgramSessionForSection(programId, sessionNo, sectionId){
   }
   formDirty = true;
   window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+/* ربط شاهد «الحصة كاملة» بشعبته (برنامج رُبط بالشعب بعد التوثيق): يُقرأ البرنامج من القاعدة أولًا
+   (لا النسخة المحلية — CLAUDE.md §4)، والشعبة يجب أن تبقى غير موثّقة. الشاهد ينتقل لشعبته فتُحسب له،
+   ويُفرَّغ ربط «الحصة كاملة» فلا يُعرض التنبيه ثانية */
+let programAssignBusy = false;
+async function assignWholeSessionShahid(programId, sessionNo, sectionId){
+  if(programAssignBusy || !currentUser) return;
+  programAssignBusy = true;
+  const uid = currentUser.id;
+  try{
+    const { data: prog, error } = await sb.from('activity_programs').select('sessions').eq('id', programId).eq('user_id', uid).maybeSingle();
+    if(error || !prog){ showToast('تعذّر تحميل البرنامج', 'error'); return; }
+    const ses = (prog.sessions || []).find(x => x.session_no === sessionNo);
+    const shahidId = programLegacyWholeDoc(ses, [sectionId]);
+    if(!shahidId){ showToast('تغيّرت حالة الحصة — أعد فتح البرنامج', 'error'); return; }
+    if(ses.section_status && ses.section_status[sectionId] && ses.section_status[sectionId].done){
+      showToast('هذه الشعبة موثّقة بشاهد آخر — احذف المكرر بدل ربطه', 'error'); return;
+    }
+    const sessions = (prog.sessions || []).map(x => x.session_no !== sessionNo ? x : {
+      ...x, done: false, done_date: null, shahid_id: null,
+      section_status: { ...(x.section_status || {}), [sectionId]: { done: true, done_date: x.done_date || localIsoDate(), shahid_id: shahidId } }
+    });
+    const { error: upErr } = await sb.from('activity_programs').update({ sessions }).eq('id', programId).eq('user_id', uid);
+    if(upErr){ showToast('تعذّر الربط: ' + upErr.message, 'error'); return; }
+    /* الشاهد نفسه يعرف شعبته (للختم والمرجع) — best-effort: الربط بالبرنامج تمّ أعلاه */
+    const ref = `program:${programId}:${sessionNo}:${sectionId}`;
+    let { error: shErr } = await sb.from('shawahid').update({ program_section_id: sectionId, source_ref: ref }).eq('id', shahidId).eq('user_id', uid);
+    if(shErr) await sb.from('shawahid').update({ program_section_id: sectionId }).eq('id', shahidId).eq('user_id', uid);
+    const local = activityPrograms.find(x => String(x.id) === String(programId));
+    if(local) local.sessions = sessions;
+    const rec = (typeof myRecords !== 'undefined' ? myRecords : []).find(r => String(r.id) === shahidId);
+    if(rec) rec.program_section_id = sectionId;
+    showToast('رُبط الشاهد بشعبته ✓', 'ok');
+    if(String(currentProgramId) === String(programId)) renderProgramDetail(programId);
+  } finally {
+    programAssignBusy = false;
+  }
 }
 
 /* تُستدعى من saveShahid (app-09) بعد نجاح إدراج شاهد يوثّق حصة من برنامج،
