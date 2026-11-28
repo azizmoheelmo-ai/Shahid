@@ -114,7 +114,7 @@ test('المعالج: ترويسات الحماية، و404 موحّد، ومح�
   await h({ method: 'GET', query: { c: 'abcdefghjkmnpq' }, headers: {} }, ok);
   assert.equal(ok.statusCode, 200);
   assert.match(ok.headers['content-security-policy'], /default-src 'none'/);
-  assert.match(ok.headers['content-security-policy'], /img-src https:\/\/abcd\.supabase\.co;/);
+  assert.match(ok.headers['content-security-policy'], /img-src 'self' https:\/\/abcd\.supabase\.co;/, 'شعار الوزارة من الموقع نفسه + صور الشواهد');
   assert.doesNotMatch(ok.headers['content-security-policy'], /script-src/);
   assert.equal(ok.headers['referrer-policy'], 'no-referrer');
   assert.match(ok.headers['cache-control'], /no-store/);
@@ -244,4 +244,61 @@ test('مراجعة (6/10): الأحدث أولًا عند القص، مع تنب
   assert.equal(r.truncated, true);
   assert.ok(r.rows.some(x => x.id === 'newest'), 'الأحدث لا يُقص');
   assert.match(p.buildPortfolioPage(r, 'N', URL_), /تعرض الصفحة أحدث 500 شاهد/);
+});
+
+/* ============ تطوير الصفحة (2026-11-28): غلاف وفهرس، كل عناصر المعلم حتى بلا شاهد، تنقّل بالترتيب ============ */
+
+test('عناصر المعلم بأوزانه مطابقة للتطبيق (computeEffectiveElements) لكل دور وتكليف', () => {
+  const app = loadApp();
+  assert.deepEqual(p.STANDALONE_ROLES, JSON.parse(JSON.stringify(runInAppContext(app, 'STANDALONE_ROLES'))));
+  const raw = [
+    { key: 'a', weight: 10, weight_with_duty: 8, required_duty_type: null },
+    { key: 'act', weight: 10, weight_with_duty: 10, required_duty_type: 'student_activity' },
+    { key: 'vp', weight: 20, required_duty_type: 'vice_principal' }];
+  ['none', 'student_activity', 'vice_principal', 'health'].forEach(d => assert.deepEqual(
+    p.computeEffectiveElements(raw, d), JSON.parse(JSON.stringify(runInAppContext(app, `computeEffectiveElements(${JSON.stringify(raw)}, ${JSON.stringify(d)})`))), d));
+});
+
+test('resolvePortfolio: عناصر دور صاحب الرابط وحده (الجدول يجمع كل الأدوار)', async () => {
+  const seed = SEED();
+  seed.profiles[0].duty_type = 'none';
+  seed.performance_elements = [{ key: 'k', label: 'العنصر', sort_order: 1, weight: 10 }, { key: 'k2', label: 'عنصر بلا شاهد', sort_order: 2, weight: 5 },
+    { key: 'وكيل: x', label: 'عنصر وكيل', sort_order: 3, weight: 20, required_duty_type: 'vice_principal' }];
+  const r = await p.resolvePortfolio('abcdefghjkmnpq', fakeDb(seed, []));
+  assert.deepEqual(r.elements.map(e => e.key), ['k', 'k2']);
+});
+
+test('الصفحة: كل عناصر المعلم بالترتيب حتى بلا شاهد، بفهرس وتنقّل سابق/تالٍ، والتاريخ بالصيغتين، وبلا سكربت', () => {
+  const found = { share: { cycle_year: '2026/2027', expires_at: '2026-12-05T00:00:00Z' }, truncated: false,
+    elements: [{ key: 'a', label: 'أداء <b>الواجبات</b> (10%)', weight: 10 }, { key: 'b', label: 'التفاعل مع أولياء الأمور', weight: 10 }, { key: 'c', label: 'الإدارة الصفية', weight: 5 }],
+    rows: [{ id: '1', element_key: 'a', element_label: 'أداء الواجبات', lesson_title: 'شاهد أ', lesson_date: '2026-11-24', teacher_name: 'معلم', school: 'ثانوية', subject: 'إنجليزي' },
+      { id: '2', element_key: 'c', element_label: 'الإدارة الصفية', lesson_title: 'شاهد ج', lesson_date: '2026-10-01' }] };
+  const html = p.buildPortfolioPage(found, 'N', URL_);
+  assert.doesNotMatch(html, /<script/i);
+  assert.match(html, /أداء &lt;b&gt;الواجبات&lt;\/b&gt;/, 'اسم العنصر مهرَّب');
+  assert.doesNotMatch(html, /\(10%\)<\/span>/, 'الوزن يُفصل عن الاسم');
+  /* الفهرس: 3 عناصر، الأوسط بلا شاهد */
+  assert.equal((html.match(/<a class="it/g) || []).length, 3);
+  assert.match(html, /<a class="it z" href="#e1"><span class="n">2<\/span><span class="t"><span>التفاعل مع أولياء الأمور<\/span><em>الوزن 10%<\/em><\/span><span class="c">لا شاهد<\/span>/);
+  assert.match(html, /<b>2\/3<\/b><small>عنصرًا مغطّى<\/small>/);
+  /* الأقسام: رأس «2/3»، والعنصر بلا شاهد يُعرض، والتنقّل بالترتيب */
+  assert.match(html, /<section class="sec z" id="e1"><div class="sb"><div class="sh">/);
+  assert.match(html, /<\/div><nav class="fn">/, 'الشريط خارج حاوية الرأس الثابت');
+  assert.match(html, /لم يُضف المعلم شاهدًا لهذا العنصر بعد/);
+  assert.match(html, /<a class="pv" href="#idx">↑ الفهرس/, 'الأول: السابق = الفهرس');
+  assert.match(html, /<a class="nx" href="#e1">التالي ←<small>التفاعل مع أولياء الأمور<\/small>/);
+  assert.match(html, /<a class="pv" href="#e0">→ السابق/);
+  assert.match(html, /<span class="mid">3 من 3<\/span><a class="nx" href="#idx">↑ الفهرس<small>انتهت العناصر/, 'الأخير: التالي = الفهرس');
+  /* التاريخ بالصيغتين، والشعار من الموقع نفسه */
+  assert.match(html, /24\/11\/2026م \(14\/6\/1448هـ\)/);
+  assert.match(html, /متاح حتى 5\/12\/2026م \(25\/6\/1448هـ\)/);
+  assert.match(html, /<img src="\/moe-logo\.png"/);
+  /* التنقّل والرؤوس ثابتة بالتصميم وحده، والطباعة: كل عنصر من صفحة جديدة بلا أزرار */
+  assert.match(html, /\.sh\{position:sticky;top:0/);
+  assert.match(html, /\.fn\{position:sticky;bottom:10px/);
+  assert.match(html, /@media print\{[^]*\.fn,\.go\{display:none\}[^]*\.sec\{break-before:page\}/);
+  /* بلا شواهد إطلاقًا: العناصر كلها تظهر مع تنبيه */
+  const none = p.buildPortfolioPage(Object.assign({}, found, { rows: [] }), 'N', URL_);
+  assert.match(none, /لا شواهد في هذه الدورة بعد/);
+  assert.equal((none.match(/<a class="it z"/g) || []).length, 3);
 });
