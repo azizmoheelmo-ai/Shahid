@@ -318,20 +318,21 @@ function buildLessonsMonthShahidDraft(o){
   const bySec = new Map();
   ls.forEach(l => bySec.set(l.section_id, (bySec.get(l.section_id) || 0) + 1));
   const secLabel = id => (o.sectionLabel && o.sectionLabel(id)) || 'شعبة';
-  const lines = [...bySec.entries()].map(([id, n]) => `${secLabel(id)}: ${n} حصة`);
+  const lines = [...bySec.entries()].map(([id, n]) => `${secLabel(id)}: ${arabicCountPhrase(n, SHAHID_COUNT_FORMS.lessons)}`);
+  const lessonsTxt = arabicCountPhrase(ls.length, SHAHID_COUNT_FORMS.lessons);
   const last = ls.map(l => l.lesson_date).sort().pop() || null;
   return {
     elementKey: 'أداء الواجبات الوظيفية',
     title: `رصد الحصص في ورقة الحصة — ${label}`,
     classLabel: bySec.size === 1 ? secLabel([...bySec.keys()][0]) : '',
     date: last,
-    description: `رصدتُ ${ls.length} حصة في ورقة رصد الحصة خلال شهر ${label}، في ${days} يومًا دراسيًا ولـ${bySec.size} ${bySec.size === 1 ? 'شعبة' : 'شعب'}.`,
+    description: `رصدتُ ${lessonsTxt} في ورقة رصد الحصة خلال شهر ${label}، في ${arabicCountPhrase(days, SHAHID_COUNT_FORMS.schoolDays)} ولـ${arabicCountPhrase(bySec.size, SHAHID_COUNT_FORMS.sections)}.`,
     goal: 'الانتظام في رصد الحصص أولًا بأول لمتابعة الطلاب بدقة.',
     steps: [],
-    quant: `${ls.length} حصة مرصودة في ${days} يومًا\n` + lines.join('\n'),
+    quant: `${lessonsTxt} مرصودة في ${arabicCountPhrase(days, SHAHID_COUNT_FORMS.days)}\n` + lines.join('\n'),
     qual: '',
     reflection: '',
-    sourceNote: `${ls.length} حصة مرصودة في ${label}`
+    sourceNote: `${lessonsTxt} مرصودة في ${label}`
   };
 }
 
@@ -415,7 +416,7 @@ function buildSurveyShahidDraft(o){
   const weak = typeof svWeakestRating === 'function' ? svWeakestRating(an.items) : null;
   const rate = o.sent ? Math.min(100, Math.round(100 * n / o.sent)) : null;
   const f1 = v => (Math.round(v * 10) / 10).toFixed(1);
-  const lines = [`${n} ردًا${o.sent ? ` من ${o.sent} رابطًا أُرسل (${rate}%)` : ''}${overall == null ? '' : ` · متوسط التقييمات ${overall}%`}`]
+  const lines = [`${arabicCountPhrase(n, SHAHID_COUNT_FORMS.replies)}${o.sent ? ` من ${arabicCountPhrase(o.sent, SHAHID_COUNT_FORMS.links)} أُرسلت (${rate}%)` : ''}${overall == null ? '' : ` · متوسط التقييمات ${overall}%`}`]
     .concat(ratings.slice(0, 6).map(a => `${a.label}: ${f1(a.avg)} من 5`))
     .concat(tfs.slice(0, 3).map(a => `${a.label}: نعم ${a.pct}%`));
   return {
@@ -423,15 +424,15 @@ function buildSurveyShahidDraft(o){
     title: 'استبانة رضا: ' + c.title,
     classLabel: '',
     date: o.date || null,
-    description: `أجريتُ استبانة «${c.title}» لـ${who}${o.sections ? ` في ${o.sections} ${o.sections === 1 ? 'شعبة' : 'شعب'}` : ''} برابط شخصي لكل مستفيد، ووصلني ${n} ردًا (الردود لا تُربط بأسماء أصحابها).`,
+    description: `أجريتُ استبانة «${c.title}» لـ${who}${o.sections ? ` في ${o.sections} ${o.sections === 1 ? 'شعبة' : 'شعب'}` : ''} برابط شخصي لكل مستفيد، ووصلني ${arabicCountPhrase(n, SHAHID_COUNT_FORMS.replies)} (الردود لا تُربط بأسماء أصحابها).`,
     goal: INBOX_SURVEY_GOAL[c.audience] || INBOX_SURVEY_GOAL.custom,
-    steps: [qn ? `إعداد أسئلة الاستبانة (${qn} ${qn <= 10 ? 'أسئلة' : 'سؤالًا'})` : 'إعداد أسئلة الاستبانة',
-      o.sent ? `إرسال ${o.sent} رابطًا شخصيًا عبر واتساب` : 'إرسال الروابط',
+    steps: [qn ? `إعداد أسئلة الاستبانة (${arabicCountPhrase(qn, SHAHID_COUNT_FORMS.questions)})` : 'إعداد أسئلة الاستبانة',
+      o.sent ? `إرسال ${arabicCountPhrase(o.sent, SHAHID_COUNT_FORMS.personalLinks)} عبر واتساب` : 'إرسال الروابط',
       'تحليل النتائج بعد اكتمال الحد الأدنى من الردود'],
     quant: lines.join('\n'),
     qual: '',
     reflection: weak ? `أضعف محور في النتائج: «${weak.label}» (${f1(weak.avg)} من 5).` : '',
-    sourceNote: `${n} ردًا صالحًا على الاستبانة`
+    sourceNote: `${arabicCountPhrase(n, SHAHID_COUNT_FORMS.validReplies)} على الاستبانة`
   };
 }
 
@@ -659,7 +660,7 @@ function inboxEntryHtml(items){
     : 'أقربها: ' + items[0].title;
   return `<div class="tlx-box ibx-entry"><button type="button" class="tlx-row" onclick="showInbox()">
       <span class="tlx-ic">${INBOX_ICONS.task}</span>
-      <span class="tlx-row-main"><b>${escapeHtml(arabicCountPhrase(n, { one: 'عمل واحد جاهز ليصير شاهدًا', two: 'عملان جاهزان ليصيرا شاهدين', few: '{n} أعمال جاهزة لتصير شواهد', many: '{n} عملًا جاهزًا لتصير شواهد' }))}</b>
+      <span class="tlx-row-main"><b>${escapeHtml(arabicCountPhrase(n, { one: 'عمل واحد جاهز للتوثيق', two: 'عملان جاهزان للتوثيق', few: '{n} أعمال جاهزة للتوثيق', many: '{n} عملًا جاهزًا للتوثيق' }))}</b>
       <small>${escapeHtml(sub)}</small></span>
       <span class="tlx-chev">‹</span></button></div>`;
 }
@@ -723,13 +724,14 @@ async function showInbox(){
 
 function inboxRowHtml(it, i){
   const el = ((typeof getElementsOrder === 'function' ? getElementsOrder() : []).find(e => e.key === it.elementKey) || {}).label;
-  const pill = it.gap > 0 ? `<span class="tlx-pill is-gold">ينقصه ${it.gap}</span>` : '';
+  /* النقص يخصّ عنصر الأداء لا العمل نفسه: يُكتب بجانب اسم العنصر («ينقصه 3 شواهد») بدل شارة غامضة تضيّق العنوان */
+  const gap = it.gap > 0 ? ' — ينقصه ' + arabicCountPhrase(it.gap, INBOX_SHAHID_FORMS) : '';
   return `<button type="button" class="tlx-row" onclick="inboxOpen(${i})">
       <span class="tlx-ic">${INBOX_ICONS[it.type] || ''}</span>
       <span class="tlx-row-main"><b>${escapeHtml(it.title)}</b>
         <small>${escapeHtml(it.sub)}${inboxDateText(it.date) ? ' · ' + escapeHtml(inboxDateText(it.date)) : ''}</small>
-        <small class="ibx-el">${escapeHtml(el ? splitLabel(el).name : 'اختر له عنصرًا')}</small></span>
-      ${pill}<span class="tlx-chev">‹</span></button>`;
+        <small class="ibx-el">${escapeHtml((el ? splitLabel(el).name : 'اختر له عنصرًا') + (el ? gap : ''))}</small></span>
+      <span class="tlx-chev">‹</span></button>`;
 }
 
 function renderInboxList(){
@@ -739,7 +741,7 @@ function renderInboxList(){
   const note = '<p class="tlx-note">أعمال نفّذتها في التطبيق ولم توثّقها بعد. اختر عملًا فيُعبَّأ شاهده من بياناته، وتضيف أنت الأثر الذي لاحظته وصورة إن وُجدت، ثم تحفظ.</p>';
   if(!inboxItems.length){
     body.innerHTML = back + `<div class="tlx-box tlx-empty"><span class="tlx-ic">${INBOX_ICONS.task}</span><b>لا أعمال تنتظر التوثيق</b>
-      <small>تظهر هنا: الخطط التي حلّ موعدها، وحصص برامجك، والمهام الأدائية بعد رصد درجاتها، والمتابعات التي انتهت بتحسّن.</small></div>`
+      <small>تظهر هنا: الخطط التي حلّ موعدها، وحصص برامجك، والمهام الأدائية بعد رصد درجاتها، والمتابعات التي انتهت بتحسّن، واستبانات الرضا المكتملة، ورصد الحصص لكل شهر، وتحليل نتائج اختباراتك.</small></div>`
       + inboxHiddenHtml();
     return;
   }
@@ -989,14 +991,14 @@ function renderInboxSheet(){
   const has = v => typeof v === 'string' && v.trim() !== '';
   const steps = (d.steps || []).filter(Boolean);
   const autoRows = [
-    has(d.description) ? `<div class="tlx-ans"><small>الوصف</small><span>${escapeHtml(d.description)}</span></div>` : '',
-    has(d.goal) ? `<div class="tlx-ans"><small>الهدف</small><span>${escapeHtml(d.goal)}</span></div>` : '',
-    steps.length ? `<div class="tlx-ans"><small>الخطوات</small><ol class="ibx-steps">${steps.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ol></div>` : '',
-    has(d.quant) ? `<div class="tlx-ans"><small>الأثر الكمي</small><span class="ibx-pre">${escapeHtml(d.quant)}</span></div>` : '',
-    has(d.reflection) ? `<div class="tlx-ans"><small>التأمل</small><span>${escapeHtml(d.reflection)}</span></div>` : ''
+    has(d.description) ? { k: 'desc', html: `<div class="tlx-ans"><small>الوصف</small><span>${escapeHtml(d.description)}</span></div>` } : null,
+    has(d.goal) ? { k: 'goal', html: `<div class="tlx-ans"><small>الهدف</small><span>${escapeHtml(d.goal)}</span></div>` } : null,
+    steps.length ? { k: 'steps', html: `<div class="tlx-ans"><small>الخطوات</small><ol class="ibx-steps">${steps.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ol></div>` } : null,
+    has(d.quant) ? { k: 'quant', html: `<div class="tlx-ans"><small>الأثر الكمي</small><span class="ibx-pre">${escapeHtml(d.quant)}</span></div>` } : null,
+    has(d.reflection) ? { k: 'reflection', html: `<div class="tlx-ans"><small>التأمل</small><span>${escapeHtml(d.reflection)}</span></div>` } : null
   ].filter(Boolean);
-  /* أول بند ظاهر، والباقي بزر (DESIGN.md ق6: القوائم الطويلة تُختصر) */
-  const autoShown = inboxAutoAll ? autoRows : autoRows.slice(0, 1);
+  /* أول بند والأثر الكمي (أقوى دليل) ظاهران، والباقي بزر (DESIGN.md ق6: القوائم الطويلة تُختصر) */
+  const autoShown = (inboxAutoAll ? autoRows : autoRows.filter((r, i) => i === 0 || r.k === 'quant')).map(r => r.html);
   const auto = autoShown.join('') + (autoRows.length > autoShown.length
     ? `<button type="button" class="tlx-more" onclick="inboxSyncInputs(); inboxAutoAll = true; renderInboxSheet();">عرض باقي ما عبّأه (${autoRows.length - autoShown.length})</button>` : '');
   const names = s.item.type === 'followup' ? `
@@ -1012,11 +1014,11 @@ function renderInboxSheet(){
     <div class="tlx-lbl">ما عبّأه التطبيق من بياناتك <small>تعدّله من «تعديل كامل»</small></div>
     <div class="tlx-box">${auto || '<div class="tlx-ans"><small>لا تفاصيل مسجّلة لهذا العمل — اكتب الأثر أدناه، أو أكمل الوصف من «تعديل كامل».</small></div>'}</div>
     ${names}
-    <div class="tlx-lbl">الأثر الذي لاحظته <small>مطلوب — سطر يكفي</small></div>
-    <textarea id="inboxQual" class="tlx-inp" rows="3" maxlength="${INBOX_QUAL_MAX}" placeholder="مثال: تفاعل الطلاب أكثر، وتحسّنت مشاركة المجموعة الثالثة..." oninput="inboxSyncInputs()">${escapeHtml(s.qual || '')}</textarea>
+    <div class="tlx-lbl">الأثر الذي لاحظته <small>مطلوب — ما الذي تغيّر عند طلابك؟</small></div>
+    <textarea id="inboxQual" class="tlx-inp" rows="3" maxlength="${INBOX_QUAL_MAX}" placeholder="${escapeHtml(INBOX_QUAL_HINTS[s.item.type] || INBOX_QUAL_HINTS.lesson_plan)}" oninput="inboxSyncInputs()">${escapeHtml(s.qual || '')}</textarea>
     ${s.card ? `<div class="tlx-lbl">بطاقة الدليل <small>${s.cardOn ? 'تُرفق أول صورة في الشاهد' : 'لن تُرفق'}</small></div>
     ${s.cardOn ? `<div class="ibx-card-prev" aria-label="معاينة بطاقة الدليل"><div class="ibx-card-zoom">${buildEvidenceCardHtml(s.card)}</div></div>` : ''}
-    <button type="button" class="tlx-chip${s.cardOn ? '' : ' is-on'}" ${inboxBusy ? 'disabled' : ''} onclick="inboxToggleCard()">${s.cardOn ? 'إزالة البطاقة' : 'إرفاق بطاقة الدليل'}</button>` : ''}
+    <button type="button" class="tlx-chip${s.cardOn ? ' is-on' : ''}" ${inboxBusy ? 'disabled' : ''} onclick="inboxToggleCard()">${s.cardOn ? '✓ بطاقة الدليل — تُرفق (اضغط للإزالة)' : 'أرفق بطاقة الدليل'}</button>` : ''}
     ${s.report ? `<div class="tlx-lbl">صفحة التقرير الرسمي <small>${s.report.kind === 'survey' ? 'بلا التعليقات الحرة' : 'بلا أسماء طلاب'}</small></div>
     <button type="button" class="tlx-chip${s.reportOn ? ' is-on' : ''}" ${inboxBusy ? 'disabled' : ''} onclick="inboxToggleReport()">${s.reportOn ? '✓ ' + escapeHtml(s.report.label) + ' — تُرفق' : 'أرفق ' + escapeHtml(s.report.label)}</button>` : ''}
     <div class="tlx-lbl">صور أخرى أو مستند <small>اختياري — حتى ${INBOX_MAX_FILES}</small></div>
@@ -1028,10 +1030,23 @@ function renderInboxSheet(){
     <div class="tlx-box">
       <button type="button" id="inboxFullBtn" class="tlx-mi" onclick="inboxOpenFullForm()"><i><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></i><span>تعديل كامل في نموذج الشاهد</span></button>
       ${isProg ? `<button type="button" id="inboxLinkBtn" class="tlx-mi" onclick="inboxLinkExisting()"><i><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></i><span>وثّقتها سابقًا — اربطها بشاهد موجود</span></button>` : ''}
-      <button type="button" id="inboxHideBtn" class="tlx-mi is-danger" onclick="inboxDismiss()"><i><svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6c2 0 3.7.8 5 1.8M21 12s-3.5 6-9 6c-2 0-3.7-.8-5-1.8M4 4l16 16"/></svg></i><span>${isProg ? 'لم أنفّذها — أخفِها من القائمة' : 'ليس عملًا يُوثَّق — أخفِه من القائمة'}</span></button>
+      <button type="button" id="inboxHideBtn" class="tlx-mi" onclick="inboxDismiss()"><i><svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6c2 0 3.7.8 5 1.8M21 12s-3.5 6-9 6c-2 0-3.7-.8-5-1.8M4 4l16 16"/></svg></i><span>${isProg ? 'لم أنفّذها — أخفِها من القائمة' : 'ليس عملًا يُوثَّق — أخفِه من القائمة'}</span></button>
     </div>
     <div class="tlx-cta"><button type="button" id="inboxSaveBtn" class="tlx-btn is-navy" onclick="inboxSave()">${isProg ? 'نفّذتها — احفظ الشاهد' : 'حفظ الشاهد'}</button></div>`;
 }
+
+/* مثال خانة الأثر لكل نوع عمل، بصيغة سؤال يقود لأثر حقيقي على الطلاب (لا وصف النشاط) */
+const INBOX_QUAL_HINTS = {
+  lesson_plan: 'مثال: كيف استجاب الطلاب للدرس؟ ماذا أتقنوا، وأين تعثّروا؟',
+  program_session: 'مثال: ماذا أنتج الطلاب في الحصة؟ وما الذي لاحظته على مشاركتهم؟',
+  task: 'مثال: ماذا فعلت مع من لم يُتقن المهمة؟ وما الذي تحسّن بعدها؟',
+  followup: 'مثال: ما الذي تغيّر في سلوك الطالب أو أدائه بعد المتابعة؟',
+  survey: 'مثال: ما الذي غيّرته أو ستغيّره بعد نتائج الاستبانة؟',
+  lessons_month: 'مثال: كيف ساعدك الرصد المنتظم في متابعة طلابك؟',
+  test_analysis: 'مثال: ماذا فعلت مع الضعاف بعد الاختبار؟ وهل تحسّنوا؟',
+  rubric_test: 'مثال: ما المعيار الأضعف، وكيف عالجته مع الطلاب؟'
+};
+const INBOX_SHAHID_FORMS = { one: 'شاهد واحد', two: 'شاهدان', few: '{n} شواهد', many: '{n} شاهدًا' };
 
 /* ما يمكن تصويره بلا وجوه طلاب، لكل نوع عمل (مقترح 4) */
 const INBOX_PHOTO_TIPS = {
@@ -1265,6 +1280,15 @@ async function inboxOpenFullForm(){
   if(!s || inboxBusy) return;
   inboxSyncInputs();
   const it = s.item;
+  /* التنبيه قبل الانتقال لا بعده: الصور وبطاقة الدليل وصفحة التقرير لا تنتقل للنموذج الكامل */
+  if(s.files.length || (s.card && s.cardOn) || (s.report && s.reportOn)){
+    inboxBusy = true;
+    inboxSetButtons(true);
+    let ok = false;
+    try{ ok = await showConfirm('الصور وبطاقة الدليل وصفحة التقرير لا تنتقل للنموذج الكامل، وستحتاج إرفاق صورك فيه من جديد. متابعة إلى «تعديل كامل»؟'); }
+    finally { inboxBusy = false; if(inboxSheet === s) inboxSetButtons(false); }
+    if(!ok || inboxSheet !== s || !isInboxViewOpen()) return;
+  }
   inboxBusy = true;
   inboxSetButtons(true);
   try{
@@ -1312,7 +1336,6 @@ async function inboxOpenFullForm(){
       if(!INBOX_REF_TYPES.includes(it.type) && inboxSourceRef(it.key)){
         inboxRefContext = { sourceType: it.type, sourceRef: inboxSourceRef(it.key), sourceNote: (s.draft && s.draft.sourceNote) || '' };
       }
-      if(s.files.length || (s.card && s.cardOn)) showToast('الصور وبطاقة الدليل لا تنتقل للنموذج الكامل — أرفق صورك فيه', 'error');
       inboxSheet = null;
     }
   } catch(e){

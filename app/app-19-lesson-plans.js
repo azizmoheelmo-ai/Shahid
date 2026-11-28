@@ -52,7 +52,7 @@ function buildPlanRows(content, dateIso, targets, userId){
 function buildPlanShahidFields(plan, template, todayIso){
   const date = plan.planned_date <= todayIso ? plan.planned_date : todayIso;
   const planned = String(plan.created_at || '').slice(0, 10);
-  const note = planned ? `\n\n(خُطط لهذا الإجراء مسبقًا في ${planned} ونُفّذ في ${date}.)` : '';
+  const note = planned ? `\n\n(خُطط لهذا الإجراء مسبقًا في ${shahidDateText(planned)} ونُفّذ في ${shahidDateText(date)}.)` : '';
   return {
     date,
     description: (plan.description || '') + note,
