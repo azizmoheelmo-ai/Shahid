@@ -10,7 +10,7 @@
    - "لاحقًا" يؤجلها ساعة لنفس الإصدار.
    APP_VERSION يُرفع مع version.json في كل تحديث (اختبار يتحقق من تطابقهما).
    ============================================================ */
-const APP_VERSION = '3.95';
+const APP_VERSION = '3.96';
 const UPDATE_CHECK_EVERY_MS = 10 * 60 * 1000; /* طلب صغير (رقم الإصدار) لا يمسّ قاعدة البيانات — يصل التحديث حتى لنافذة لا يلمسها أحد */
 const UPDATE_SNOOZE_MS = 60 * 60 * 1000;
 const UPDATE_SNOOZE_KEY = 'shahid_update_snooze';
