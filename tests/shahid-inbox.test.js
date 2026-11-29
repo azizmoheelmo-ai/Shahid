@@ -1317,3 +1317,36 @@ test('من التشخيص إلى النتيجة: يُقترح لنشاط تحس�
   runInAppContext(app2, `editingId = null; inboxRefContext = null; applyDraft(${JSON.stringify({ steps: [], inbox_ref: { sourceType: 'test_analysis', sourceRef: 'improve:I1' } })});`);
   assert.equal(runInAppContext(app2, 'inboxRefContext && inboxRefContext.sourceRef'), 'improve:I1');
 });
+
+/* ============ تسريع بطاقة الدخول (2026-11-29): نتيجة محفوظة دقيقتين، وتُلغى مع أي كتابة ============ */
+
+test('بطاقة الدخول: فتح الرئيسية مرة ثانية خلال دقيقتين لا يعيد جمع الأعمال (لا طلبات)، وأي كتابة تُلغي المحفوظ', async () => {
+  const log = [];
+  const app = inboxApp(SEED(), log);
+  await runInAppContext(app, 'refreshInboxEntries()');
+  const first = log.length;
+  assert.ok(first > 5, 'الأولى تجمع من القاعدة');
+  await runInAppContext(app, 'refreshInboxEntries()');
+  assert.equal(log.length, first, 'الثانية من المحفوظ: صفر طلبات');
+  assert.equal(runInAppContext(app, `document.getElementById('homeInboxCard').style.display`), 'block');
+  /* أي كتابة (حتى من شاشة أخرى) تُلغي المحفوظ — عبر الغلاف على sb */
+  runInAppContext(app, `inboxInvalidateEntries(); inboxEntryCache = { uid: 'u1', at: Date.now(), ver: inboxEntryVer, items: [{ key: 'x', title: 'ت', gap: 0 }] };`);
+  assert.ok(runInAppContext(app, `!!inboxEntryCached('u1', Date.now())`));
+  await runInAppContext(app, `sb.from('classroom_grade_scores').upsert({ x: 1 })`);
+  assert.equal(runInAppContext(app, `inboxEntryCached('u1', Date.now())`), null, 'كتابة = إلغاء');
+  runInAppContext(app, `inboxEntryCache = { uid: 'u1', at: Date.now(), ver: inboxEntryVer, items: [] };`);
+  await runInAppContext(app, `sb.rpc('restore_deleted_item', { p_id: 'x' })`);
+  assert.equal(runInAppContext(app, `inboxEntryCached('u1', Date.now())`), null, 'دالة rpc = إلغاء');
+  /* القراءة لا تُلغي، والمدة تنتهي بعد دقيقتين، ولمستخدم آخر لا */
+  runInAppContext(app, `inboxEntryCache = { uid: 'u1', at: Date.now(), ver: inboxEntryVer, items: [] };`);
+  await runInAppContext(app, `sb.from('shawahid').select('id').eq('user_id', 'u1')`);
+  assert.ok(runInAppContext(app, `!!inboxEntryCached('u1', Date.now())`), 'القراءة لا تُلغي');
+  assert.equal(runInAppContext(app, `inboxEntryCached('u1', Date.now() + 2 * 60 * 1000 + 1)`), null, 'انتهت المدة');
+  assert.equal(runInAppContext(app, `inboxEntryCached('u2', Date.now())`), null, 'مستخدم آخر');
+  /* نتيجة جُمعت قبل كتابة حدثت أثناء الجمع لا تُحفظ */
+  runInAppContext(app, `inboxInvalidateEntries(); const v = inboxEntryVer; inboxInvalidateEntries(); inboxRememberEntries('u1', v, []);`);
+  assert.equal(runInAppContext(app, `inboxEntryCached('u1', Date.now())`), null);
+  /* تبديل الحساب يمسح المحفوظ */
+  runInAppContext(app, `inboxEntryCache = { uid: 'u1', at: Date.now(), ver: inboxEntryVer, items: [] }; inboxResetState();`);
+  assert.equal(runInAppContext(app, 'inboxEntryCache'), null);
+});

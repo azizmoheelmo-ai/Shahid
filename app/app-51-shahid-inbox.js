@@ -96,6 +96,7 @@ function inboxResetState(){
   inboxRefContext = null;
   inboxViewSeq++;
   inboxEntrySeq++;
+  inboxInvalidateEntries(); /* لا نتيجة محفوظة لمستخدم سابق */
   /* لا تبقى بطاقة المستخدم السابق (عدد أعماله وعنوان أقربها) ظاهرة حتى يكتمل تحميل الجديد */
   ['homeInboxCard', 'inboxEntry', 'inboxBody'].forEach(id => {
     const el = typeof document !== 'undefined' && document.getElementById(id);
@@ -800,6 +801,45 @@ function inboxEntryHtml(items){
       <span class="tlx-chev">‹</span></button></div>`;
 }
 
+/* ============ تسريع بطاقة الدخول (قرار المستخدم 2026-11-29) ============
+   جمع الأعمال = أكثر من 15 طلبًا للقاعدة، وكان يُعاد مع كل فتح للرئيسية أو الشواهد. الآن تُحفظ آخر نتيجة
+   دقيقتين، وتُلغى فورًا مع **أي كتابة** بالقاعدة من أي شاشة (حفظ شاهد، رصد درجة، إغلاق متابعة، إخفاء...) —
+   فلا تظهر نتيجة قديمة بعد تغيير فعله المعلم هنا. ما يُغيَّر من جهاز آخر يظهر بعد دقيقتين على الأكثر
+   (ولا شاهد مكرر: حماية المرجع تمنعه). */
+const INBOX_ENTRY_TTL_MS = 2 * 60 * 1000;
+let inboxEntryCache = null;   /* { uid, at, ver, items } */
+let inboxEntryVer = 0;        /* يزيد مع كل كتابة: نتيجة جُمعت قبل الكتابة لا تُحفظ */
+function inboxInvalidateEntries(){ inboxEntryCache = null; inboxEntryVer++; }
+function inboxEntryCached(uid, nowMs){
+  const c = inboxEntryCache;
+  return c && c.uid === uid && c.ver === inboxEntryVer && nowMs - c.at < INBOX_ENTRY_TTL_MS ? c.items : null;
+}
+function inboxRememberEntries(uid, ver, items){
+  if(ver === inboxEntryVer) inboxEntryCache = { uid, at: Date.now(), ver, items };
+}
+/* كل كتابة بالقاعدة (insert/update/upsert/delete ودوال rpc) تُلغي النتيجة المحفوظة — غلاف واحد بدل نداء في كل شاشة */
+(function inboxWatchWrites(){
+  try{
+    if(typeof sb === 'undefined' || !sb || sb.__inboxWatch || typeof sb.from !== 'function') return;
+    const from = sb.from.bind(sb);
+    sb.from = function(table){
+      const q = from(table);
+      ['insert', 'update', 'upsert', 'delete'].forEach(m => {
+        if(q && typeof q[m] === 'function'){
+          const orig = q[m].bind(q);
+          q[m] = function(){ inboxInvalidateEntries(); return orig.apply(null, arguments); };
+        }
+      });
+      return q;
+    };
+    if(typeof sb.rpc === 'function'){
+      const rpc = sb.rpc.bind(sb);
+      sb.rpc = function(){ inboxInvalidateEntries(); return rpc.apply(null, arguments); };
+    }
+    sb.__inboxWatch = true;
+  } catch(e){ /* بلا غلاف: يعمل كما كان (تحميل كل مرة) */ }
+})();
+
 /* تُستدعى بلا await من showHome وshowList؛ تكتب فقط لو بقيت الشاشة نفسها ظاهرة */
 async function refreshInboxEntries(){
   const seq = ++inboxEntrySeq;
@@ -808,7 +848,13 @@ async function refreshInboxEntries(){
   const hideAll = () => ids.forEach(id => { const el = document.getElementById(id); if(el) el.style.display = 'none'; });
   if(!uid || !appSectionOn('shahid')){ hideAll(); return; }
   let res = null;
-  try{ res = await loadInboxItems(); } catch(e){ res = null; }
+  const cached = inboxEntryCached(uid, Date.now());
+  if(cached) res = { items: cached };
+  else {
+    const ver = inboxEntryVer;
+    try{ res = await loadInboxItems(); } catch(e){ res = null; }
+    if(res && currentUser && currentUser.id === uid) inboxRememberEntries(uid, ver, res.items);
+  }
   if(seq !== inboxEntrySeq || !currentUser || currentUser.id !== uid) return;
   if(!res || !res.items.length){ hideAll(); return; }
   /* لا نكتب inboxItems هنا: الشاشة المفتوحة ترسم صفوفها بفهارسها، وتحميل بطاقة متأخر
@@ -845,7 +891,10 @@ async function showInbox(){
   const uid = currentUser && currentUser.id;
   if(typeof loadPlan === 'function'){ try{ await loadPlan(); } catch(e){ /* الترتيب بالنواقص يتراجع للتاريخ */ } }
   let res = null;
+  const ver = inboxEntryVer;
   try{ res = await loadInboxItems(); } catch(e){ res = null; }
+  /* الشاشة تحمّل دائمًا من القاعدة، ونتيجتها تحدّث المحفوظ لبطاقة الدخول */
+  if(res && currentUser && currentUser.id === uid) inboxRememberEntries(uid, ver, res.items);
   if(seq !== inboxViewSeq || !isInboxViewOpen() || !currentUser || currentUser.id !== uid) return;
   if(!res){
     body.innerHTML = `<div class="tlx-box tlx-empty"><b>تعذّر جمع أعمالك</b><small>تحقق من الاتصال ثم أعد المحاولة.</small>
