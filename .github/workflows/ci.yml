@@ -34,7 +34,21 @@ jobs:
         run: node scripts/check-syntax.js
 
       - name: تشغيل اختبارات الوحدة
-        run: node --test tests/*.test.js
+        # shell: bash = pipefail: فشل الاختبارات يُفشل الخطوة رغم tee
+        shell: bash
+        run: node --test tests/*.test.js 2>&1 | tee unit-tests.log
+
+      # اسم أي اختبار فاشل وتفاصيله في آخر السجل — بلا بحث في آلاف الأسطر (اختبار متقلّب 2026-11-28 لم يُعرف اسمه)
+      - name: ملخّص الاختبارات الفاشلة (عند الفشل فقط)
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f unit-tests.log ]; then
+            echo "===== الاختبارات الفاشلة ====="
+            grep -nE '^ *not ok' unit-tests.log || echo "(لا سطر not ok — الفشل خارج الاختبارات)"
+            echo "===== التفاصيل ====="
+            grep -E -A 30 '^ *not ok' unit-tests.log | head -300 || true
+          fi
 
       - name: تثبيت متصفح Chromium لـPlaywright
         run: npx playwright install --with-deps chromium
