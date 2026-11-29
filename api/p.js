@@ -132,11 +132,13 @@ const CSS = ':root{--navy:#1B3245;--navy2:#24465F;--gold:#A9852E;--gold-text:#87
   + '.it.z .n{background:var(--warn-bg);color:var(--warn)}.it.z .t span{color:var(--warn)}.it.z .c{color:var(--warn);font-size:.72rem}'
   + '.go{margin:12px 0 0;display:block;text-align:center;background:var(--navy);color:#fff;border-radius:14px;padding:11px;font-weight:800;text-decoration:none;font-size:.92rem}'
   /* أقسام العناصر: رأس وشريط ثابتان داخل القسم (بلا سكربت) */
-  + '.sec{position:relative;margin-top:18px;scroll-margin-top:0}.sb{position:relative}'
+  + '.sec{display:none;position:relative;margin-top:6px;scroll-margin-top:0}.sec:target{display:block}main:has(.sec:target) .home{display:none}.sb{position:relative}'
   + '.sh{position:sticky;top:0;z-index:3;background:var(--paper);padding:8px 0 6px}'
   + '.sh-in{display:flex;align-items:center;gap:10px;background:var(--navy);color:#fff;border-radius:14px;padding:10px 12px;box-shadow:0 6px 14px rgba(27,50,69,.18)}'
   + '.sh-in .n{background:#fff;color:var(--navy);width:40px;height:40px;font-size:.76rem;flex:none}'
-  + '.sh-in h2{margin:0;font-size:.95rem;line-height:1.45;color:#fff;overflow-wrap:anywhere}.sh-in small{font-size:.74rem;color:#C9D4DE}'
+  + '.sh-in h2{margin:0;font-size:.95rem;line-height:1.45;color:#fff;overflow-wrap:anywhere}.sh-in small{font-size:.74rem;color:#C9D4DE}.sh-t{min-width:0;flex:1}'
+  + '.hl{flex:none;font-size:.72rem;font-weight:800;color:#fff;background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.25);border-radius:99px;padding:4px 11px;text-decoration:none;white-space:nowrap}'
+  + '.hint{margin:2px 4px 8px;font-size:.76rem;color:var(--muted)}'
   + '.sec.z .sh-in{background:var(--warn)}.sec.z .sh-in small{color:#F6D9D2}'
   + '.empty-sec{background:var(--card);border:1.5px dashed #E2B9AF;border-radius:16px;padding:16px;text-align:center;color:var(--warn);font-weight:700;font-size:.9rem}'
   + '.empty-sec small{display:block;color:#8A8270;font-weight:500;font-size:.78rem}'
@@ -146,7 +148,15 @@ const CSS = ':root{--navy:#1B3245;--navy2:#24465F;--gold:#A9852E;--gold-text:#87
   + '.fn a small{display:block;font-size:.66rem;font-weight:600;opacity:.78;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
   + '.fn .mid{white-space:nowrap;font-size:.74rem;color:var(--muted);font-weight:800;text-align:center;padding:0 4px}'
   /* بطاقة الشاهد */
-  + '.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px;margin-bottom:10px}'
+  + '.card{background:var(--card);border:1px solid var(--line);border-radius:16px;margin-bottom:10px;overflow:hidden}'
+  + '.cs{list-style:none;cursor:pointer;display:grid;grid-template-columns:58px 1fr auto;gap:10px;align-items:center;padding:10px 12px}.cs::-webkit-details-marker{display:none}'
+  + '.th{width:58px;height:50px;border-radius:10px;object-fit:cover;border:1px solid var(--line);background:var(--icon-bg)}'
+  + '.th.none{display:grid;place-items:center}.th.none svg{width:24px;height:24px;fill:none;stroke:var(--gold);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}'
+  + '.cm{min-width:0;display:flex;flex-direction:column}.cs h3{font-size:.93rem;line-height:1.5}.cs .meta{font-size:.74rem;line-height:1.5}'
+  + '.imp{font-size:.78rem;color:var(--ok);font-weight:700;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
+  + '.cn{display:flex;flex-direction:column;align-items:center;gap:4px}.cn b{font-size:.68rem;color:var(--gold-text);background:var(--icon-bg);border-radius:6px;padding:0 6px;white-space:nowrap}'
+  + '.cn i{font-style:normal;color:var(--muted);font-size:1.1rem;line-height:1;transition:transform .2s}details[open] .cn i{transform:rotate(-90deg)}'
+  + 'details[open]>.cs{background:#FBF9F4;border-bottom:1px solid var(--divider)}.cb{padding:4px 14px 12px}'
   + '.card h3{margin:0;font-size:1rem;color:var(--navy);overflow-wrap:anywhere}.meta{font-size:.8rem;color:var(--muted)}'
   + '.src{display:inline-block;font-size:.78rem;color:var(--ok);background:var(--ok-bg);border-radius:999px;padding:1px 10px;margin:4px 0}'
   + '.f{margin-top:8px}.f small{display:block;font-size:.75rem;font-weight:700;color:var(--gold-text)}.f div,.f ol{font-size:.92rem;color:var(--body);white-space:pre-line;overflow-wrap:anywhere}'
@@ -157,7 +167,8 @@ const CSS = ':root{--navy:#1B3245;--navy2:#24465F;--gold:#A9852E;--gold-text:#87
   + '.center{text-align:center;padding:15vh 16px 0}.center h1{color:var(--navy)}'
   /* الطباعة/PDF: بلا عناصر ثابتة ولا أزرار تنقّل، وكل عنصر من صفحة جديدة */
   + '@media print{body{background:#fff}html{scroll-behavior:auto}.top{border-radius:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
-  + '.sh,.fn{position:static}.fn,.go{display:none}.sh{padding-top:0}.sec{break-before:page}.card,.stat,.idx,.sh{break-inside:avoid}'
+  + '.home,.sec{display:block!important}.sh,.fn{position:static}.fn,.go,.hl,.hint,.cn i{display:none}.sh{padding-top:0}.sec{break-before:page}.card,.stat,.idx,.sh{break-inside:avoid}'
+  + 'details>.cb{display:block}details::details-content{content-visibility:visible;display:block;height:auto}'
   + '.sh-in,.it .n,.mini i{-webkit-print-color-adjust:exact;print-color-adjust:exact}}';
 
 function head(title, nonce){
@@ -199,16 +210,22 @@ function field(label, text){
   return typeof text === 'string' && text.trim() ? `<div class="f"><small>${escapeHtml(label)}</small><div>${escapeHtml(text.trim())}</div></div>` : '';
 }
 
-function cardHtml(r, prefix){
+/* بطاقة شاهد مطويّة (details بلا سكربت): بلاطة قصيرة — صورة مصغّرة، العنوان، التاريخ، سطر الأثر — وتفتح بلمسة للتفاصيل */
+function cardHtml(r, prefix, pos, total){
   const steps = Array.isArray(r.steps) ? r.steps.filter(x => typeof x === 'string' && x.trim()) : [];
   const files = (Array.isArray(r.photo_urls) ? r.photo_urls : []).map(u => safeFileUrl(u, prefix)).filter(Boolean);
   const imgs = files.filter(isImagePath).slice(0, 6);
   const docs = files.filter(u => !isImagePath(u));
   const src = SOURCE_LABELS[r.source_type] ? SOURCE_LABELS[r.source_type] + (r.source_note ? ' — ' + r.source_note : '') : '';
-  /* التاريخ داخل bdi باتجاه يسار-يمين فلا ينقلب وسط النص العربي */
   const meta = [dualDate(r.lesson_date) ? escapeHtml(dualDate(r.lesson_date)) : '',
     r.class_name ? escapeHtml(String(r.class_name)) : '', r.ref_number ? 'الرقم المرجعي ' + escapeHtml(String(r.ref_number)) : ''].filter(Boolean).join(' · ');
-  return `<article class="card"><h3>${escapeHtml(r.lesson_title || r.class_name || 'شاهد')}</h3>`
+  const short = [dualDate(r.lesson_date, true), r.class_name ? String(r.class_name) : ''].filter(Boolean).map(x => escapeHtml(x)).join(' · ');
+  const impact = String(r.quant_impact || r.qual_impact || '').trim().split('\n')[0];
+  const thumb = imgs.length ? `<img class="th" src="${escapeHtml(imgs[0])}" alt="" loading="lazy">` : '<span class="th none" role="img" aria-label="بلا صورة"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg></span>';
+  return `<details class="card"${total === 1 ? ' open' : ''}><summary class="cs">${thumb}<span class="cm"><h3>${escapeHtml(r.lesson_title || r.class_name || 'شاهد')}</h3>`
+    + (short ? `<span class="meta">${short}</span>` : '')
+    + (impact ? `<span class="imp">${escapeHtml(impact)}</span>` : '')
+    + `</span><span class="cn"><b>${pos} من ${total}</b><i>‹</i></span></summary><div class="cb">`
     + (meta ? `<div class="meta">${meta}</div>` : '')
     + (src ? `<div class="src">مصدره: ${escapeHtml(src)}</div>` : '')
     + field('الوصف', r.description) + field('الهدف', r.goal)
@@ -216,7 +233,7 @@ function cardHtml(r, prefix){
     + field('الأثر الكمي', r.quant_impact) + field('الأثر النوعي', r.qual_impact) + field('تأمل المعلم', r.reflection)
     + (imgs.length ? `<div class="ph">${imgs.map(u => `<img src="${escapeHtml(u)}" alt="صورة الشاهد" loading="lazy">`).join('')}</div>` : '')
     + docs.map((u, i) => `<a class="doc" href="${escapeHtml(u)}" rel="noopener noreferrer" target="_blank">مستند مرفق ${docs.length > 1 ? i + 1 : ''}</a>`).join(' ')
-    + '</article>';
+    + '</div></details>';
 }
 
 /* اسم العنصر بلا «(10%)» إن خُزّن الوزن داخله */
@@ -267,16 +284,17 @@ function buildPortfolioPage(found, nonce, supabaseUrl){
     const prev = list[i - 1], next = list[i + 1];
     const sub = [weightTxt(g.weight), c ? countShawahid(c) : 'لا شاهد بعد'].filter(Boolean).join(' · ');
     /* الرأس الثابت داخل .sb (الرأس + الشواهد) لا القسم كله: يُفلت قبل شريط التنقّل فلا يغطّيه */
-    return `<section class="sec${c ? '' : ' z'}" id="e${i}"><div class="sb"><div class="sh"><div class="sh-in"><span class="n">${i + 1}/${N}</span><div><h2>${escapeHtml(g.label)}</h2><small>${sub}</small></div></div></div>`
-      + (c ? g.rows.map(r => cardHtml(r, prefix)).join('') : '<div class="empty-sec">لم يُضف المعلم شاهدًا لهذا العنصر بعد<small>يُعرض لتكتمل صورة الملف</small></div>')
+    return `<section class="sec${c ? '' : ' z'}" id="e${i}"><div class="sb"><div class="sh"><div class="sh-in"><span class="n">${i + 1}/${N}</span><div class="sh-t"><h2>${escapeHtml(g.label)}</h2><small>${sub}</small></div><a class="hl" href="#idx">الفهرس</a></div></div>`
+      + (c ? (c > 1 ? '<p class="hint">المس الشاهد لعرض تفاصيله</p>' : '') + g.rows.map((r, k) => cardHtml(r, prefix, k + 1, c)).join('') : '<div class="empty-sec">لم يُضف المعلم شاهدًا لهذا العنصر بعد<small>يُعرض لتكتمل صورة الملف</small></div>')
       + `</div><nav class="fn"><a class="pv" href="${prev ? '#e' + (i - 1) : '#idx'}">${prev ? `→ السابق<small>${escapeHtml(prev.label)}</small>` : '↑ الفهرس<small>عناصر الأداء</small>'}</a>`
       + `<span class="mid">${i + 1} من ${N}</span>`
       + `<a class="nx" href="${next ? '#e' + (i + 1) : '#idx'}">${next ? `التالي ←<small>${escapeHtml(next.label)}</small>` : '↑ الفهرس<small>انتهت العناصر</small>'}</a></nav></section>`;
   }).join('');
 
   return head('شواهد الأداء الوظيفي', nonce)
-    + `<body><main>${top}<div class="wrap">${stat}${cut}${rows.length ? '' : '<p class="note">لا شواهد في هذه الدورة بعد.</p>'}${idx}${body}`
-    + `<p class="foot">أرسل المعلم هذا الرابط بنفسه، ويستطيع إلغاءه متى شاء.</p></div></main></body></html>`;
+    /* صفحة لكل عنصر (:target بلا سكربت): بلا رابط عنصر = الغلاف والفهرس؛ «#eN» = ذلك العنصر وحده */
+    + `<body><main><div class="home">${top}<div class="wrap">${stat}${cut}${rows.length ? '' : '<p class="note">لا شواهد في هذه الدورة بعد.</p>'}${idx}</div></div>`
+    + `<div class="wrap">${body}<p class="foot">أرسل المعلم هذا الرابط بنفسه، ويستطيع إلغاءه متى شاء.</p></div></main></body></html>`;
 }
 
 function securityHeaders(res, nonce, supabaseUrl){

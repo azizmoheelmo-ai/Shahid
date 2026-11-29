@@ -296,9 +296,28 @@ test('الصفحة: كل عناصر المعلم بالترتيب حتى بلا 
   /* التنقّل والرؤوس ثابتة بالتصميم وحده، والطباعة: كل عنصر من صفحة جديدة بلا أزرار */
   assert.match(html, /\.sh\{position:sticky;top:0/);
   assert.match(html, /\.fn\{position:sticky;bottom:10px/);
-  assert.match(html, /@media print\{[^]*\.fn,\.go\{display:none\}[^]*\.sec\{break-before:page\}/);
+  assert.match(html, /@media print\{[^]*\.home,\.sec\{display:block!important\}[^]*\.fn,\.go,\.hl,\.hint,\.cn i\{display:none\}[^]*\.sec\{break-before:page\}/, 'الطباعة: كل العناصر بلا أزرار');
+  assert.match(html, /details::details-content\{content-visibility:visible/, 'الطباعة: البطاقات المطويّة مفتوحة');
+  /* صفحة لكل عنصر بلا سكربت: الأقسام مخفية إلا المستهدف، والغلاف يختفي عند فتح عنصر */
+  assert.match(html, /\.sec\{display:none;[^}]*\}\.sec:target\{display:block\}main:has\(\.sec:target\) \.home\{display:none\}/);
+  assert.match(html, /<main><div class="home"><header class="top"/);
+  assert.match(html, /<a class="hl" href="#idx">الفهرس<\/a>/, 'رجوع للفهرس من رأس العنصر');
+  /* الشاهد بلاطة مطويّة: صورة/بلا صورة، العنوان، تاريخ قصير، رقمه — والتفاصيل داخلها */
+  assert.match(html, /<details class="card" open><summary class="cs"><span class="th none" role="img" aria-label="بلا صورة"><svg[^]*?<\/svg><\/span><span class="cm"><h3>شاهد أ<\/h3><span class="meta">24\/11\/2026<\/span><\/span><span class="cn"><b>1 من 1<\/b>/, 'شاهد وحيد مفتوح');
   /* بلا شواهد إطلاقًا: العناصر كلها تظهر مع تنبيه */
   const none = p.buildPortfolioPage(Object.assign({}, found, { rows: [] }), 'N', URL_);
   assert.match(none, /لا شواهد في هذه الدورة بعد/);
   assert.equal((none.match(/<a class="it z"/g) || []).length, 3);
+});
+
+test('البلاطة المطويّة: صورة مصغّرة من حاويتنا، وسطر الأثر، وشواهد العنصر مطويّة إن تعدّدت', () => {
+  const rows = [1, 2].map(i => ({ id: String(i), element_key: 'a', element_label: 'أ', lesson_title: 'ش' + i, lesson_date: '2026-11-0' + i,
+    quant_impact: 'سطر أول ' + i + '\nسطر ثانٍ', photo_urls: i === 1 ? [PHOTO, 'https://evil.example/x.jpg'] : [] }));
+  const html = p.buildPortfolioPage({ share: { cycle_year: 'y' }, elements: [{ key: 'a', label: 'أ', weight: 10 }], rows }, 'N', URL_);
+  assert.equal((html.match(/<details class="card">/g) || []).length, 2, 'متعددة = مطويّة');
+  assert.match(html, /<p class="hint">المس الشاهد لعرض تفاصيله<\/p>/);
+  assert.ok(html.includes(`<img class="th" src="${PHOTO}"`), 'المصغّرة من حاويتنا');
+  assert.doesNotMatch(html, /evil\.example/);
+  assert.match(html, /<span class="imp">سطر أول 1<\/span>/, 'سطر الأثر الأول فقط');
+  assert.match(html, /<b>2 من 2<\/b>/);
 });
