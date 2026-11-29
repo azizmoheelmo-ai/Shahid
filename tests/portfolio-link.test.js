@@ -321,3 +321,18 @@ test('البلاطة المطويّة: صورة مصغّرة من حاويتنا
   assert.match(html, /<span class="imp">سطر أول 1<\/span>/, 'سطر الأثر الأول فقط');
   assert.match(html, /<b>2 من 2<\/b>/);
 });
+
+test('الأثر أولًا: الكمي ثم الذي لاحظه المعلم في مربعين قبل المصدر والوصف، مهرَّبين، ولا يتكرران أسفل', () => {
+  const html = p.buildPortfolioPage({ share: { cycle_year: 'y' }, elements: [{ key: 'a', label: 'أ', weight: 10 }],
+    rows: [{ id: '1', element_key: 'a', lesson_title: 'ش', lesson_date: '2026-11-01', quant_impact: 'رقم <b>1</b>', qual_impact: 'لاحظتُ', description: 'وصف', source_type: 'task', source_note: 'ن' }] }, 'N', URL_);
+  const body = html.slice(html.indexOf('<div class="cb">'));
+  const iq = body.indexOf('<div class="ibox iq"><small>الأثر الكمي</small><div>رقم &lt;b&gt;1&lt;/b&gt;</div></div>');
+  const inn = body.indexOf('<div class="ibox in"><small>الأثر الذي لاحظه المعلم</small><div>لاحظتُ</div></div>');
+  const src = body.indexOf('<div class="src">'), desc = body.indexOf('<small>الوصف</small>');
+  assert.ok(iq > 0 && inn > iq && src > inn && desc > src, 'الترتيب: الكمي، النوعي، المصدر، الوصف');
+  assert.doesNotMatch(body, /<small>الأثر الكمي<\/small><div>رقم[^]*<small>الأثر الكمي<\/small>/, 'لا تكرار');
+  assert.doesNotMatch(body, /<small>الأثر النوعي<\/small>/);
+  /* بلا أثر: لا مربعات فارغة */
+  const none = p.buildPortfolioPage({ share: { cycle_year: 'y' }, elements: [{ key: 'a', label: 'أ' }], rows: [{ id: '1', element_key: 'a', lesson_title: 'ش' }] }, 'N', URL_);
+  assert.doesNotMatch(none, /class="ibox/);
+});

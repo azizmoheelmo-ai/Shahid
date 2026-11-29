@@ -157,6 +157,10 @@ const CSS = ':root{--navy:#1B3245;--navy2:#24465F;--gold:#A9852E;--gold-text:#87
   + '.cn{display:flex;flex-direction:column;align-items:center;gap:4px}.cn b{font-size:.68rem;color:var(--gold-text);background:var(--icon-bg);border-radius:6px;padding:0 6px;white-space:nowrap}'
   + '.cn i{font-style:normal;color:var(--muted);font-size:1.1rem;line-height:1;transition:transform .2s}details[open] .cn i{transform:rotate(-90deg)}'
   + 'details[open]>.cs{background:#FBF9F4;border-bottom:1px solid var(--divider)}.cb{padding:4px 14px 12px}'
+  + '.ibox{border-radius:12px;padding:9px 12px;margin:8px 0 4px}.ibox small{display:block;font-size:.74rem;font-weight:800}'
+  + '.ibox div{font-size:.92rem;white-space:pre-line;line-height:1.75;overflow-wrap:anywhere}'
+  + '.ibox.iq{background:var(--ok-bg);border:1px solid #CFE2D6}.ibox.iq small{color:var(--ok)}.ibox.iq div{color:#1F4A36}'
+  + '.ibox.in{background:#FBF6EA;border:1px solid #EADFC3}.ibox.in small{color:var(--gold-text)}.ibox.in div{color:#5A4A22}'
   + '.card h3{margin:0;font-size:1rem;color:var(--navy);overflow-wrap:anywhere}.meta{font-size:.8rem;color:var(--muted)}'
   + '.src{display:inline-block;font-size:.78rem;color:var(--ok);background:var(--ok-bg);border-radius:999px;padding:1px 10px;margin:4px 0}'
   + '.f{margin-top:8px}.f small{display:block;font-size:.75rem;font-weight:700;color:var(--gold-text)}.f div,.f ol{font-size:.92rem;color:var(--body);white-space:pre-line;overflow-wrap:anywhere}'
@@ -169,7 +173,7 @@ const CSS = ':root{--navy:#1B3245;--navy2:#24465F;--gold:#A9852E;--gold-text:#87
   + '@media print{body{background:#fff}html{scroll-behavior:auto}.top{border-radius:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
   + '.home,.sec{display:block!important}.sh,.fn{position:static}.fn,.go,.hl,.hint,.cn i{display:none}.sh{padding-top:0}.sec{break-before:page}.card,.stat,.idx,.sh{break-inside:avoid}'
   + 'details>.cb{display:block}details::details-content{content-visibility:visible;display:block;height:auto}'
-  + '.sh-in,.it .n,.mini i{-webkit-print-color-adjust:exact;print-color-adjust:exact}}';
+  + '.sh-in,.it .n,.mini i,.ibox{-webkit-print-color-adjust:exact;print-color-adjust:exact}}';
 
 function head(title, nonce){
   return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -210,6 +214,10 @@ function field(label, text){
   return typeof text === 'string' && text.trim() ? `<div class="f"><small>${escapeHtml(label)}</small><div>${escapeHtml(text.trim())}</div></div>` : '';
 }
 
+function impactBox(cls, label, text){
+  return typeof text === 'string' && text.trim() ? `<div class="ibox ${cls}"><small>${escapeHtml(label)}</small><div>${escapeHtml(text.trim())}</div></div>` : '';
+}
+
 /* بطاقة شاهد مطويّة (details بلا سكربت): بلاطة قصيرة — صورة مصغّرة، العنوان، التاريخ، سطر الأثر — وتفتح بلمسة للتفاصيل */
 function cardHtml(r, prefix, pos, total){
   const steps = Array.isArray(r.steps) ? r.steps.filter(x => typeof x === 'string' && x.trim()) : [];
@@ -227,10 +235,12 @@ function cardHtml(r, prefix, pos, total){
     + (impact ? `<span class="imp">${escapeHtml(impact)}</span>` : '')
     + `</span><span class="cn"><b>${pos} من ${total}</b><i>‹</i></span></summary><div class="cb">`
     + (meta ? `<div class="meta">${meta}</div>` : '')
+    /* الأثر أولًا (قرار المستخدم 2026-11-29): أول ما يبحث عنه المقيّم — مربعان بارزان قبل الوصف والخطوات */
+    + impactBox('iq', 'الأثر الكمي', r.quant_impact) + impactBox('in', 'الأثر الذي لاحظه المعلم', r.qual_impact)
     + (src ? `<div class="src">مصدره: ${escapeHtml(src)}</div>` : '')
     + field('الوصف', r.description) + field('الهدف', r.goal)
     + (steps.length ? `<div class="f"><small>خطوات التنفيذ</small><ol>${steps.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ol></div>` : '')
-    + field('الأثر الكمي', r.quant_impact) + field('الأثر النوعي', r.qual_impact) + field('تأمل المعلم', r.reflection)
+    + field('تأمل المعلم', r.reflection)
     + (imgs.length ? `<div class="ph">${imgs.map(u => `<img src="${escapeHtml(u)}" alt="صورة الشاهد" loading="lazy">`).join('')}</div>` : '')
     + docs.map((u, i) => `<a class="doc" href="${escapeHtml(u)}" rel="noopener noreferrer" target="_blank">مستند مرفق ${docs.length > 1 ? i + 1 : ''}</a>`).join(' ')
     + '</div></details>';
