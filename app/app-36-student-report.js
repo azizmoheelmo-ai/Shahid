@@ -473,6 +473,14 @@ function buildStudentReportHtml2(ctx){
         `<tr><td>${e(x.name)}</td><td>${e(x.type || x.targetLabel)}</td><td class="n">${srNum(formatScore(x.score))} من ${srNum(formatScore(x.max))}</td></tr>`).join('')}</tbody></table>
         <div class="fn">شارك الطالب اختياريًا لتحسين درجته: الزيادة تُضاف فوق الدرجة ولا تتجاوز درجتها العظمى، والإعادة تُحتسب كما اختار المعلم (الأعلى أو تحلّ محلها) وتظهر في درجة الاختبار نفسه.${added.length ? ' أُضيف فعلًا: ' + e(added.join('، ')) + '.' : ' لم يُضف شيء (البند بدرجته العظمى).'}${ip.testsEmpty || ip.taskEmpty ? ' لم تكن له درجة في ' + e([ip.testsEmpty ? 'الاختبارات' : '', ip.taskEmpty ? 'المهام الأدائية' : ''].filter(Boolean).join(' ولا ')) + '، فحُسبت درجة التحسين وحدها.' : ''}</div></div>`;
     }
+    if(ctx.partExtra){
+      /* رصيد المشاركة الزائد (app-57): ما شارك به بعد اكتمال درجة المشاركة، وأين رُحِّل (قرار المستخدم: يظهر في التحليلي) */
+      const px = ctx.partExtra;
+      const pn = n => srNum(formatScore(n));
+      body += `<div class="sec long"><h2>رصيد المشاركة الزائد</h2>${px.moves.length ? `<table><thead><tr><th>البند المرحَّل إليه</th><th class="n">من الرصيد</th><th class="n">أُضيف للبند</th></tr></thead><tbody>${px.moves.map(m =>
+        `<tr><td>${e(m.target)}</td><td class="n">${pn(m.used)}</td><td class="n">+${pn(m.given)}</td></tr>`).join('')}</tbody></table>` : ''}
+        <div class="fn">شارك الطالب بعد اكتمال درجة المشاركة ${pn(px.extra)} ${px.extra === 1 ? 'مرة' : 'مرات'}، فحُفظت الزيادة رصيدًا له.${px.used > 0 ? ' رُحِّل منها ' + pn(px.used) + ' إلى بنود أخرى بقيمة يحددها المعلم، ولا يتجاوز البند درجته العظمى.' : ''}${px.avail > 0 ? ' المتبقي في رصيده: ' + pn(px.avail) + '.' : ''}</div></div>`;
+    }
     if(ctx.rubric && ctx.rubric.length) body += rubricReportHtml(ctx.rubric); /* سلّم التقدير (app-41): تجربة لحساب مفعَّل فقط */
     const at = ctx.attendance;
     if(at && (at.recorded || at.list.length)){
@@ -660,6 +668,7 @@ async function srBuildReport(studentId, version, to, opts){
   }
   if(analytic && g) extra.rubric = await rubricReportRows(g, studentId);
   if(analytic && g) extra.improve = srImproveData(g, studentId);
+  if(analytic && g && typeof srExtraData === 'function') extra.partExtra = srExtraData(g, studentId); /* رصيد المشاركة الزائد (app-57) */
   const testGroups = typeof tlGroupsOf === 'function' ? tlGroupsOf(typeof appFeatures !== 'undefined' ? appFeatures : null, term) : [];
   const dx = srDiagnose({ rows, rules, homework, lessonsHeld, overall, testGroups });
   await srEnsureFonts();

@@ -269,7 +269,7 @@ async function renderCrmParticipation(students, tool){
   const head = `<div class="crm-sheet-head">${crmSheetHeaderText(s)}</div>${crmSheetModeSwitchHtml()}`;
   body.innerHTML = head + '<div class="loading-state">جارٍ التحميل...</div>';
   const token = s.token;
-  let column = null, scores = new Map(), capError = null;
+  let column = null, scores = new Map(), capError = null, extra = null;
   /* الرصد دائمًا بدرجة فترة (app-27) — بفترة واحدة: الأولى؛ وفترة الحصة من إعداد المكوّن */
   const pinfo = sheetPeriodInfo(s);
   const period = pinfo ? pinfo.period : 1;
@@ -283,10 +283,13 @@ async function renderCrmParticipation(students, tool){
     }
     if(column){
       /* الدرجات ودرجات الفترات معًا (لا واحدة بعد الأخرى) */
-      const [{ data, error }, rows] = await Promise.all([
+      /* رصيد الفترة الزائد (app-57): null قبل تحديث القاعدة (فالنقرة على المكتملة كما كانت)، وفشله لا يمنع الورقة */
+      const [{ data, error }, rows, ex] = await Promise.all([
         sb.from('classroom_grade_scores').select('student_id, score').eq('teacher_id', currentUser.id).eq('column_id', column.id),
-        loadPeriodRows(column.id)]);
+        loadPeriodRows(column.id),
+        typeof loadGradeExtraAvail === 'function' ? loadGradeExtraAvail(column.id, period).catch(() => null) : Promise.resolve(null)]);
       if(error) throw error;
+      extra = ex;
       /* فتح الورقة لا يكتب أي درجة: الفارغ يبقى فارغًا حتى يُرصد أو يُعبَّأ بزر صريح */
       scores = currentPeriodScores(new Map((data || []).map(r => [r.student_id, Number(r.score)])), rows, period);
     }
@@ -308,7 +311,7 @@ async function renderCrmParticipation(students, tool){
     return;
   }
   const saved = readParticipationState(s, tool ? tool.id : null, period);
-  s.part = { column, scores, today: saved.counts, undo: saved.undo, queue: new Map(), toolId: tool ? tool.id : null, full: false, step: 1, period,
+  s.part = { column, scores, extra, today: saved.counts, undo: saved.undo, queue: new Map(), toolId: tool ? tool.id : null, full: false, step: 1, period,
     chgKey: `part:${tool ? tool.id : column.id}:${lessonKey(s.sectionId, s.dateIso, s.period)}:${period}` };
   /* الشارة والشرح للمكوّن الذي له أكثر من فترة */
   const shown = pinfo && pinfo.cfg.n > 1 ? period : null;
@@ -322,13 +325,14 @@ async function renderCrmParticipation(students, tool){
     shown ? `الرصد الآن في <b>${PERIOD_NAMES[shown]}</b>، و${counted ? `درجة «${escapeHtml(column.name)}» في الكشف = معدّل الفترات.` : 'تدخل درجة الكشف عند انتهائها.'}`
       : `ما ترصده هنا هو درجة «${escapeHtml(column.name)}» في الكشف.`,
     '«تعبئة الباقين» تعطي من بلا درجة فقط، ولا تغيّر من له درجة.',
+    ...(extra ? ['<b>+</b> لمن اكتملت درجته يُحفظ <b>رصيدًا</b> له، تُرحّله لأي بند من كشف الدرجات ← ＋ ← «رصيد المشاركة الزائد».'] : []),
     ...(shown ? ['لعرض فترة أخرى ورصدها: اضغط اسمها أعلى الورقة. ولبدء التالية: «＋ ابدأ».'] : [])] };
   body.innerHTML = `<div class="crm-sheet-head">${crmSheetHeaderText(s)}</div>${crmSheetModeSwitchHtml()}
     ${crmSheetCardHtml(s, lockKey, shown)}
     <div class="crm-att-grid">
       ${students.map(st => `<div class="crm-att-cell">
         <div class="crm-att-btn crm-part-tile${crmAbsentClass(s, st.id)}" id="crmPart_${st.id}">
-          <span class="crm-att-name"><span class="crm-att-nm">${escapeHtml(st.full_name)}</span><span class="crm-absent-badge">غائب</span><span class="crm-part-chip"></span></span>
+          <span class="crm-att-name"><span class="crm-att-nm">${escapeHtml(st.full_name)}</span><span class="crm-absent-badge">غائب</span><span class="crm-part-chip"></span><span class="crm-part-xtra"></span></span>
           <span class="crm-part-step">
             <button type="button" class="crm-part-plus" aria-label="+1 ${escapeHtml(st.full_name)}" onclick="tapCrmParticipation('${st.id}', 1)">+</button>
             <span class="crm-part-val"></span>
@@ -358,6 +362,10 @@ function paintCrmParticipation(studentId){
     `<b>${score === null ? '—' : formatScore(score)}</b><span class="crm-grade-max"> / ${formatScore(s.part.column.max_score)}</span>`;
   const chip = btn.querySelector('.crm-part-chip');
   if(chip) chip.innerHTML = net ? `<b class="crm-part-today${net < 0 ? ' is-minus' : ''}" dir="ltr">${net < 0 ? '−' : '+'}${Math.abs(net)}</b>` : '';
+  /* رصيده الزائد في هذه الفترة (app-57) */
+  const xtra = btn.querySelector('.crm-part-xtra');
+  const xv = s.part.extra ? s.part.extra.get(studentId) || 0 : 0;
+  if(xtra) xtra.innerHTML = xv > 0 ? `<b class="crm-part-xbadge" title="رصيد زائد بعد اكتمال الدرجة — يُرحَّل من كشف الدرجات">رصيد <bdi dir="ltr">+${formatScore(xv)}</bdi></b>` : '';
   btn.classList.toggle('is-full', score !== null && score >= Number(s.part.column.max_score));
   btn.classList.toggle('is-absent', !!crmAbsentClass(s, studentId));
   const undo = document.getElementById('crmPartUndoBtn');
@@ -367,11 +375,13 @@ function paintCrmParticipation(studentId){
 
 /* النقرات على نفس الطالب تُرسل بالتتابع (لا تتقاطع) — والقاعدة تجمعها ذرّيًا */
 /* kind: 'tap' (نقرة + أو −) أو 'undo' (تراجع عنها) — لإرجاع العرض والسجل بدقة عند الفشل */
-function queueCrmParticipation(studentId, delta, kind){
+/* via: 'extra' = النقرة على الرصيد الزائد (app-57: + لمن اكتملت درجته، أو − لمن له رصيد)، وإلا على الدرجة */
+function queueCrmParticipation(studentId, delta, kind, via){
   const s = crmSheet;
   const p = s.part;
   dismissCrmJustStarted(s);
   const prev = p.queue.get(studentId) || Promise.resolve();
+  if(via === 'extra') return queueCrmPartExtra(s, p, prev, studentId, delta, kind);
   const next = prev.then(async () => {
     /* "يبدأ من الكاملة": الصفر درجة حقيقية لا "لم تُرصد" (وإلا أُعيد للكاملة).
        المشاركة: النقرة على درجة الفترة، والقاعدة تحدّث معدّل الكشف */
@@ -418,6 +428,54 @@ function queueCrmParticipation(studentId, delta, kind){
 
 /* سجل التراجع: النقرة باتجاه الوضع تُحفظ بمعرّف الطالب وحده (كالصيغة القديمة المحفوظة على
    الأجهزة)، والنقرة المعاكسة بـ"~" قبله — فيُعرف عند التراجع ماذا يُعكس */
+/* نقرة على الرصيد الزائد (app-57): القاعدة تقرّر ذرّيًا (الدرجة اكتملت ← الرصيد، وإلا الدرجة) وترجع الحالتين */
+function queueCrmPartExtra(s, p, prev, studentId, delta, kind){
+  const next = prev.then(async () => {
+    const { data, error } = await sb.rpc('tap_period_extra', { p_column_id: p.column.id, p_student_id: studentId, p_period: p.period || 1, p_delta: delta, p_full: !!p.full });
+    if(error) throw error;
+    crmLogSaved(p, [studentId]);
+    crmLogTouch(p, studentId);
+    if(typeof invalidateAttention === 'function') invalidateAttention();
+    if(crmSheet === s && s.part === p && data){
+      const v = data.score === null || data.score === undefined ? null : Number(data.score);
+      if(v === null || (v === 0 && !p.full && data.to === 'score' && delta < 0)) p.scores.delete(studentId); else p.scores.set(studentId, v);
+      if(p.extra){ const x = Number(data.extra) || 0; if(x > 0) p.extra.set(studentId, x); else p.extra.delete(studentId); }
+      paintCrmParticipation(studentId);
+    }
+  }).catch(e => {
+    markCrmSheetFailure();
+    const isTap = kind !== 'undo';
+    const missing = typeof gradeExtraRpcMissing === 'function' && gradeExtraRpcMissing(e);
+    crmLogFailed(p, [studentId], (isTap ? 'نقرة لم تُحفظ' : 'تراجع لم يُحفظ') + ' (' + (e.message || 'خطأ بالاتصال') + ')');
+    showToast(missing ? 'حفظ الزيادة بعد اكتمال الدرجة يحتاج تحديث قاعدة البيانات أولًا' : (isTap ? 'لم تُحفظ النقرة: ' : 'لم يُحفظ التراجع: ') + gradeSaveErrorText(e), 'error');
+    /* إرجاع أثر العرض المتفائل: الرصيد والعدّاد وسجل التراجع */
+    if(p.extra){ const back = (p.extra.get(studentId) || 0) - delta; if(back > 0) p.extra.set(studentId, back); else p.extra.delete(studentId); }
+    if(missing) p.extra = null; /* لا رصيد حتى يُحدَّث الملف: + على المكتملة تعود كما كانت */
+    const dir = isTap ? delta : -delta;
+    const entry = participationUndoEntry(p, studentId, dir);
+    p.today[studentId] = (p.today[studentId] || 0) + (isTap ? -1 : 1) * (dir === (p.step || 1) ? 1 : -1);
+    if(isTap){
+      const i = p.undo.lastIndexOf(entry);
+      if(i !== -1) p.undo.splice(i, 1);
+    } else {
+      p.undo.push(entry);
+    }
+    writeParticipationState(s, p);
+    if(crmSheet === s && s.part === p) paintCrmParticipation(studentId);
+  });
+  p.queue.set(studentId, next);
+  return next;
+}
+
+/* أين تذهب نقرة delta (+1/−1) لهذا الطالب: 'extra' (الرصيد الزائد) أو 'score' (الدرجة) */
+function crmPartVia(p, studentId, delta){
+  if(!p.extra) return 'score';
+  const max = Number(p.column.max_score);
+  const cur = p.scores.has(studentId) ? p.scores.get(studentId) : (p.full ? max : null);
+  if(delta > 0) return cur !== null && cur >= max ? 'extra' : 'score';
+  return (p.extra.get(studentId) || 0) > 0 ? 'extra' : 'score';
+}
+
 function participationUndoEntry(p, studentId, dir){
   return dir === (p.step || 1) ? studentId : '~' + studentId;
 }
@@ -560,6 +618,19 @@ function tapCrmParticipation(studentId, dir){
   const step = p.step || 1; /* اتجاه الوضع: +1 (يبدأ من 0) أو −1 (يبدأ من الكاملة) */
   dir = dir === 1 || dir === -1 ? dir : step;
   const cur = p.scores.has(studentId) ? p.scores.get(studentId) : (p.full ? max : 0);
+  const via = crmPartVia(p, studentId, dir);
+  if(via === 'extra'){
+    /* app-57: + لمن اكتملت درجته يُحفظ رصيدًا، و− لمن له رصيد يُنقصه أولًا */
+    const x = (p.extra.get(studentId) || 0) + dir;
+    if(x > 0) p.extra.set(studentId, x); else p.extra.delete(studentId);
+    p.today[studentId] = (p.today[studentId] || 0) + (dir === step ? 1 : -1);
+    p.undo.push(participationUndoEntry(p, studentId, dir));
+    writeParticipationState(s, p);
+    paintCrmParticipation(studentId);
+    if(dir > 0 && !p.extraHinted){ p.extraHinted = true; showToast('اكتملت درجته، فحُفظت الزيادة رصيدًا له — رحّلها من كشف الدرجات', 'ok'); }
+    queueCrmParticipation(studentId, dir, 'tap', 'extra');
+    return;
+  }
   if(dir > 0 && cur >= max){ showToast(`اكتملت درجة "${p.column.name}" لهذا الطالب`, 'ok'); return; }
   if(dir < 0 && cur <= 0){ showToast(`درجة "${p.column.name}" لهذا الطالب صفر`, 'ok'); return; }
   p.scores.set(studentId, Math.max(0, Math.min(max, cur + dir))); /* عرض فوري */
@@ -580,6 +651,15 @@ function undoCrmParticipation(){
   const studentId = opposite ? entry.slice(1) : entry;
   const step = p.step || 1;
   const dir = opposite ? -step : step; /* اتجاه النقرة التي نتراجع عنها */
+  if(crmPartVia(p, studentId, -dir) === 'extra'){
+    const x = (p.extra.get(studentId) || 0) - dir;
+    if(x > 0) p.extra.set(studentId, x); else p.extra.delete(studentId);
+    p.today[studentId] = (p.today[studentId] || 0) - (opposite ? -1 : 1);
+    writeParticipationState(s, p);
+    paintCrmParticipation(studentId);
+    queueCrmParticipation(studentId, -dir, 'undo', 'extra');
+    return;
+  }
   const cur = p.scores.has(studentId) ? p.scores.get(studentId) : (p.full ? Number(p.column.max_score) : 0);
   const back = cur - dir;
   if(back <= 0 && dir > 0 && !p.full) p.scores.delete(studentId); else p.scores.set(studentId, Math.max(0, Math.min(Number(p.column.max_score), back)));

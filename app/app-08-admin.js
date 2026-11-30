@@ -592,7 +592,7 @@ async function exportBackup(evt){
        الفلتر يحصل حساب المسؤول على نسخة احتياطية تضم بيانات كل المعلمين
        مختلطة بدل بياناته الشخصية فقط (نفس فئة الخلل الذي عولج في loadPlan). */
     const uid = currentUser.id;
-    const [shRes, goalsRes, selfRes, crmStudentsRes, crmGradesRes, crmSectionsRes, crmIncidentsRes, crmTypesRes, acCasesRes, programsRes, programSectionsRes, supportRes, tasksRes, ttRes, lessonsRes, attendanceRes, positivesRes, privateNotesRes, followupsRes, followupActionsRes, gradeColumnsRes, gradeScoresRes, lessonPlansRes, shahidDraftsRes, homeworkRes, homeworkStatusRes, tasksTblRes, taskStudentsRes, appSettingsRes, customToolsRes, toolMarksRes, periodScoresRes, rubricCriteriaRes, rubricMarksRes, rubricNotesRes, deletedItemsRes, surveyCampaignsRes, surveySectionsRes, surveyInvitesRes, surveyResponsesRes, planHeaderRes, lessonSkipsRes, letterCountersRes, attentionDismissalsRes, leaderFollowupsRes, leaderTemplatesRes, improvementsRes, improvementScoresRes] = await Promise.all([
+    const [shRes, goalsRes, selfRes, crmStudentsRes, crmGradesRes, crmSectionsRes, crmIncidentsRes, crmTypesRes, acCasesRes, programsRes, programSectionsRes, supportRes, tasksRes, ttRes, lessonsRes, attendanceRes, positivesRes, privateNotesRes, followupsRes, followupActionsRes, gradeColumnsRes, gradeScoresRes, lessonPlansRes, shahidDraftsRes, homeworkRes, homeworkStatusRes, tasksTblRes, taskStudentsRes, appSettingsRes, customToolsRes, toolMarksRes, periodScoresRes, rubricCriteriaRes, rubricMarksRes, rubricNotesRes, deletedItemsRes, surveyCampaignsRes, surveySectionsRes, surveyInvitesRes, surveyResponsesRes, planHeaderRes, lessonSkipsRes, letterCountersRes, attentionDismissalsRes, leaderFollowupsRes, leaderTemplatesRes, improvementsRes, improvementScoresRes, gradeExtraRes, gradeExtraMovesRes] = await Promise.all([
       fetchAllRows((from, to) => sb.from('shawahid').select('*').eq('user_id', uid).order('created_at', { ascending: false }).range(from, to)),
       sb.from('performance_goals').select('*').eq('user_id', uid).order('cycle_year', { ascending: false }),
       sb.from('self_assessment').select('*').eq('user_id', uid),
@@ -641,12 +641,15 @@ async function exportBackup(evt){
       fetchAllRows((from, to) => sb.from('leader_templates').select('*').eq('teacher_id', uid).order('id', { ascending: true }).range(from, to)),
       /* تحسين الدرجات (app-56): قبل تشغيل ملف التحديث لا جدول — يُكتب فارغًا بدل أن يوقف النسخة كلها */
       backupOptionalTable(fetchAllRows((from, to) => sb.from('classroom_improvements').select('*').eq('teacher_id', uid).order('id', { ascending: true }).range(from, to))),
-      backupOptionalTable(fetchAllRows((from, to) => sb.from('classroom_improvement_scores').select('*').eq('teacher_id', uid).order('id', { ascending: true }).range(from, to)))
+      backupOptionalTable(fetchAllRows((from, to) => sb.from('classroom_improvement_scores').select('*').eq('teacher_id', uid).order('id', { ascending: true }).range(from, to))),
+      /* رصيد المشاركة الزائد وترحيله (app-57): اختياريان كذلك قبل تشغيل ملف التحديث */
+      backupOptionalTable(fetchAllRows((from, to) => sb.from('classroom_grade_extra').select('*').eq('teacher_id', uid).order('id', { ascending: true }).range(from, to))),
+      backupOptionalTable(fetchAllRows((from, to) => sb.from('classroom_grade_extra_moves').select('*').eq('teacher_id', uid).order('id', { ascending: true }).range(from, to)))
     ]);
 
     /* نسخة ناقصة بصمت أسوأ من نسخة لم تُنشأ: أي جدول تعذّر جلبه (انقطاع شبكة مثلًا) يوقف النسخة بدل أن يُكتب فارغًا،
        فيظن المعلم أن بياناته محفوظة وهي ليست كذلك. */
-    const backupFetches = { shRes, goalsRes, selfRes, crmStudentsRes, crmGradesRes, crmSectionsRes, crmIncidentsRes, crmTypesRes, acCasesRes, programsRes, programSectionsRes, supportRes, tasksRes, ttRes, lessonsRes, attendanceRes, positivesRes, privateNotesRes, followupsRes, followupActionsRes, gradeColumnsRes, gradeScoresRes, lessonPlansRes, shahidDraftsRes, homeworkRes, homeworkStatusRes, tasksTblRes, taskStudentsRes, appSettingsRes, customToolsRes, toolMarksRes, periodScoresRes, rubricCriteriaRes, rubricMarksRes, rubricNotesRes, deletedItemsRes, surveyCampaignsRes, surveySectionsRes, surveyInvitesRes, surveyResponsesRes, planHeaderRes, lessonSkipsRes, letterCountersRes, attentionDismissalsRes, leaderFollowupsRes, leaderTemplatesRes, improvementsRes, improvementScoresRes };
+    const backupFetches = { shRes, goalsRes, selfRes, crmStudentsRes, crmGradesRes, crmSectionsRes, crmIncidentsRes, crmTypesRes, acCasesRes, programsRes, programSectionsRes, supportRes, tasksRes, ttRes, lessonsRes, attendanceRes, positivesRes, privateNotesRes, followupsRes, followupActionsRes, gradeColumnsRes, gradeScoresRes, lessonPlansRes, shahidDraftsRes, homeworkRes, homeworkStatusRes, tasksTblRes, taskStudentsRes, appSettingsRes, customToolsRes, toolMarksRes, periodScoresRes, rubricCriteriaRes, rubricMarksRes, rubricNotesRes, deletedItemsRes, surveyCampaignsRes, surveySectionsRes, surveyInvitesRes, surveyResponsesRes, planHeaderRes, lessonSkipsRes, letterCountersRes, attentionDismissalsRes, leaderFollowupsRes, leaderTemplatesRes, improvementsRes, improvementScoresRes, gradeExtraRes, gradeExtraMovesRes };
     const backupFailed = Object.keys(backupFetches).filter(k => !backupFetches[k] || backupFetches[k].error);
     if(backupFailed.length){
       console.error('backup fetch failed:', backupFailed.join(', '));
@@ -960,6 +963,8 @@ async function exportBackup(evt){
       classroom_lesson_skips: lessonSkipsRes.data || [],
       classroom_improvements: improvementsRes.data || [],
       classroom_improvement_scores: improvementScoresRes.data || [],
+      classroom_grade_extra: gradeExtraRes.data || [],
+      classroom_grade_extra_moves: gradeExtraMovesRes.data || [],
       classroom_letter_counters: letterCountersRes.data || [],
       classroom_attention_dismissals: attentionDismissalsRes.data || [],
       /* روابط الطلبات بلا رمز كروابط الاستبانة: لا تُحيي النسخةُ المستعادة روابطَ قديمة (LEADER-FOLLOWUP.md) */
