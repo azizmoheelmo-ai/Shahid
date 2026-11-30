@@ -1406,7 +1406,7 @@ declare v_t uuid := (r->>'teacher_id')::uuid; v_key text; v_term text; v_per sma
 begin
   if v_t is null or coalesce(current_setting('shahid.lock_bypass', true), '') = 'on' then return false; end if;
   if not exists (select 1 from public.classroom_students s where s.id = (r->>'student_id')::uuid) then return false; end if;
-  if p_tbl = 'classroom_grade_period_scores' then
+  if p_tbl in ('classroom_grade_period_scores', 'classroom_grade_extra') then
     select case when c.tool_id is not null then 'tool:' || c.tool_id::text when c.kind = 'participation' then 'kind:participation' end,
            c.academic_year || '|' || c.semester
       into v_key, v_term from public.classroom_grade_columns c where c.id = (r->>'column_id')::uuid;
@@ -2739,7 +2739,7 @@ declare
     'classroom_grade_scores','classroom_grade_period_scores','classroom_homework','classroom_homework_status',
     'classroom_tasks','classroom_task_students','classroom_custom_tools','classroom_tool_marks','classroom_lessons',
     'classroom_rubric_criteria','classroom_rubric_marks','classroom_rubric_notes','leader_followups',
-    'classroom_improvements','classroom_improvement_scores'];
+    'classroom_improvements','classroom_improvement_scores','classroom_grade_extra','classroom_grade_extra_moves'];
   v_user_owned text[] := array['shawahid','activity_programs','performance_goals','tasks'];
   v_relinks text[] := array['shawahid.program_id','shawahid.goal_id','tasks.linked_goal_id','tasks.linked_program_id'];
   v_spec jsonb; v_rel jsonb; v_tab text; v_owner text; v_rows jsonb; v_c int; v_n int := 0;
@@ -3604,6 +3604,123 @@ begin
   return new;
 end $b$;
 
+-- ============ رصيد المشاركة الزائد وترحيله (3.99، app-57) ============
+-- حين تكتمل درجة المشاركة (أو العدّاد) في فترة ويشارك الطالب: تُحفظ الزيادة رصيدًا له في الفترة نفسها (extra) بدل أن تضيع.
+-- المعلم يرحّل من الرصيد إلى أي بند في الكشف (classroom_grade_extra_moves): يُخصم used من رصيد الفترة، ويُضاف given فوق
+-- درجة البند بسقف درجته العظمى (الحساب في التطبيق). قيمة النقطة يختارها المعلم (given ÷ used)، ولو من فترة إلى أخرى.
+-- المتاح = extra − مجموع used لنفس (العمود، الطالب، الفترة). حذف الترحيل (تراجع) يعيده للرصيد، وحذف البند المرحَّل إليه كذلك.
+-- «تعطيل الحساب» يشملهما من حلقة block_disabled_accounts أدناه (الجدولان قبلها).
+-- الرصيد نفسه يقفله قفل الفترات كدرجات الفترات (grade_lock_guard)؛ والترحيل لا يُقفل (قرار المعلم: يرحّل متى شاء).
+create table if not exists public.classroom_grade_extra (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  column_id uuid not null,
+  student_id uuid not null,
+  period smallint not null default 1 check (period between 1 and 3),
+  extra numeric(7,2) not null default 0 check (extra >= 0 and extra <= 9999),
+  updated_at timestamptz not null default now(),
+  unique (column_id, student_id, period),
+  foreign key (column_id, teacher_id) references public.classroom_grade_columns(id, teacher_id) on update cascade on delete cascade,
+  foreign key (student_id, teacher_id) references public.classroom_students(id, teacher_id) on update cascade on delete cascade
+);
+create index if not exists classroom_grade_extra_student_idx on public.classroom_grade_extra(student_id);
+create table if not exists public.classroom_grade_extra_moves (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  column_id uuid not null,
+  student_id uuid not null,
+  period smallint not null check (period between 1 and 3),
+  target_column_id uuid not null,
+  used numeric(7,2) not null check (used > 0 and used <= 9999),
+  given numeric(5,2) not null check (given > 0 and given <= 40),
+  created_at timestamptz not null default now(),
+  foreign key (column_id, teacher_id) references public.classroom_grade_columns(id, teacher_id) on update cascade on delete cascade,
+  foreign key (target_column_id, teacher_id) references public.classroom_grade_columns(id, teacher_id) on update cascade on delete cascade,
+  foreign key (student_id, teacher_id) references public.classroom_students(id, teacher_id) on update cascade on delete cascade
+);
+create index if not exists classroom_grade_extra_moves_src_idx on public.classroom_grade_extra_moves(column_id, student_id, period);
+create index if not exists classroom_grade_extra_moves_target_idx on public.classroom_grade_extra_moves(target_column_id);
+create index if not exists classroom_grade_extra_moves_student_idx on public.classroom_grade_extra_moves(student_id);
+alter table public.classroom_grade_extra enable row level security;
+alter table public.classroom_grade_extra_moves enable row level security;
+drop policy if exists "المعلم يدير رصيده الزائد فقط" on public.classroom_grade_extra;
+create policy "المعلم يدير رصيده الزائد فقط" on public.classroom_grade_extra for all using (auth.uid() = teacher_id) with check (auth.uid() = teacher_id);
+drop policy if exists "المعلم يدير ترحيل رصيده فقط" on public.classroom_grade_extra_moves;
+create policy "المعلم يدير ترحيل رصيده فقط" on public.classroom_grade_extra_moves for all using (auth.uid() = teacher_id) with check (auth.uid() = teacher_id);
+drop trigger if exists trg_grade_lock on public.classroom_grade_extra;
+create trigger trg_grade_lock before insert or update or delete on public.classroom_grade_extra for each row execute function public.grade_lock_guard();
+
+-- نقرة المشاركة على من اكتملت درجته (+) أو على من له رصيد (−): ذرّيًا تحت قفل الطالب نفسه الذي تأخذه increment_period_score.
+-- +: الدرجة بلغت العظمى ← الرصيد +1. −: له رصيد متاح ← الرصيد −1. غير ذلك نقرة عادية على الدرجة (increment_period_score).
+-- ترجع {"score": درجة الفترة, "extra": المتاح بعد النقرة, "to": "extra"|"score"}.
+create or replace function public.tap_period_extra(p_column_id uuid, p_student_id uuid, p_period smallint, p_delta numeric, p_full boolean)
+returns jsonb language plpgsql security invoker set search_path = '' as $b$
+declare v_uid uuid := auth.uid(); v_max numeric; v_cur numeric; v_extra numeric; v_used numeric; v_avail numeric; v_new numeric;
+begin
+  if v_uid is null then raise exception 'not authenticated'; end if;
+  if p_period is null or p_period not in (1, 2, 3) then raise exception 'bad period'; end if;
+  if p_delta is null or p_delta not in (1, -1) then raise exception 'bad delta'; end if;
+  select max_score into v_max from public.classroom_grade_columns where id = p_column_id and teacher_id = v_uid;
+  if v_max is null then raise exception 'column not found'; end if;
+  perform pg_advisory_xact_lock(hashtextextended(p_column_id::text || p_student_id::text, 0));
+  perform public.seed_period_scores(v_uid, p_column_id, p_student_id);
+  select score into v_cur from public.classroom_grade_period_scores
+    where teacher_id = v_uid and column_id = p_column_id and student_id = p_student_id and period = p_period;
+  if v_cur is null and coalesce(p_full, false) then v_cur := v_max; end if;
+  select coalesce(sum(x.extra), 0) into v_extra from public.classroom_grade_extra x
+    where x.teacher_id = v_uid and x.column_id = p_column_id and x.student_id = p_student_id and x.period = p_period;
+  select coalesce(sum(m.used), 0) into v_used from public.classroom_grade_extra_moves m
+    where m.teacher_id = v_uid and m.column_id = p_column_id and m.student_id = p_student_id and m.period = p_period;
+  v_avail := greatest(0, v_extra - v_used);
+  if p_delta > 0 and v_cur is not null and v_cur >= v_max then
+    insert into public.classroom_grade_extra as x (teacher_id, column_id, student_id, period, extra)
+      values (v_uid, p_column_id, p_student_id, p_period, 1)
+      on conflict (column_id, student_id, period) do update set extra = x.extra + 1, updated_at = now();
+    return jsonb_build_object('score', v_cur, 'extra', v_avail + 1, 'to', 'extra');
+  end if;
+  if p_delta < 0 and v_avail > 0 then
+    update public.classroom_grade_extra x set extra = x.extra - least(1, v_avail), updated_at = now()
+      where x.teacher_id = v_uid and x.column_id = p_column_id and x.student_id = p_student_id and x.period = p_period;
+    return jsonb_build_object('score', v_cur, 'extra', v_avail - least(1, v_avail), 'to', 'extra');
+  end if;
+  v_new := public.increment_period_score(p_column_id, p_student_id, p_period, p_delta, p_full);
+  return jsonb_build_object('score', v_new, 'extra', v_avail, 'to', 'score');
+end $b$;
+revoke execute on function public.tap_period_extra(uuid, uuid, smallint, numeric, boolean) from public, anon;
+grant execute on function public.tap_period_extra(uuid, uuid, smallint, numeric, boolean) to authenticated;
+
+-- ترحيل من رصيد فترة إلى بند في كشف الشعبة والفصل نفسيهما. يرفض ما يتجاوز المتاح (فحص وكتابة تحت القفل نفسه).
+-- سقف البند (ما يتسع له) يحسبه التطبيق قبل الترحيل لأن درجة البند المحسوب (واجبات، مهام، أدوات) تُحسب هناك.
+create or replace function public.move_grade_extra(p_column_id uuid, p_student_id uuid, p_period smallint, p_target_column_id uuid, p_used numeric, p_given numeric)
+returns uuid language plpgsql security invoker set search_path = '' as $b$
+declare v_uid uuid := auth.uid(); v_src public.classroom_grade_columns; v_dst public.classroom_grade_columns; v_extra numeric; v_used numeric; v_id uuid;
+begin
+  if v_uid is null then raise exception 'not authenticated'; end if;
+  if p_period is null or p_period not in (1, 2, 3) then raise exception 'bad period'; end if;
+  if p_used is null or p_used <= 0 or p_given is null or p_given <= 0 then raise exception 'bad amount'; end if;
+  select * into v_src from public.classroom_grade_columns where id = p_column_id and teacher_id = v_uid;
+  select * into v_dst from public.classroom_grade_columns where id = p_target_column_id and teacher_id = v_uid;
+  if v_src.id is null or v_dst.id is null then raise exception 'column not found'; end if;
+  if v_src.section_id <> v_dst.section_id or v_src.academic_year <> v_dst.academic_year or v_src.semester <> v_dst.semester then
+    raise exception 'extra_other_sheet' using errcode = 'P0001';
+  end if;
+  if p_given > v_dst.max_score then raise exception 'grade_score_above_max' using errcode = 'P0001', hint = v_dst.max_score::text; end if;
+  perform pg_advisory_xact_lock(hashtextextended(p_column_id::text || p_student_id::text, 0));
+  select coalesce(sum(x.extra), 0) into v_extra from public.classroom_grade_extra x
+    where x.teacher_id = v_uid and x.column_id = p_column_id and x.student_id = p_student_id and x.period = p_period;
+  select coalesce(sum(m.used), 0) into v_used from public.classroom_grade_extra_moves m
+    where m.teacher_id = v_uid and m.column_id = p_column_id and m.student_id = p_student_id and m.period = p_period;
+  if p_used > v_extra - v_used then
+    raise exception 'extra_not_enough' using errcode = 'P0001', hint = greatest(0, v_extra - v_used)::text;
+  end if;
+  insert into public.classroom_grade_extra_moves (teacher_id, column_id, student_id, period, target_column_id, used, given)
+    values (v_uid, p_column_id, p_student_id, p_period, p_target_column_id, p_used, p_given)
+    returning id into v_id;
+  return v_id;
+end $b$;
+revoke execute on function public.move_grade_extra(uuid, uuid, smallint, uuid, numeric, numeric) from public, anon;
+grant execute on function public.move_grade_extra(uuid, uuid, smallint, uuid, numeric, numeric) to authenticated;
+
 -- ============================================================
 -- النسخة الاحتياطية الشاملة للمسؤول (app-07: exportFullBackup)
 -- سياسات الجداول تمنع المسؤول من قراءة بيانات المعلمين في أغلب جداول إدارة الصف (خصوصية مقصودة للشاشات)،
@@ -3629,7 +3746,8 @@ returns text[] language sql immutable set search_path = '' as $fn$
     'classroom_rubric_criteria', 'classroom_rubric_marks', 'classroom_rubric_notes',
     'lesson_plans', 'classroom_homework', 'classroom_homework_status', 'classroom_tasks', 'classroom_task_students',
     'survey_campaigns', 'survey_campaign_sections', 'survey_invites', 'survey_responses',
-    'leader_followups', 'leader_templates', 'classroom_improvements', 'classroom_improvement_scores'
+    'leader_followups', 'leader_templates', 'classroom_improvements', 'classroom_improvement_scores',
+    'classroom_grade_extra', 'classroom_grade_extra_moves'
   ]::text[]
 $fn$;
 
@@ -3709,7 +3827,8 @@ begin
     'classroom_timetable_slots', 'classroom_tool_marks', 'deleted_items', 'lesson_plans', 'performance_goals',
     'personal_access_tokens', 'plan_header', 'portfolio_shares', 'program_sections', 'self_assessment', 'shahid_drafts', 'shawahid',
     'leader_followups', 'leader_templates', 'student_report_shares', 'support_messages', 'survey_campaign_sections', 'survey_campaigns', 'survey_invites',
-    'survey_responses', 'tasks', 'user_app_settings', 'grade_history', 'classroom_improvements', 'classroom_improvement_scores'
+    'survey_responses', 'tasks', 'user_app_settings', 'grade_history', 'classroom_improvements', 'classroom_improvement_scores',
+    'classroom_grade_extra', 'classroom_grade_extra_moves'
   ] loop
     if to_regclass(format('public.%I', v_t)) is null then continue; end if;
     execute format('drop policy if exists %I on public.%I', 'block_disabled_accounts', v_t);
@@ -3838,7 +3957,7 @@ async function exportFullBackup(){
 
     /* 1) سحب كل الجداول */
     updateBackupProgress(10, 'جارٍ سحب البيانات من قاعدة البيانات...');
-    const tables = ['shawahid', 'performance_goals', 'plan_header', 'self_assessment', 'profiles', 'performance_elements', 'admins', 'audit_log', 'classroom_students', 'classroom_grade_levels', 'classroom_sections', 'classroom_incident_types', 'classroom_incidents', 'classroom_letter_counters', 'academic_cases', 'activity_programs', 'program_sections', 'support_messages', 'academic_calendar_weeks', 'academic_calendar_holidays', 'tasks', 'classroom_timetable_slots', 'classroom_lessons', 'classroom_attendance', 'classroom_positive_notes', 'classroom_private_notes', 'classroom_followups', 'classroom_followup_actions', 'classroom_attention_dismissals', 'classroom_lesson_skips', 'classroom_grade_columns', 'classroom_grade_scores', 'classroom_grade_period_scores', 'classroom_rubric_criteria', 'classroom_rubric_marks', 'classroom_rubric_notes', 'lesson_plans', 'shahid_drafts', 'classroom_homework', 'classroom_homework_status', 'classroom_tasks', 'classroom_task_students', 'user_app_settings', 'classroom_custom_tools', 'classroom_tool_marks', 'deleted_items', 'survey_campaigns', 'survey_campaign_sections', 'survey_invites', 'survey_responses', 'leader_followups', 'leader_templates', 'classroom_improvements', 'classroom_improvement_scores'];
+    const tables = ['shawahid', 'performance_goals', 'plan_header', 'self_assessment', 'profiles', 'performance_elements', 'admins', 'audit_log', 'classroom_students', 'classroom_grade_levels', 'classroom_sections', 'classroom_incident_types', 'classroom_incidents', 'classroom_letter_counters', 'academic_cases', 'activity_programs', 'program_sections', 'support_messages', 'academic_calendar_weeks', 'academic_calendar_holidays', 'tasks', 'classroom_timetable_slots', 'classroom_lessons', 'classroom_attendance', 'classroom_positive_notes', 'classroom_private_notes', 'classroom_followups', 'classroom_followup_actions', 'classroom_attention_dismissals', 'classroom_lesson_skips', 'classroom_grade_columns', 'classroom_grade_scores', 'classroom_grade_period_scores', 'classroom_rubric_criteria', 'classroom_rubric_marks', 'classroom_rubric_notes', 'lesson_plans', 'shahid_drafts', 'classroom_homework', 'classroom_homework_status', 'classroom_tasks', 'classroom_task_students', 'user_app_settings', 'classroom_custom_tools', 'classroom_tool_marks', 'deleted_items', 'survey_campaigns', 'survey_campaign_sections', 'survey_invites', 'survey_responses', 'leader_followups', 'leader_templates', 'classroom_improvements', 'classroom_improvement_scores', 'classroom_grade_extra', 'classroom_grade_extra_moves'];
     /* سياسات الجداول تمنع المسؤول من قراءة بيانات المعلمين في أغلب جداول إدارة الصف (خصوصية الشاشات)، فالقراءة
        المباشرة كانت تُرجع بيانات المسؤول وحده في تلك الجداول بصمت. النسخ يمرّ بدالتي المسؤول admin_backup_counts/
        admin_backup_rows (sql-updates-run-in-supabase.sql): كل الجداول كاملة بترتيب المفتاح الأساسي، للمسؤول وحده.
@@ -3975,6 +4094,8 @@ async function exportFullBackup(){
       '     51. leader_templates.csv (قوالب مؤشرات المعلم — لازم بعد profiles)',
       '     52. classroom_improvements.csv (أنشطة تحسين الدرجات — لازم بعد classroom_sections وclassroom_grade_columns وclassroom_tasks: الإعادة/الزيادة مربوطة باختبار أو مهمة)',
       '     53. classroom_improvement_scores.csv (لازم بعد classroom_improvements وclassroom_students)',
+      '     54. classroom_grade_extra.csv (رصيد المشاركة الزائد — لازم بعد classroom_grade_columns وclassroom_students)',
+      '     55. classroom_grade_extra_moves.csv (ترحيل الرصيد لبنود الكشف — لازم بعد classroom_grade_columns وclassroom_students)',
       '',
       '── الخطوة 6: استعادة الصور ──',
       '  من Storage ← shawahid-photos ← ارفع محتويات مجلد photos/ (شواهد الأداء، وصور توثيق تحويلات إدارة الصف والمتابعة الأكاديمية ورسائل الدعم معًا)',

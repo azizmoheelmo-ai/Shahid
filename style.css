@@ -1720,6 +1720,8 @@ html.booting #authView{display:none !important;}
 /* المشاركة/العدّاد: زرّا + و − داخل مستطيل الطالب، والدرجة بينهما */
 .crm-part-tile{cursor:default;align-items:stretch;gap:6px;}
 .crm-part-chip .crm-part-today{margin-right:6px;border-radius:8px;}
+/* رصيد المشاركة الزائد (app-57): بعد اكتمال الدرجة */
+.crm-part-xbadge{display:inline-block;margin-inline-start:6px;font-size:10.5px;font-weight:700;line-height:1.7;color:var(--ui-warn);background:var(--ui-warn-bg);border-radius:var(--ui-r-pill);padding:0 6px;white-space:nowrap;}
 .crm-part-step{display:flex;align-items:stretch;border:1px solid var(--line);border-radius:10px;overflow:hidden;}
 .crm-part-step button{width:40px;flex-shrink:0;min-height:38px;border:0;font-family:inherit;font-size:22px;font-weight:800;line-height:1;cursor:pointer;padding:0;}
 .crm-part-plus{background:#E8F3EA;color:#2F6B3A;}

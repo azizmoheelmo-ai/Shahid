@@ -106,7 +106,7 @@ function studentGradeResult(columns, scores, studentId, caps, testsBonus){
   const mine = new Map([...rows].map(([k, s]) => [k, Number(s.score)]));
   const r2 = n => Math.round(n * 100) / 100;
   /* imp: إعادة/زيادة على هذا الاختبار (app-56) — للعرض فقط، والدرجة نفسها فعلية */
-  const item = c => ({ id: c.id, name: c.name, max: Number(c.max_score), kind: c.kind || 'manual', tool_id: c.tool_id || null, score: mine.has(c.id) ? mine.get(c.id) : null, imp: (rows.get(c.id) || {}).imp || null });
+  const item = c => ({ id: c.id, name: c.name, max: Number(c.max_score), kind: c.kind || 'manual', tool_id: c.tool_id || null, score: mine.has(c.id) ? mine.get(c.id) : null, imp: (rows.get(c.id) || {}).imp || null, xfer: (rows.get(c.id) || {}).xfer || null });
   const parts = (columns || []).filter(c => c.category === 'performance').map(item);
   const tests = (columns || []).filter(c => c.category === 'tests').map(item);
   const pRec = parts.filter(x => x.score !== null);
@@ -241,6 +241,13 @@ function crmGradesSectionId(){
   return sorted.length ? sorted[0].id : null;
 }
 
+/* الدرجات الفعلية من الخام: تحسين الدرجات (app-56) ثم ما رُحِّل من رصيد المشاركة الزائد (app-57) بسقف البند */
+function gradeEffectiveScores(columns, raw, improve, extra){
+  let out = improve && typeof improveEffectiveScores === 'function' ? improveEffectiveScores(columns, raw, improve.list, improve.scores) : raw;
+  if(extra && extra.moves && extra.moves.length && typeof extraEffectiveScores === 'function') out = extraEffectiveScores(columns, out, extra.moves);
+  return out;
+}
+
 async function loadCrmGradeSheet(sectionId){
   const { year, semester } = crmCurrentTerm();
   const uid = currentUser.id;
@@ -333,12 +340,21 @@ async function loadCrmGradeSheet(sectionId){
   }
   const rubric = await rubricP;
   const imp = await improveP;
+  /* رصيد المشاركة الزائد وترحيله (app-57): فشله لا يمنع عرض الكشف (بلا ترحيل) */
+  let extra = null;
+  if(typeof loadGradeExtraForColumns === 'function' && (columns || []).length){
+    try{
+      const d = await loadGradeExtraForColumns((columns || []).map(c => c.id));
+      extra = { extras: d.extras, moves: d.moves, idx: gradeExtraIndex(d.extras, d.moves, sortGradeColumns(columns || []).map(c => c.id)) };
+    } catch(e){ extra = null; }
+  }
+  const improve = imp ? { list: imp.list, scores: imp.scores, idx: imp.idx, taskApplied, taskSuspended } : null;
   /* scores = الدرجات الفعلية (بعد الإعادة والزيادة على اختبار معيّن — app-56) لكل عرض وحساب وتقرير وتصدير؛
      rawScores = كما رصدها المعلم، لمسارات التعديل والاستيراد وحدها (لا تُكتب درجة الإعادة مكان الأصلية) */
   return {
     sectionId, year, semester, breakdown, rubric, rawScores: scores,
-    scores: imp && typeof improveEffectiveScores === 'function' ? improveEffectiveScores(visible, scores, imp.list, imp.scores) : scores,
-    improve: imp ? { list: imp.list, scores: imp.scores, idx: imp.idx, taskApplied, taskSuspended } : null,
+    scores: gradeEffectiveScores(visible, scores, improve, extra),
+    improve, extra,
     columns: sortGradeColumns(visible),
     allColumns: sortGradeColumns(columns || []), /* لسقف الفئة وفحص التكرار: القاعدة تعدّ المخفي أيضًا */
     hiddenColumns: sortGradeColumns((columns || []).filter(c => !gradeColumnVisible(c)))
@@ -566,10 +582,10 @@ function crmGradeStudentPageHtml(g, studentId){
   const canEdit = r.performance.parts.concat(testsOn ? r.tests.list : []).some(x => editOf(x.id));
   const prev = students[idx - 1], next = students[idx + 1];
   const perf = `<div class="crm-gs-pcard"><div class="crm-gs-phead"><b>الأداء</b><span>${r.performance.points === null ? '—' : formatScore(r.performance.points)} <small>من ${formatScore(r.performance.max)}</small></span></div>
-    ${r.performance.parts.map(x => crmGradePeriodPartHtml(g, x, studentId) || row(x.name, x.score, x.max, x.kind === 'task' && !x.tool_id ? improveTaskMarkHtml(g, studentId) : '', x.id)).join('') || '<div class="crm-today-empty">لا مكوّنات أداء.</div>'}</div>`;
+    ${r.performance.parts.map(x => crmGradePeriodPartHtml(g, x, studentId) || row(x.name, x.score, x.max, (x.kind === 'task' && !x.tool_id ? improveTaskMarkHtml(g, studentId) : '') + gradeExtraMark(x.xfer), x.id)).join('') || '<div class="crm-today-empty">لا مكوّنات أداء.</div>'}</div>`;
   const rec = r.tests.list.filter(x => x.score !== null);
   const tests = testsOn ? `<div class="crm-gs-pcard"><div class="crm-gs-phead"><b>الاختبارات</b><span>${r.tests.points === null ? '—' : formatScore(r.tests.points)} <small>من ${formatScore(caps.tests)}</small>${improveTestsMarkHtml(r.tests)}</span></div>
-    ${r.tests.list.map(x => row(x.name, x.score, x.max, x.score === null ? '' : ` · ${Math.round(100 * x.score / x.max)}%${improveCellNoteHtml(x.imp)}`, x.id)).join('') || '<div class="crm-today-empty">لا اختبارات بعد.</div>'}
+    ${r.tests.list.map(x => row(x.name, x.score, x.max, x.score === null ? '' : ` · ${Math.round(100 * x.score / x.max)}%${improveCellNoteHtml(x.imp)}${gradeExtraMark(x.xfer)}`, x.id)).join('') || '<div class="crm-today-empty">لا اختبارات بعد.</div>'}
     ${r.tests.fromEmpty ? `<p class="crm-gs-note">لا اختبار مرصود له: الدرجة من نشاط التحسين وحده (${formatScore(r.tests.points)} من ${formatScore(caps.tests)}).</p>` : ''}
     ${rec.length ? (r.tests.bonus > 0
       ? `<p class="crm-gs-note">المحصلة: ${formatScore(r.tests.earned)} من ${formatScore(r.tests.possible)} × ${formatScore(caps.tests)} = ${formatScore(r.tests.base)}، + تحسين ${formatScore(r.tests.bonus)} = <b>${formatScore(r.tests.points)}</b> (بحد ${formatScore(caps.tests)})</p>`
@@ -580,6 +596,7 @@ function crmGradeStudentPageHtml(g, studentId){
     <div class="crm-gs-ptotal"><span>المجموع</span><span><b>${t.points === null ? '—' : formatScore(t.points)}</b> <small>من ${formatScore(totalMax)}</small></span></div>
     ${canEdit ? '<p class="crm-gs-hint">اضغط على أي درجة لتعديلها</p>' : ''}
     ${perf}${tests}
+    ${crmGradeExtraLineHtml(g, studentId)}
     <p class="crm-gs-note">ما لم يُرصد لا يُحسب على الطالب.</p>
     <div class="crm-gs-pnav">
       <button type="button" class="btn btn-outline"${prev ? ` onclick="openCrmGradeStudentDetail('${prev.id}')"` : ' disabled'}>‹ الطالب السابق</button>
@@ -587,6 +604,17 @@ function crmGradeStudentPageHtml(g, studentId){
     </div>
     <button type="button" class="btn btn-outline" style="width:100%;justify-content:center;margin-top:8px;" onclick="openStudentReportChooser('${st.id}')">🖨 تقرير الطالب — طباعة / حفظ PDF</button>
     <button type="button" class="btn btn-outline" style="width:100%;justify-content:center;margin-top:8px;" onclick="openCrmStudentProfile('${st.id}', { type: 'tab', tab: 'grades' })">ملف الطالب</button>`;
+}
+
+/* علامة الترحيل من رصيد المشاركة (app-57) — فارغة إن لم يُحمَّل الملف */
+function gradeExtraMark(xfer){ return xfer && typeof extraMarkHtml === 'function' ? extraMarkHtml(xfer) : ''; }
+
+/* سطر رصيد المشاركة الزائد في صفحة الطالب: الرصيد المتاح وما رُحِّل، وزر يفتح شاشة الترحيل لهذا الطالب */
+function crmGradeExtraLineHtml(g, studentId){
+  const e = typeof gradeExtraOf === 'function' ? gradeExtraOf(g, studentId) : null;
+  if(!e || !(e.extra > 0)) return '';
+  return `<div class="crm-gs-pcard"><div class="crm-gs-phead"><b>رصيد المشاركة الزائد</b><span>${formatScore(e.avail)} <small>${e.used > 0 ? '· رُحِّل ' + formatScore(e.used) : 'نقطة متاحة'}</small></span></div>
+    <button type="button" class="btn btn-outline crm-mini-btn" style="margin-top:6px;" onclick="openGradeExtra('${g.sectionId}', '${studentId}')">${e.avail > 0 ? 'رحّل الرصيد لبند آخر' : 'ما رُحِّل'}</button></div>`;
 }
 
 /* إعداد فترات عمود في الكشف المحمّل (app-27) */
@@ -622,7 +650,7 @@ function crmGradePeriodPartHtml(g, x, studentId){
     : rec.length ? `الدرجة الآن = ${PERIOD_NAMES[only]}${pending || ' (ما لم يُرصد لا يُحسب)'}` : '';
   const ed = col && crmGradeColumnEditable(col);
   return `<div class="crm-gs-prow crm-gs-per${ed ? ' is-edit' : ''}"${ed ? ` role="button" tabindex="0" onclick="openCrmGradeCell('${col.id}', '${studentId}')" onkeydown="if(event.key==='Enter')this.click()"` : ''}>
-      <div class="crm-gs-plabel"><span>${escapeHtml(x.name)}</span><span>${x.score === null ? none('لم يُرصد بعد') : `${formatScore(x.score)} من ${formatScore(x.max)}${x.kind === 'task' && !x.tool_id ? improveTaskMarkHtml(g, studentId) : ''}`}${ed ? '<span class="crm-gs-pen" aria-hidden="true">✎</span>' : ''}</span></div>
+      <div class="crm-gs-plabel"><span>${escapeHtml(x.name)}</span><span>${x.score === null ? none('لم يُرصد بعد') : `${formatScore(x.score)} من ${formatScore(x.max)}${x.kind === 'task' && !x.tool_id ? improveTaskMarkHtml(g, studentId) : ''}${gradeExtraMark(x.xfer)}`}${ed ? '<span class="crm-gs-pen" aria-hidden="true">✎</span>' : ''}</span></div>
       ${[1, 2, 3].slice(0, cfg.n).map(sub).join('')}
       ${calc ? `<div class="crm-gs-calc">${calc}</div>` : ''}</div>`;
 }
@@ -688,6 +716,8 @@ function openCrmGradeToolsMenu(){
   html += `<div class="crm-am-item" data-am="move">${head('move', 'swap', 'نقل الدرجات', g.columns.length ? 'استيراد · قالب · تصدير' : 'تصدير')}<div class="crm-am-body">${move}</div></div>`;
   /* تحسين الدرجات (app-56): نشاط اختياري يرفع درجة الاختبارات أو المهام */
   html += `<button type="button" class="crm-am-head crm-am-solo" onclick="openGradeImprove('${g.sectionId}')">${ic('up')}${tx('تحسين الدرجات', 'اختبار أو مهمة اختيارية لمن يريد رفع درجته')}<span class="crm-am-chev" aria-hidden="true">‹</span></button>`;
+  /* رصيد المشاركة الزائد (app-57): ما زاد بعد اكتمال المشاركة، يُرحَّل لأي بند */
+  if(typeof openGradeExtra === 'function') html += `<button type="button" class="crm-am-head crm-am-solo" onclick="openGradeExtra('${g.sectionId}')">${ic('swap')}${tx('رصيد المشاركة الزائد', 'ما شارك به الطالب بعد اكتمال درجته — رحّله لأي بند')}<span class="crm-am-chev" aria-hidden="true">‹</span></button>`;
   /* سجل الدرجات (app-55): كل تغيير محفوظ 30 يومًا، والاستعادة لما قبل أي لحظة */
   html += `<button type="button" class="crm-am-head crm-am-solo" onclick="openGradeHistory('${g.sectionId}')">${ic('clock')}${tx('سجل الدرجات والاستعادة', 'رجّع درجات الشعبة كما كانت قبل أي لحظة')}<span class="crm-am-chev" aria-hidden="true">‹</span></button>`;
   showInfoModal(html + '</div>', '420px');
@@ -720,6 +750,7 @@ function crmGradeDetailHtml(g){
   const ids = students.map(s => s.id);
   const scoreOf = new Map(g.scores.map(s => [s.column_id + '|' + s.student_id, Number(s.score)]));
   const impOf = new Map(g.scores.filter(s => s.imp).map(s => [s.column_id + '|' + s.student_id, s.imp])); /* إعادة/زيادة على اختبار (app-56) */
+  const xferOf = new Map(g.scores.filter(s => s.xfer).map(s => [s.column_id + '|' + s.student_id, s.xfer])); /* ترحيل من رصيد المشاركة (app-57) */
 
   let html = crmGradesModeBarHtml();
   {
@@ -776,7 +807,7 @@ function crmGradeDetailHtml(g){
       const perTxt = pv.filter(v => v !== null && v !== undefined).length > 1 ? `<small class="crm-grade-per">${pv.map(v => v === null || v === undefined ? '—' : formatScore(v)).join(' · ')}</small>` : '';
       const has = scoreOf.has(k);
       const edit = crmGradeColumnEditable(c) ? ` data-edit="1" onclick="openCrmGradeCell('${c.id}', '${s.id}')"` : '';
-      const mk = !has ? '' : c.kind === 'task' && !c.tool_id ? improveTaskMarkHtml(g, s.id) : improveCellNoteHtml(impOf.get(k));
+      const mk = !has ? '' : (c.kind === 'task' && !c.tool_id ? improveTaskMarkHtml(g, s.id) : improveCellNoteHtml(impOf.get(k))) + gradeExtraMark(xferOf.get(k));
       html += `<td class="crm-grade-cell${has ? ' gc-' + gradeTone(scoreOf.get(k), c.max_score) : ''}"${edit}>${has ? formatScore(scoreOf.get(k)) + mk + perTxt : '<span class="crm-grade-empty">—</span>'}</td>`;
     });
     html += `<td class="crm-grade-total">${r.sum.performance.count ? formatScore(r.sum.performance.sum) : ''}</td>
@@ -936,7 +967,7 @@ async function saveCrmGradeCell(step){
       else if(i >= 0) raw[i] = Object.assign({}, raw[i], { score: parsed.value });
       else raw.push({ id: null, column_id: c.id, student_id: studentId, score: parsed.value });
       g.rawScores = raw;
-      g.scores = g.improve && typeof improveEffectiveScores === 'function' ? improveEffectiveScores(g.columns, raw, g.improve.list, g.improve.scores) : raw;
+      g.scores = gradeEffectiveScores(g.columns, raw, g.improve, g.extra);
     }
     repaintCrmGradesKeepScroll();
   }

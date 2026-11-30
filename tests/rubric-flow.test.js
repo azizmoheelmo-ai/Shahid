@@ -209,7 +209,7 @@ test('السلة: حذف الاختبار يلتقط معاييره ورصدها
   };
   const app = appWith(seed, log);
   const cap = await runInAppContext(app, `trashCaptureGradeColumns(['T1'], 'u1', 'اختبار قراءة')`);
-  assert.deepEqual(J(cap.tables).map(t => t.t), ['classroom_grade_columns', 'classroom_rubric_criteria', 'classroom_grade_scores', 'classroom_grade_period_scores', 'classroom_rubric_marks', 'classroom_rubric_notes']);
+  assert.deepEqual(J(cap.tables).map(t => t.t), ['classroom_grade_columns', 'classroom_rubric_criteria', 'classroom_grade_scores', 'classroom_grade_period_scores', 'classroom_rubric_marks', 'classroom_rubric_notes', 'classroom_grade_extra', 'classroom_grade_extra_moves']);
   assert.equal(cap.tables[1].rows.length, 1);
   assert.equal(cap.tables[4].rows.length, 1);
 });

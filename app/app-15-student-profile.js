@@ -198,6 +198,13 @@ async function loadCrmStudentProfileData(student){
           if(d.list.length) grades.scores = improveEffectiveScores(grades.columns, grades.scores, d.list, d.scores);
         } catch(e){}
       }
+      /* ما رُحِّل من رصيد المشاركة الزائد (app-57): يظهر في الملف ما يظهر في الكشف. فشله لا يمنع الملف */
+      if(typeof loadGradeExtraForColumns === 'function'){
+        try{
+          const x = await loadGradeExtraForColumns(cols.map(c => c.id));
+          if(x.moves.length) grades.scores = extraEffectiveScores(grades.columns, grades.scores, x.moves);
+        } catch(e){}
+      }
     }
   }
   /* المهام الأدائية المكلَّف بها في الفصل المعروض */

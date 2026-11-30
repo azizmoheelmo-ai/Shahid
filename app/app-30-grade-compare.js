@@ -143,12 +143,18 @@ async function loadGradeSheetsRaw(sectionIds, year, semester){
       imp = { list: d.list, scores: d.scores, idx: improveIndex(d.list, d.scores) };
     } catch(e){ imp = null; }
   }
+  /* ما رُحِّل من رصيد المشاركة الزائد (app-57) كذلك. فشل التحميل = بلا ترحيل */
+  let moves = [];
+  if(typeof loadGradeExtraForColumns === 'function' && visible.length){
+    try{ moves = (await loadGradeExtraForColumns(visible.map(c => c.id))).moves; } catch(e){ moves = []; }
+  }
   return sectionIds.map(id => {
     const columns = sortGradeColumns(visible.filter(c => c.section_id === id));
     const set = new Set(columns.map(c => c.id));
     const own = scores.filter(s => set.has(s.column_id));
     /* الإعادة والزيادة على اختبار معيّن أيضًا (كما في كشف الشعبة نفسها) */
-    return { id, columns, rawScores: own, scores: imp ? improveEffectiveScores(columns, own, imp.list, imp.scores) : own,
+    const improved = imp ? improveEffectiveScores(columns, own, imp.list, imp.scores) : own;
+    return { id, columns, rawScores: own, scores: moves.length ? extraEffectiveScores(columns, improved, moves) : improved,
       improve: imp ? { list: imp.list, scores: imp.scores, idx: imp.idx, taskApplied: new Map() } : null };
   });
 }
