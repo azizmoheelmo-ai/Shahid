@@ -3271,6 +3271,7 @@ select.tlx-inp{min-height:44px;}
 .pf-acts{margin-top:8px;}
 .pf-acts .tlx-btn{min-height:40px;font-size:13px;}
 .pf-revoke.is-confirm{color:var(--ui-danger);border-color:var(--ui-danger);}
+.sp-acts .tlx-btn.is-confirm{color:var(--ui-danger);border-color:var(--ui-danger);}
 #pfBody .tlx-ans{gap:6px;}
 /* «الأعمال المخفية» (app-51) */
 .ibx-hidden{margin-top:14px;}
@@ -3427,3 +3428,9 @@ select.tlx-inp{min-height:44px;}
   .btab-lb{font-size:14px;}
   .btab-badge{position:static;margin-right:auto;border-radius:10px;min-width:20px;height:20px;line-height:20px;font-size:10.5px;padding:0 6px;}
 }
+/* صفحات الطلاب (app-58) */
+#spBody{text-align:right;}
+.sp-txt{margin:6px 0 0;font-size:12px;line-height:1.8;color:var(--muted);}
+.sp-main{width:100%;margin-top:12px;}
+.sp-gap{margin-top:8px;}
+.sp-acts{margin-top:6px;}

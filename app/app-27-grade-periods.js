@@ -814,7 +814,9 @@ async function setPeriodLocks(term, key, set){
 async function setPeriodLockOne(term, key, p, locked){
   const set = new Set(lockedPeriodsOf(term, key));
   if(locked) set.add(Number(p)); else set.delete(Number(p));
-  return setPeriodLocks(term, key, set);
+  await setPeriodLocks(term, key, set);
+  /* صفحات الطلاب (app-58): تُنشر بعد القفل — لا تكتب درجة، وفشلها لا يمسّ القفل */
+  if(locked && typeof portalAutoPublishSoon === 'function') portalAutoPublishSoon();
 }
 
 /* ورقة الحصة: هل رصدها داخل فترة مقفلة؟ (المرصود بفترة: بالفترة، والمؤرَّخ: بيوم الحصة) */
@@ -888,6 +890,7 @@ async function quickLockPeriod(key, p){
   if(isPeriodLocked(term, key, { period: p })){ done(); return true; }
   const ok = await quickSetPeriodLock(term, key, p, true, `أُقفلت ${PERIOD_NAMES[p]} ✓`);
   if(ok) done();
+  if(ok && typeof portalAutoPublishSoon === 'function') portalAutoPublishSoon(); /* صفحات الطلاب (app-58) */
   return ok;
 }
 

@@ -1,0 +1,588 @@
+/* ============================================================
+   صفحة الطالب: /m  (STUDENT-PORTAL.md — تطبيق المعلم ينشرها من app-58)
+   ------------------------------------------------------------
+   رابط واحد لكل الطلاب. الطالب يدخل برقم دخوله (8 أحرف على بطاقته) وكلمة مروره؛ أول مرة برمز من معلمه
+   (6 أرقام) ثم يختار كلمة مرور. بعدها يرى صفحته: آخر صورة نشرها معلمه من تقريره التحليلي، للاطلاع فقط.
+   - حساب الطالب ليس حساب Supabase Auth: جدول مستقل (student_portal_accounts) ودوال لا ينفّذها إلا مفتاح الخادم
+     (portal_login / portal_activate / portal_change_password): تشفير bcrypt، وعدّاد أخطاء وقفل متصاعد لكل حساب،
+     ورد واحد للرقم الخاطئ والسر الخاطئ. وفوقها محدِّد أخطاء لكل عنوان IP (أوسع من /s/: شبكة المدرسة مشتركة).
+   - الجلسة: ملف تعريف موقَّع HMAC (HttpOnly · SameSite=Lax · Secure · المسار /m) بمدة 30 يومًا، ويحمل رقم الجلسة
+     (session_version): رمز جديد من المعلم أو تغيير كلمة المرور يُبطل كل الجلسات. كل طلب يعيد فحص الحساب من القاعدة
+     (موقوف؟ معلم معطَّل؟ رقم الجلسة؟) فالإيقاف فوري.
+   - مفتاح الخادم يتجاوز RLS: القراءة مقيَّدة صراحةً بحساب الجلسة وحده ← معلمه وطالبه ← صورته المنشورة.
+   - الصفحة تعرض حقولًا مسمّاة فقط من الصورة (normalizePayload): ما ليس فيها لا يظهر مهما أُضيف للصورة،
+     وكل نص مهرَّب. لا ملاحظات المعلم الخاصة أبدًا (لا تدخل الصورة أصلًا).
+   - بلا سكربتات ولا تخزين مؤقت ولا فهرسة ولا Referer، وCSP بـnonce للتنسيق، والنماذج لنفس المسار فقط.
+   متغيرات البيئة: SUPABASE_URL وSUPABASE_SERVICE_ROLE_KEY؛ وPORTAL_SESSION_SECRET اختياري (وإلا يُشتق من مفتاح الخادم).
+   ============================================================ */
+
+const nodeCrypto = require('crypto');
+const survey = require('./s.js');
+const { createFailureLimiter, clientIp, escapeHtml } = survey;
+
+const COOKIE = 'sp';
+const SESSION_DAYS = 30;
+const BODY_MAX_BYTES = 4096;
+const LOGIN_RE = /^[A-HJKMNP-Z2-9]{8}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SEM_NAMES = { 1: 'الفصل الأول', 2: 'الفصل الثاني', 3: 'الفصل الثالث' };
+const LEVELS = { m: 'متفوق', j: 'جيد', w: 'يحتاج تحسين' };
+const ATT_LABELS = { absent: 'غائب', late: 'متأخر', permitted_exit: 'مستأذن' };
+const HW_LABELS = { submitted: 'سلّم', partial: 'ناقص', late: 'متأخر', missing: 'لم يسلّم' };
+const STAGE_LABELS = { warning_1: 'إنذار أول', warning_2: 'إنذار ثانٍ', referred: 'تحويل' };
+const CASE_LABELS = { plan_active: 'خطة علاجية جارية', referred: 'محال للموجه' };
+const OUTCOME_LABELS = { improved: 'تحسّن', partial: 'تحسّن جزئي', not_improved: 'لم يتحسّن' };
+
+/* شبكة المدرسة قد تجمع فصلًا كاملًا خلف عنوان واحد: السقف أوسع من /s/، والحماية الأساسية قفل كل حساب بالقاعدة */
+const defaultLimiter = createFailureLimiter({ max: 60 });
+
+/* ---------- تطبيع الإدخال ---------- */
+const AR_DIGITS = /[٠-٩۰-۹]/g;
+function latinDigits(s){
+  return String(s).replace(AR_DIGITS, d => String((d.charCodeAt(0) & 0xF) % 10));
+}
+/* «k7q2-x9m4» أو «K7Q2 X9M4» أو بأرقام عربية ← «K7Q2X9M4» */
+function normLogin(s){
+  return latinDigits(typeof s === 'string' ? s : '').toUpperCase().replace(/[\s\-_.]/g, '').slice(0, 16);
+}
+/* السر: الأرقام العربية تُوحَّد (الرمز الأول أرقام، والطالب قد يكتبها بلوحة عربية) — بالتطبيع نفسه عند الاختيار والتحقق */
+function normSecret(s){
+  return typeof s === 'string' ? latinDigits(s).slice(0, 100) : '';
+}
+
+/* ---------- الجلسة ---------- */
+function sessionKey(serviceKey){
+  const own = process.env.PORTAL_SESSION_SECRET;
+  if(typeof own === 'string' && own.length >= 32) return Buffer.from(own, 'utf8');
+  return nodeCrypto.createHmac('sha256', String(serviceKey || '')).update('student-portal-session-v1').digest();
+}
+const b64u = buf => Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+function signSession(key, account, sv, now){
+  const exp = Math.floor((now || Date.now()) / 1000) + SESSION_DAYS * 86400;
+  const body = `v1.${account}.${Number(sv)}.${exp}`;
+  return body + '.' + b64u(nodeCrypto.createHmac('sha256', key).update(body).digest());
+}
+/* { account, sv } أو null — توقيع بمقارنة ثابتة الزمن، وانتهاء، وشكل صارم */
+function verifySession(key, value, now){
+  if(typeof value !== 'string' || value.length > 200) return null;
+  const parts = value.split('.');
+  if(parts.length !== 5 || parts[0] !== 'v1' || !UUID_RE.test(parts[1]) || !/^\d{1,9}$/.test(parts[2]) || !/^\d{1,12}$/.test(parts[3])) return null;
+  const body = parts.slice(0, 4).join('.');
+  const want = Buffer.from(b64u(nodeCrypto.createHmac('sha256', key).update(body).digest()));
+  const got = Buffer.from(parts[4]);
+  if(want.length !== got.length || !nodeCrypto.timingSafeEqual(want, got)) return null;
+  if(Number(parts[3]) * 1000 <= (now || Date.now())) return null;
+  return { account: parts[1], sv: Number(parts[2]) };
+}
+function readCookie(req, name){
+  const raw = String((req.headers && req.headers.cookie) || '');
+  for(const part of raw.split(';')){
+    const i = part.indexOf('=');
+    if(i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return null;
+}
+function isLocalHost(req){
+  const h = String((req.headers && (req.headers['x-forwarded-host'] || req.headers.host)) || '').toLowerCase();
+  return /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(h);
+}
+function cookieHeader(req, value, maxAge){
+  return `${COOKIE}=${value}; Path=/m; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${isLocalHost(req) ? '' : '; Secure'}`;
+}
+
+/* ---------- قراءة النموذج ---------- */
+class BodyError extends Error { constructor(status){ super('body'); this.status = status; } }
+async function readForm(req){
+  const len = Number(req.headers && req.headers['content-length']);
+  if(len > BODY_MAX_BYTES) throw new BodyError(413);
+  const ct = String((req.headers && req.headers['content-type']) || '').toLowerCase();
+  if(!ct.startsWith('application/x-www-form-urlencoded')) throw new BodyError(415);
+  let pre;
+  try { pre = req.body; } catch(e){ throw new BodyError(400); }
+  let text;
+  if(pre !== undefined && pre !== null){
+    if(typeof pre === 'object' && !Buffer.isBuffer(pre)){
+      const out = {};
+      for(const k of Object.keys(pre).slice(0, 12)) out[k] = Array.isArray(pre[k]) ? String(pre[k][0]) : String(pre[k]);
+      if(JSON.stringify(out).length > BODY_MAX_BYTES) throw new BodyError(413);
+      return out;
+    }
+    text = Buffer.isBuffer(pre) ? pre.toString('utf8') : String(pre);
+  } else {
+    if(typeof req.on !== 'function') throw new BodyError(400);
+    text = await new Promise((resolve, reject) => {
+      const chunks = []; let size = 0;
+      req.on('data', ch => { size += ch.length; if(size > BODY_MAX_BYTES){ reject(new BodyError(413)); if(req.destroy) req.destroy(); return; } chunks.push(ch); });
+      req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      req.on('error', () => reject(new BodyError(400)));
+    });
+  }
+  if(Buffer.byteLength(text, 'utf8') > BODY_MAX_BYTES) throw new BodyError(413);
+  const out = {};
+  for(const [k, v] of new URLSearchParams(text)) if(!(k in out) && Object.keys(out).length < 12) out[k] = v;
+  return out;
+}
+
+/* ---------- الصورة المنشورة: الحقول المسمّاة وحدها ---------- */
+const str = (x, max) => typeof x === 'string' ? x.trim().slice(0, max || 300) : (typeof x === 'number' && isFinite(x) ? String(x) : '');
+const num = x => (x === null || x === undefined || x === '' || typeof x === 'boolean') ? null : (isFinite(Number(x)) ? Number(x) : null);
+const arr = (x, max) => Array.isArray(x) ? x.slice(0, max || 200) : [];
+const obj = x => (x && typeof x === 'object' && !Array.isArray(x)) ? x : null;
+const pick = (x, allowed) => Object.prototype.hasOwnProperty.call(allowed, x) ? x : '';
+const scoreOf = x => { const o = obj(x) || {}; return { score: num(o.score), max: num(o.max), pct: num(o.pct) }; };
+
+function normalizePayload(p){
+  p = obj(p);
+  if(!p || p.v !== 1) return null;
+  const st = obj(p.student) || {};
+  const term = obj(p.term) || {};
+  const rules = obj(p.rules) || {};
+  const ov = obj(p.overall) || {};
+  const pass = num(rules.pass), top = num(rules.top);
+  const out = {
+    student: { name: str(st.name, 120), label: str(st.label, 120) },
+    teacher: str(p.teacher, 120), subject: str(p.subject, 120), school: str(p.school, 160),
+    term: { year: str(term.year, 20), semester: num(term.semester) },
+    rules: { pass: pass !== null && pass > 0 && pass < 100 ? pass : 50, top: top !== null && top > 0 && top <= 100 ? top : 90 },
+    overall: { pts: num(ov.pts), max: num(ov.max), pct: num(ov.pct), incomplete: ov.incomplete === true, judged: ov.judged === true },
+    items: arr(p.items, 80).map(obj).filter(Boolean).map(it => Object.assign({
+      name: str(it.name, 120), category: pick(it.category, { performance: 1, tests: 1 }) || 'performance', measures: str(it.measures, 120),
+      periods: arr(it.periods, 3).map(obj).filter(Boolean).map(q => Object.assign({ label: str(q.label, 40) }, scoreOf(q))).filter(q => q.score !== null)
+    }, scoreOf(it))).filter(it => it.name && it.score !== null),
+    rubric: arr(p.rubric, 30).map(obj).filter(Boolean).map(t => Object.assign({
+      name: str(t.name, 120), note: str(t.note, 300),
+      criteria: arr(t.criteria, 20).map(obj).filter(Boolean).map(c => ({ name: str(c.name, 80), got: num(c.got), points: num(c.points), level: str(c.level, 30) })).filter(c => c.name)
+    }, scoreOf(t))).filter(t => t.name),
+    tasks: arr(p.tasks, 100).map(obj).filter(Boolean).map(t => ({ title: str(t.title, 160), due: str(t.due, 10), result: str(t.result, 60) })).filter(t => t.title),
+    homework: null, improve: null, partExtra: null,
+    dx: arr(p.dx, 40).map(obj).filter(Boolean).map(r => ({ domain: str(r.domain, 20), item: str(r.item, 120), kind: pick(r.kind, { m: 1, j: 1, w: 1, n: 1 }) || 'n',
+      label: str(r.label, 30), evidence: str(r.evidence, 400), action: str(r.action, 300) })).filter(r => r.evidence),
+    attendance: null,
+    incidents: arr(p.incidents, 100).map(obj).filter(Boolean).map(i => ({ date: str(i.date, 10), type: str(i.type, 120), occurrence: num(i.occurrence),
+      notes: str(i.notes, 300), stage: pick(i.stage, STAGE_LABELS), letter: i.letter === true })).filter(i => i.date || i.type),
+    cases: arr(p.cases, 30).map(obj).filter(Boolean).map(c => ({ subject: str(c.subject, 80), weakness: str(c.weakness, 400), plan: str(c.plan, 400),
+      started: str(c.started, 10), status: pick(c.status, CASE_LABELS), letter: c.letter === true })).filter(c => c.subject || c.weakness),
+    positives: arr(p.positives, 100).map(obj).filter(Boolean).map(x => ({ date: str(x.date, 10), text: str(x.text, 400) })).filter(x => x.text),
+    followups: arr(p.followups, 40).map(obj).filter(Boolean).map(f => {
+      const ag = obj(f.agreement);
+      return { date: str(f.date, 10), reason: str(f.reason, 300), open: f.open === true, review: str(f.review, 10), outcome: pick(f.outcome, OUTCOME_LABELS),
+        next: str(f.next, 300), before: str(f.before, 120), after: str(f.after, 120),
+        agreement: ag ? { status: pick(ag.status, { agreed: 1, wants_talk: 1 }), commitment: str(ag.commitment, 200), support: str(ag.support, 200) } : null };
+    }).filter(f => f.reason)
+  };
+  const hw = obj(p.homework);
+  if(hw){
+    const c = obj(hw.counts) || {};
+    out.homework = { counts: { total: num(c.total) || 0, submitted: num(c.submitted) || 0, partial: num(c.partial) || 0, late: num(c.late) || 0, missing: num(c.missing) || 0 },
+      list: arr(hw.list, 150).map(obj).filter(Boolean).map(h => ({ title: str(h.title, 160), due: str(h.due, 10), status: pick(h.status, HW_LABELS) || 'missing' })).filter(h => h.title) };
+    if(!out.homework.counts.total && !out.homework.list.length) out.homework = null;
+  }
+  const im = obj(p.improve);
+  if(im){
+    out.improve = { items: arr(im.items, 30).map(obj).filter(Boolean).map(x => ({ name: str(x.name, 120), type: str(x.type, 60), score: num(x.score), max: num(x.max) })).filter(x => x.name),
+      note: str(im.note, 600) };
+    if(!out.improve.items.length) out.improve = null;
+  }
+  const px = obj(p.partExtra);
+  if(px){
+    out.partExtra = { extra: num(px.extra) || 0, used: num(px.used) || 0, avail: num(px.avail) || 0,
+      moves: arr(px.moves, 40).map(obj).filter(Boolean).map(m => ({ target: str(m.target, 120), used: num(m.used), given: num(m.given) })).filter(m => m.target) };
+    if(!out.partExtra.extra && !out.partExtra.moves.length) out.partExtra = null;
+  }
+  const at = obj(p.attendance);
+  if(at){
+    const c = obj(at.counts) || {};
+    out.attendance = { recorded: num(at.recorded) || 0,
+      counts: { present: num(c.present), absent: num(c.absent) || 0, late: num(c.late) || 0, permitted_exit: num(c.permitted_exit) || 0 },
+      list: arr(at.list, 300).map(obj).filter(Boolean).map(a => ({ date: str(a.date, 10), period: num(a.period), status: pick(a.status, ATT_LABELS), prev: a.prev === true })).filter(a => a.status) };
+    if(!out.attendance.recorded && !out.attendance.list.length) out.attendance = null;
+  }
+  return out;
+}
+
+/* ---------- العرض ---------- */
+function levelOf(pct, rules){
+  if(pct === null || pct === undefined || !isFinite(pct)) return null;
+  return pct < rules.pass ? 'w' : pct >= rules.top ? 'm' : 'j';
+}
+const fmt = n => n === null || n === undefined ? '—' : String(Math.round(Number(n) * 100) / 100);
+const ltr = s => `<bdi dir="ltr">${s}</bdi>`;
+const scoreTxt = (s, m) => ltr(`${fmt(s)} / ${fmt(m)}`);
+const pctTxt = p => p === null || p === undefined ? '—' : ltr(Math.round(p) + '%');
+const chip = k => k ? `<span class="chip ${k}">${LEVELS[k]}</span>` : '';
+/* عرض الشريط بصنف (p0…p100 بخطوة 5) لا بسمة style: سياسة CSP تمنع التنسيق المضمَّن */
+const bar = (pct, k) => k ? `<div class="bar"><i class="${k} p${Math.round(Math.max(0, Math.min(100, pct)) / 5) * 5}"></i></div>` : '';
+const BAR_CSS = Array.from({ length: 21 }, (_, i) => `.bar i.p${i * 5}{width:${i * 5}%}`).join('');
+
+const CSS = ":root{--ink:#15445a;--muted:#51636d;--line:#dfe6ea;--soft:#f3f6f8;--card:#fff;--bg:#eef3f5;--m:#07a869;--j:#3d7eb9;--w:#7258a4;--warn:#a3402f;--warn-bg:#fbe9e5;--ok-bg:#e6f6ee}"
+  + "@font-face{font-family:'MOE';font-weight:400;font-display:swap;src:url('/fonts/HelveticaNeueW23forSKY-Regular.ttf') format('truetype')}"
+  + "@font-face{font-family:'MOE';font-weight:700;font-display:swap;src:url('/fonts/HelveticaNeueW23forSKY-Bold.ttf') format('truetype')}"
+  + "*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:'MOE',system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;line-height:1.75;font-size:15px}"
+  + "main{max-width:720px;margin:0 auto;padding:0 0 40px}.wrap{padding:0 14px}"
+  + ".top{background:var(--ink);color:#fff;padding:18px 16px 50px;position:relative}"
+  + ".top:after{content:'';position:absolute;inset-inline:0;bottom:0;height:5px;background:linear-gradient(90deg,#3B83B7,#4CB176)}"
+  + ".brand{display:flex;align-items:center;gap:10px;margin-bottom:10px}.brand img{height:40px;width:auto;background:#fff;border-radius:10px;padding:4px 6px}"
+  + ".brand span{font-size:.8rem;color:#cfe3f1;line-height:1.5}.top h1{margin:0;font-size:1.3rem;line-height:1.5;overflow-wrap:anywhere}"
+  + ".top .who{margin:2px 0 0;color:#dbe8f1;font-size:.88rem;overflow-wrap:anywhere}"
+  + ".tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}.tags span{font-size:.75rem;font-weight:700;background:rgba(255,255,255,.14);border-radius:99px;padding:2px 10px}"
+  + ".kp{margin:-34px 0 12px;background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 20px rgba(21,68,90,.1);display:grid;grid-template-columns:repeat(3,1fr);text-align:center;padding:12px 4px;position:relative}"
+  + ".kp div+div{border-inline-start:1px solid var(--line)}.kp b{display:block;font-size:1.25rem;line-height:1.4}.kp small{font-size:.74rem;color:var(--muted)}"
+  + ".nav{display:flex;gap:6px;overflow-x:auto;padding:2px 0 10px;margin-bottom:2px}.nav a{flex:none;text-decoration:none;font-size:.8rem;font-weight:700;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:99px;padding:4px 12px}"
+  + ".sec{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px;margin-bottom:12px;scroll-margin-top:10px}"
+  + ".sec h2{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:1.02rem}.sec h2:before{content:'';width:4px;height:17px;border-radius:2px;background:linear-gradient(180deg,#3B83B7,#4CB176)}"
+  + ".it{border-top:1px solid var(--soft);padding:8px 0}.sec h2+.it,.sec h2+.sub+.it{border-top:0}.it-h{display:flex;justify-content:space-between;align-items:center;gap:8px}"
+  + ".it-h b{font-size:.95rem;overflow-wrap:anywhere}.it-h span{white-space:nowrap;font-size:.92rem;font-weight:700}.ev{font-size:.8rem;color:var(--muted);overflow-wrap:anywhere}"
+  + ".per{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}.per span{font-size:.76rem;background:var(--soft);border-radius:8px;padding:1px 8px}"
+  + ".chip{display:inline-block;border-radius:9px;padding:0 9px;font-size:.74rem;color:#fff;font-weight:700;line-height:1.75;white-space:nowrap}.chip.m{background:var(--m)}.chip.j{background:var(--j)}.chip.w{background:var(--w)}.chip.n{background:#8a98a0}"
+  + ".bar{height:7px;background:#e8eef1;border-radius:4px;margin-top:4px}.bar i{display:block;height:100%;border-radius:4px}.bar i.m{background:var(--m)}.bar i.j{background:var(--j)}.bar i.w{background:var(--w)}"
+  + ".sub{font-size:.82rem;font-weight:700;color:var(--muted);margin:6px 0 0}"
+  + "table{width:100%;border-collapse:collapse;font-size:.86rem}th{background:var(--ink);color:#fff;font-weight:700;padding:4px 8px;text-align:right}td{padding:5px 8px;border-bottom:1px solid #e3e9ec;vertical-align:top;overflow-wrap:anywhere}"
+  + "tr:nth-child(even) td{background:var(--soft)}.n{text-align:center;white-space:nowrap}.tw{overflow-x:auto}"
+  + ".cnt{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;text-align:center;margin-bottom:8px}.cnt div{background:var(--soft);border-radius:10px;padding:6px 2px}.cnt b{display:block;font-size:1.1rem}.cnt small{font-size:.72rem;color:var(--muted)}"
+  + ".dx{border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin-bottom:8px}.dx .ev{margin-top:2px}.dx .act{font-size:.84rem;margin-top:4px;background:var(--ok-bg);border-radius:8px;padding:4px 8px}"
+  + ".card{border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin-bottom:8px}.card .ag{font-size:.84rem;margin-top:4px;background:#f6f2fb;border-radius:8px;padding:4px 8px}"
+  + ".fn{font-size:.76rem;color:var(--muted);margin-top:6px}"
+  + ".msg{border-radius:12px;padding:10px 12px;margin:0 0 12px;font-size:.9rem}.msg.e{background:var(--warn-bg);color:var(--warn)}.msg.o{background:var(--ok-bg);color:#1f5a3e}"
+  + "form{margin:0}label{display:block;font-size:.85rem;font-weight:700;margin:10px 0 4px}"
+  + "input[type=text],input[type=password]{width:100%;font:inherit;font-size:16px;border:1.5px solid #c2c1c1;border-radius:12px;padding:10px 12px;background:#fff;color:var(--ink)}"
+  + "input:focus{outline:2px solid var(--j);outline-offset:1px}"
+  + "button{font:inherit;font-weight:700;border:0;border-radius:12px;padding:11px 14px;cursor:pointer;width:100%;margin-top:14px;background:var(--ink);color:#fff;font-size:1rem}"
+  + "button.lite{background:var(--card);color:var(--ink);border:1px solid var(--line);margin-top:8px}"
+  + ".login{max-width:420px;margin:0 auto}.login .sec{padding:16px}.hint{font-size:.8rem;color:var(--muted);margin-top:6px}"
+  + "details summary{cursor:pointer;font-weight:700;font-size:.9rem}.foot{text-align:center;font-size:.78rem;color:var(--muted);margin-top:18px}"
+  + ".center{text-align:center;padding:12vh 16px 0}"
+  + BAR_CSS + ".lift{margin-top:-30px;position:relative}"
+  + "@media print{body{background:#fff}.nav,.acc,button{display:none!important}.sec{break-inside:avoid}.top,.chip,.bar i,th{-webkit-print-color-adjust:exact;print-color-adjust:exact}}";
+
+function head(title, nonce){
+  return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    + '<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">'
+    + `<title>${escapeHtml(title)}</title><style nonce="${escapeHtml(nonce)}">${CSS}</style></head>`;
+}
+const brandTop = (title, sub) => `<header class="top"><div class="brand"><img src="/moe-logo.png" alt="وزارة التعليم"><span>صفحة الطالب<br>للاطلاع فقط</span></div><h1>${escapeHtml(title)}</h1>${sub ? `<p class="who">${escapeHtml(sub)}</p>` : ''}</header>`;
+const msgBox = m => m ? `<div class="msg ${m.ok ? 'o' : 'e'}">${escapeHtml(m.text)}</div>` : '';
+
+function buildMessagePage(title, message, nonce){
+  return head(title, nonce) + `<body><main class="center"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p><p><a href="/m">العودة لصفحة الدخول</a></p></main></body></html>`;
+}
+
+function buildLoginPage(nonce, msg, login){
+  return head('صفحتي — الدخول', nonce) + `<body><main>${brandTop('صفحتي', 'درجاتي وكل ما يخصني في المادة')}<div class="wrap login"><div class="sec lift">`
+    + msgBox(msg)
+    + `<form method="post" action="/m" autocomplete="on"><input type="hidden" name="a" value="login">`
+    + `<label for="u">رقم الدخول</label><input type="text" id="u" name="u" dir="ltr" autocomplete="username" autocapitalize="characters" spellcheck="false" maxlength="16" required value="${escapeHtml(login || '')}" placeholder="K7Q2-X9M4">`
+    + `<label for="p">كلمة المرور (أو الرمز من معلمك أول مرة)</label><input type="password" id="p" name="p" dir="ltr" autocomplete="current-password" maxlength="100" required>`
+    + `<button type="submit">دخول</button></form>`
+    + `<p class="hint">رقم الدخول والرمز الأول على البطاقة التي أعطاك إياها معلمك. نسيت كلمة المرور؟ اطلب من معلمك رمزًا جديدًا.</p></div>`
+    + `<p class="foot">لا تعطِ كلمة مرورك لأحد. هذه الصفحة للاطلاع فقط.</p></div></main></body></html>`;
+}
+
+function buildSetupPage(nonce, msg, login, code){
+  return head('صفحتي — اختر كلمة المرور', nonce) + `<body><main>${brandTop('أهلًا بك', 'اختر كلمة مرور خاصة بك لتدخل بها في المرات القادمة')}<div class="wrap login"><div class="sec lift">`
+    + msgBox(msg)
+    + `<form method="post" action="/m"><input type="hidden" name="a" value="activate"><input type="hidden" name="u" value="${escapeHtml(login)}"><input type="hidden" name="c" value="${escapeHtml(code)}">`
+    + `<label for="n1">كلمة المرور الجديدة</label><input type="password" id="n1" name="n1" dir="ltr" autocomplete="new-password" minlength="6" maxlength="64" required>`
+    + `<label for="n2">أعد كتابتها</label><input type="password" id="n2" name="n2" dir="ltr" autocomplete="new-password" minlength="6" maxlength="64" required>`
+    + `<p class="hint">6 أحرف أو أرقام على الأقل. لا تستعمل الرمز نفسه، ولا تخبر بها أحدًا. بعد الحفظ يتوقف الرمز الذي على البطاقة.</p>`
+    + `<button type="submit">حفظ والدخول</button></form></div></div></main></body></html>`;
+}
+
+function sec(id, title, body){ return `<section class="sec" id="${id}"><h2>${escapeHtml(title)}</h2>${body}</section>`; }
+
+function itemsHtml(list, rules){
+  return list.map(it => {
+    const k = levelOf(it.pct, rules);
+    const per = it.periods.length >= 2 ? `<div class="per">${it.periods.map(q => `<span>${escapeHtml(q.label)}: ${scoreTxt(q.score, q.max)}</span>`).join('')}</div>` : '';
+    const lbl = it.periods.length === 1 && it.periods[0].label ? ` <span class="ev">(${escapeHtml(it.periods[0].label)})</span>` : '';
+    return `<div class="it"><div class="it-h"><b>${escapeHtml(it.name)}${lbl}</b><span>${scoreTxt(it.score, it.max)} ${chip(k)}</span></div>`
+      + (it.measures ? `<div class="ev">يقيس: ${escapeHtml(it.measures)}</div>` : '') + per + bar(it.pct, k) + '</div>';
+  }).join('');
+}
+
+function buildStudentPage(data, nonce, meta){
+  meta = meta || {};
+  const d = data;
+  const rules = d.rules;
+  const nav = [];
+  let body = '';
+  const add = (id, title, html) => { nav.push([id, title]); body += sec(id, title, html); };
+
+  const perf = d.items.filter(i => i.category === 'performance'), tests = d.items.filter(i => i.category === 'tests');
+  if(d.items.length){
+    let h = '';
+    if(perf.length) h += `<p class="sub">الأعمال والمشاركة</p>${itemsHtml(perf, rules)}`;
+    if(tests.length) h += `<p class="sub">الاختبارات</p>${itemsHtml(tests, rules)}`;
+    h += `<div class="fn">ما لم يُرصد لا يُحسب عليك. المستوى: متفوق ${ltr(rules.top + '%')} فأكثر · يحتاج تحسين أقل من ${ltr(rules.pass + '%')}.</div>`;
+    add('grades', 'درجاتي بالبنود', h);
+  }
+  if(d.rubric.length){
+    add('rubric', 'معايير الاختبارات', d.rubric.map(t => `<div class="card"><div class="it-h"><b>${escapeHtml(t.name)}</b><span>${scoreTxt(t.score, t.max)}</span></div>`
+      + (t.criteria.length ? `<div class="tw"><table><thead><tr><th>المعيار</th><th class="n">الدرجة</th><th class="n">المستوى</th></tr></thead><tbody>${t.criteria.map(c =>
+        `<tr><td>${escapeHtml(c.name)}</td><td class="n">${scoreTxt(c.got, c.points)}</td><td class="n">${escapeHtml(c.level)}</td></tr>`).join('')}</tbody></table></div>` : '')
+      + (t.note ? `<div class="ag">ملاحظة المعلم: ${escapeHtml(t.note)}</div>` : '') + '</div>').join(''));
+  }
+  if(d.tasks.length){
+    add('tasks', 'المهام الأدائية', `<div class="tw"><table><thead><tr><th>المهمة</th><th class="n">الموعد</th><th class="n">النتيجة</th></tr></thead><tbody>${d.tasks.map(t =>
+      `<tr><td>${escapeHtml(t.title)}</td><td class="n">${escapeHtml(t.due || '—')}</td><td class="n">${escapeHtml(t.result || '—')}</td></tr>`).join('')}</tbody></table></div>`);
+  }
+  if(d.homework){
+    const c = d.homework.counts;
+    add('homework', 'الواجبات', `<div class="cnt"><div><b>${fmt(c.submitted)}</b><small>سلّمت</small></div><div><b>${fmt(c.partial)}</b><small>ناقص</small></div><div><b>${fmt(c.late)}</b><small>متأخر</small></div><div><b>${fmt(c.missing)}</b><small>لم تسلّم</small></div></div>`
+      + (d.homework.list.length ? `<div class="tw"><table><thead><tr><th>الواجب</th><th class="n">الموعد</th><th class="n">الحالة</th></tr></thead><tbody>${d.homework.list.map(h =>
+        `<tr><td>${escapeHtml(h.title)}</td><td class="n">${escapeHtml(h.due || '—')}</td><td class="n">${escapeHtml(HW_LABELS[h.status])}</td></tr>`).join('')}</tbody></table></div>` : '')
+      + `<div class="fn">من ${fmt(c.total)} ${c.total === 1 ? 'واجب محسوب' : 'واجبات محسوبة'} (انتهى موعدها أو بدأ رصدها).</div>`);
+  }
+  if(d.improve){
+    add('improve', 'أنشطة تحسين الدرجات', `<div class="tw"><table><thead><tr><th>النشاط</th><th>نوعه</th><th class="n">درجته</th></tr></thead><tbody>${d.improve.items.map(x =>
+      `<tr><td>${escapeHtml(x.name)}</td><td>${escapeHtml(x.type)}</td><td class="n">${scoreTxt(x.score, x.max)}</td></tr>`).join('')}</tbody></table></div>`
+      + (d.improve.note ? `<div class="fn">${escapeHtml(d.improve.note)}</div>` : ''));
+  }
+  if(d.partExtra){
+    const px = d.partExtra;
+    add('extra', 'رصيد المشاركة الزائد', (px.moves.length ? `<div class="tw"><table><thead><tr><th>نُقل إلى</th><th class="n">من الرصيد</th><th class="n">أُضيف</th></tr></thead><tbody>${px.moves.map(m =>
+      `<tr><td>${escapeHtml(m.target)}</td><td class="n">${ltr(fmt(m.used))}</td><td class="n">${ltr('+' + fmt(m.given))}</td></tr>`).join('')}</tbody></table></div>` : '')
+      + `<div class="fn">شاركت بعد اكتمال درجة المشاركة ${ltr(fmt(px.extra))} ${px.extra === 1 ? 'مرة' : 'مرات'} فحُفظت رصيدًا لك.${px.avail > 0 ? ' المتبقي في رصيدك: ' + ltr(fmt(px.avail)) + '.' : ''}</div>`);
+  }
+  if(d.dx.length){
+    add('dx', 'التشخيص والتوصيات', d.dx.map(r => `<div class="dx"><div class="it-h"><b>${escapeHtml(r.item || r.domain)}</b>${r.label ? `<span class="chip ${r.kind}">${escapeHtml(r.label)}</span>` : ''}</div>`
+      + `<div class="ev">${r.domain ? escapeHtml(r.domain) + ' · ' : ''}${escapeHtml(r.evidence)}</div>`
+      + (r.action ? `<div class="act">المقترح: ${escapeHtml(r.action)}</div>` : '') + '</div>').join('')
+      + '<div class="fn">التشخيص من رصد معلمك داخل الحصة، ولا يُبنى حكم على مؤشر واحد.</div>');
+  }
+  if(d.attendance){
+    const a = d.attendance, c = a.counts;
+    add('attendance', 'الحضور', `<div class="cnt"><div><b>${c.present === null ? '—' : fmt(c.present)}</b><small>حاضر</small></div><div><b>${fmt(c.late)}</b><small>متأخر</small></div><div><b>${fmt(c.absent)}</b><small>غائب</small></div><div><b>${fmt(c.permitted_exit)}</b><small>مستأذن</small></div></div>`
+      + (a.list.length ? `<div class="tw"><table><thead><tr><th>التاريخ</th><th class="n">الحصة</th><th class="n">الحالة</th></tr></thead><tbody>${a.list.map(x =>
+        `<tr><td>${escapeHtml(x.date || '—')}</td><td class="n">${x.period === null ? '—' : ltr(fmt(x.period))}</td><td class="n">${escapeHtml(ATT_LABELS[x.status])}${x.prev ? ' <span class="ev">(شعبة سابقة)</span>' : ''}</td></tr>`).join('')}</tbody></table></div>` : '')
+      + (a.recorded ? `<div class="fn">من ${ltr(fmt(a.recorded))} حصة رصدها معلمك لشعبتك.</div>` : ''));
+  }
+  if(d.positives.length){
+    add('positives', 'الملاحظات الإيجابية', d.positives.map(x => `<div class="card"><div class="ev">${escapeHtml(x.date)}</div>${escapeHtml(x.text)}</div>`).join(''));
+  }
+  if(d.followups.length){
+    add('followups', 'المتابعات', d.followups.map(f => {
+      const st = f.open ? 'مفتوحة' + (f.review ? ' · المراجعة ' + f.review : '') : (OUTCOME_LABELS[f.outcome] || 'مغلقة');
+      const ag = f.agreement && (f.agreement.commitment || f.agreement.status === 'wants_talk')
+        ? `<div class="ag">${f.agreement.status === 'wants_talk' ? 'طلبت أن تتحدث مع معلمك أولًا.' : 'اتفاقك: ' + escapeHtml(f.agreement.commitment)}${f.agreement.support ? '<br>ما طلبته من معلمك: ' + escapeHtml(f.agreement.support) : ''}</div>` : '';
+      return `<div class="card"><div class="it-h"><b>${escapeHtml(f.reason)}</b><span class="ev">${escapeHtml(st)}</span></div><div class="ev">${escapeHtml(f.date)}</div>`
+        + (f.before || f.after ? `<div class="ev">قبل: ${escapeHtml(f.before || '—')} · بعد: ${escapeHtml(f.after || 'لا بيانات كافية بعد')}</div>` : '')
+        + (f.next ? `<div class="ev">الخطوة التالية: ${escapeHtml(f.next)}</div>` : '') + ag + '</div>';
+    }).join(''));
+  }
+  if(d.incidents.length){
+    add('incidents', 'المواقف السلوكية', `<div class="tw"><table><thead><tr><th>التاريخ</th><th>الموقف</th><th class="n">المرحلة</th></tr></thead><tbody>${d.incidents.map(i =>
+      `<tr><td class="n">${escapeHtml(i.date)}</td><td>${escapeHtml(i.type || 'مخالفة')}${i.occurrence ? ` <span class="ev">(المرة ${ltr(fmt(i.occurrence))})</span>` : ''}${i.notes ? ' — ' + escapeHtml(i.notes) : ''}${i.letter ? ' <span class="ev">· صدر خطاب إحالة</span>' : ''}</td><td class="n">${escapeHtml(STAGE_LABELS[i.stage] || '')}</td></tr>`).join('')}</tbody></table></div>`
+      + '<div class="fn">قسم مستقل، ولا يدخل في درجاتك ولا مستواك.</div>');
+  }
+  if(d.cases.length){
+    add('cases', 'المتابعة الأكاديمية', d.cases.map(c => `<div class="card"><div class="it-h"><b>${escapeHtml(c.subject)}</b><span class="ev">${escapeHtml(CASE_LABELS[c.status] || '')}</span></div>`
+      + `<div>${escapeHtml(c.weakness)}</div>${c.plan ? `<div class="ev">الخطة: ${escapeHtml(c.plan)}</div>` : ''}${c.started ? `<div class="ev">بدأت: ${escapeHtml(c.started)}</div>` : ''}${c.letter ? '<div class="ev">صدر خطاب إحالة</div>' : ''}</div>`).join(''));
+  }
+
+  const o = d.overall;
+  const ok = o.judged ? levelOf(o.pct, rules) : null;
+  const kp = d.items.length ? `<div class="kp"><div><b>${o.pts === null ? '—' : scoreTxt(o.pts, o.max)}</b><small>${o.incomplete ? 'المرصود حتى الآن' : 'المجموع'}</small></div>`
+    + `<div><b>${pctTxt(o.pct)}</b><small>النسبة</small></div><div><b>${ok ? chip(ok) : '—'}</b><small>المستوى العام</small></div></div>` : '';
+  const sem = SEM_NAMES[d.term.semester] || '';
+  const sub = [d.student.label, d.subject ? 'مادة ' + d.subject : '', d.teacher ? 'المعلم ' + d.teacher : ''].filter(Boolean).join(' · ');
+  const tags = [sem && d.term.year ? escapeHtml(sem) + ' ' + ltr(escapeHtml(d.term.year)) : '',
+    meta.publishedAt ? 'آخر تحديث من المعلم: ' + ltr(escapeHtml(meta.publishedAt)) : ''].filter(Boolean);
+  const top = `<header class="top"><div class="brand"><img src="/moe-logo.png" alt="وزارة التعليم"><span>${escapeHtml(d.school || 'صفحة الطالب')}<br>للاطلاع فقط</span></div>`
+    + `<h1>${escapeHtml(d.student.name || 'صفحتي')}</h1>${sub ? `<p class="who">${escapeHtml(sub)}</p>` : ''}`
+    + (tags.length ? `<div class="tags">${tags.map(t => `<span>${t}</span>`).join('')}</div>` : '') + '</header>';
+  const navHtml = nav.length > 1 ? `<nav class="nav">${nav.map(([id, t]) => `<a href="#${id}">${escapeHtml(t)}</a>`).join('')}</nav>` : '';
+  const empty = body ? '' : '<div class="sec">لا شيء مرصود لك بعد في هذه المادة.</div>';
+  const acc = `<section class="sec acc" id="acc"><details><summary>تغيير كلمة المرور</summary><form method="post" action="/m"><input type="hidden" name="a" value="password">`
+    + `<label for="o">كلمة المرور الحالية</label><input type="password" id="o" name="o" dir="ltr" autocomplete="current-password" maxlength="100" required>`
+    + `<label for="n1">الجديدة</label><input type="password" id="n1" name="n1" dir="ltr" autocomplete="new-password" minlength="6" maxlength="64" required>`
+    + `<label for="n2">أعد كتابتها</label><input type="password" id="n2" name="n2" dir="ltr" autocomplete="new-password" minlength="6" maxlength="64" required>`
+    + `<button type="submit">حفظ</button></form></details>`
+    + `<form method="post" action="/m"><input type="hidden" name="a" value="logout"><button type="submit" class="lite">خروج من هذا الجهاز</button></form></section>`;
+  return head('صفحتي' + (d.subject ? ' — ' + d.subject : ''), nonce)
+    + `<body><main>${top}<div class="wrap">${kp}${msgBox(meta.msg)}${navHtml}${body}${empty}${acc}`
+    + '<p class="foot">ينشر معلمك هذه الصفحة ويحدّثها بنفسه. لأي سؤال عن درجة، كلّم معلمك.</p></div></main></body></html>';
+}
+
+/* «2026-11-30» من طابع زمني — بلا مكتبة تواريخ */
+function dateOnly(iso){
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(iso || ''));
+  return m ? m[1] : '';
+}
+
+/* حساب الجلسة من القاعدة. { ok, data, publishedAt } أو { ok:false, why: 'gone'|'stopped' } ؛ يرمي عند فشل القاعدة */
+async function loadSession(supabase, sess){
+  const a = await supabase.from('student_portal_accounts').select('id, teacher_id, student_id, session_version, disabled').eq('id', sess.account).maybeSingle();
+  if(a.error) throw a.error;
+  const acc = a.data;
+  if(!acc || acc.id !== sess.account || Number(acc.session_version) !== sess.sv) return { ok: false, why: 'gone' };
+  if(acc.disabled) return { ok: false, why: 'stopped' };
+  const p = await supabase.from('profiles').select('disabled').eq('id', acc.teacher_id).maybeSingle();
+  if(p.error) throw p.error;
+  if(p.data && p.data.disabled) return { ok: false, why: 'stopped' };
+  const s = await supabase.from('student_portal_snapshots').select('teacher_id, student_id, payload, published_at')
+    .eq('teacher_id', acc.teacher_id).eq('student_id', acc.student_id).maybeSingle();
+  if(s.error) throw s.error;
+  /* دفاع إضافي: الصورة لطالب الحساب ومعلمه وحده مهما حدث بالاستعلام */
+  const snap = s.data && s.data.teacher_id === acc.teacher_id && s.data.student_id === acc.student_id ? s.data : null;
+  return { ok: true, account: acc, data: snap ? normalizePayload(snap.payload) : null, publishedAt: snap ? dateOnly(snap.published_at) : '' };
+}
+
+function securityHeaders(res, nonce){
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', "default-src 'none'; " + `style-src 'nonce-${nonce}'; img-src 'self'; font-src 'self'; `
+    + "base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+}
+function sendPage(res, status, html, nonce, cookie){
+  res.status(status);
+  securityHeaders(res, nonce);
+  if(cookie) res.setHeader('Set-Cookie', cookie);
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(html);
+}
+function redirect(res, cookie){
+  res.status(303);
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  if(cookie) res.setHeader('Set-Cookie', cookie);
+  res.setHeader('Location', '/m');
+  res.send('');
+}
+
+const MSG = {
+  bad: { text: 'رقم الدخول أو كلمة المرور غير صحيحة.' },
+  locked: { text: 'محاولات خاطئة كثيرة على هذا الحساب. انتظر قليلًا ثم حاول، أو اطلب من معلمك رمزًا جديدًا.' },
+  busy: { text: 'محاولات خاطئة كثيرة من هذه الشبكة. انتظر بضع دقائق ثم حاول.' },
+  stopped: { text: 'صفحتك موقوفة حاليًا. راجع معلمك.' },
+  mismatch: { text: 'كلمتا المرور غير متطابقتين.' },
+  weak: { text: 'كلمة المرور قصيرة أو تشبه رقم الدخول أو الرمز: اختر 6 أحرف أو أرقام على الأقل.' },
+  out: { ok: true, text: 'خرجت من هذا الجهاز.' },
+  changed: { ok: true, text: 'تغيّرت كلمة المرور، وخرجت أجهزتك الأخرى.' },
+  oldBad: { text: 'كلمة المرور الحالية غير صحيحة.' },
+  down: { text: 'الخدمة غير متاحة الآن. حاول لاحقًا.' }
+};
+
+/* opts: { createClient, url, key, limiter, now } للاختبار؛ الافتراضي: متغيرات البيئة والحزمة تُحمَّل عند الطلب فقط. */
+function createHandler(opts){
+  opts = opts || {};
+  const limiter = opts.limiter || defaultLimiter;
+  return async function handler(req, res){
+    const url = opts.url !== undefined ? opts.url : process.env.SUPABASE_URL;
+    const key = opts.key !== undefined ? opts.key : process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const now = opts.now ? opts.now() : Date.now();
+    const nonce = nodeCrypto.randomBytes(16).toString('base64');
+    const method = req.method;
+    if(method !== 'GET' && method !== 'HEAD' && method !== 'POST'){
+      res.setHeader('Allow', 'GET, HEAD, POST');
+      return sendPage(res, 405, buildMessagePage('غير مسموح', 'طلب غير معروف.', nonce), nonce);
+    }
+    if(!url || !key) return sendPage(res, 503, buildMessagePage('الخدمة غير متاحة', 'حاول لاحقًا.', nonce), nonce);
+    const skey = sessionKey(key);
+    const clear = cookieHeader(req, '', 0);
+    const createClient = opts.createClient || require('@supabase/supabase-js').createClient;
+    const supabase = createClient(url, key, { auth: { persistSession: false } });
+    const sess = verifySession(skey, readCookie(req, COOKIE), now);
+    const ip = clientIp(req);
+
+    const showStudent = async (msg, cookie) => {
+      let r;
+      try { r = await loadSession(supabase, sess); } catch(e){ return sendPage(res, 503, buildLoginPage(nonce, MSG.down), nonce); }
+      if(!r.ok) return sendPage(res, 200, buildLoginPage(nonce, r.why === 'stopped' ? MSG.stopped : null), nonce, clear);
+      if(!r.data) return sendPage(res, 200, buildMessagePage('صفحتك جاهزة', 'لم ينشر معلمك درجاتك بعد. عُد لاحقًا.', nonce), nonce, cookie);
+      return sendPage(res, 200, buildStudentPage(r.data, nonce, { publishedAt: r.publishedAt, msg }), nonce, cookie);
+    };
+
+    if(method !== 'POST'){
+      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, readCookie(req, COOKIE) ? clear : null);
+      return showStudent(null, null);
+    }
+
+    let f;
+    try { f = await readForm(req); }
+    catch(e){ return sendPage(res, e instanceof BodyError ? e.status : 400, buildLoginPage(nonce, MSG.bad), nonce); }
+    const act = f.a;
+
+    if(act === 'logout') return sendPage(res, 200, buildLoginPage(nonce, MSG.out), nonce, clear);
+
+    if(act === 'password'){
+      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      const n1 = normSecret(f.n1), n2 = normSecret(f.n2);
+      if(n1 !== n2) return showStudent(MSG.mismatch, null);
+      const wait = limiter.blockedFor(ip);
+      if(wait){ res.setHeader('Retry-After', String(wait)); return showStudent(MSG.busy, null); }
+      let r;
+      try { r = await supabase.rpc('portal_change_password', { p_account: sess.account, p_sv: sess.sv, p_old: normSecret(f.o), p_new: n1 }); } catch(e){ r = { error: e }; }
+      if(r.error || !r.data) return showStudent(MSG.down, null);
+      const st = r.data.status;
+      if(st === 'ok' && r.data.account === sess.account){
+        sess.sv = Number(r.data.sv);
+        return showStudent(MSG.changed, cookieHeader(req, signSession(skey, sess.account, sess.sv, now), SESSION_DAYS * 86400));
+      }
+      if(st === 'weak') return showStudent(MSG.weak, null);
+      if(st === 'locked') return showStudent(MSG.locked, null);
+      if(st === 'stopped') return sendPage(res, 200, buildLoginPage(nonce, MSG.stopped), nonce, clear);
+      limiter.fail(ip);
+      return showStudent(MSG.oldBad, null);
+    }
+
+    if(act !== 'login' && act !== 'activate') return sendPage(res, 400, buildLoginPage(nonce, null), nonce);
+    const login = normLogin(f.u);
+    const wait = limiter.blockedFor(ip);
+    if(wait){
+      res.setHeader('Retry-After', String(wait));
+      return sendPage(res, 429, buildLoginPage(nonce, MSG.busy, login), nonce);
+    }
+    const bad = () => { limiter.fail(ip); return sendPage(res, 200, buildLoginPage(nonce, MSG.bad, login), nonce); };
+    if(!LOGIN_RE.test(login)) return bad();
+
+    if(act === 'login'){
+      const secret = normSecret(f.p);
+      if(!secret) return bad();
+      let r;
+      try { r = await supabase.rpc('portal_login', { p_login: login, p_secret: secret }); } catch(e){ r = { error: e }; }
+      if(r.error || !r.data) return sendPage(res, 503, buildLoginPage(nonce, MSG.down, login), nonce);
+      const st = r.data.status;
+      if(st === 'ok' && UUID_RE.test(String(r.data.account))) return redirect(res, cookieHeader(req, signSession(skey, r.data.account, r.data.sv, now), SESSION_DAYS * 86400));
+      if(st === 'setup') return sendPage(res, 200, buildSetupPage(nonce, null, login, secret), nonce);
+      if(st === 'locked') return sendPage(res, 200, buildLoginPage(nonce, MSG.locked, login), nonce);
+      if(st === 'stopped') return sendPage(res, 200, buildLoginPage(nonce, MSG.stopped, login), nonce);
+      return bad();
+    }
+
+    /* activate: الرمز يعود مع النموذج ويُتحقق منه من جديد في الدالة نفسها (لا ثقة بالحقل المخفي) */
+    const code = normSecret(f.c);
+    const n1 = normSecret(f.n1), n2 = normSecret(f.n2);
+    if(!code) return bad();
+    if(n1 !== n2) return sendPage(res, 200, buildSetupPage(nonce, MSG.mismatch, login, code), nonce);
+    let r;
+    try { r = await supabase.rpc('portal_activate', { p_login: login, p_code: code, p_password: n1 }); } catch(e){ r = { error: e }; }
+    if(r.error || !r.data) return sendPage(res, 503, buildSetupPage(nonce, MSG.down, login, code), nonce);
+    const st = r.data.status;
+    if(st === 'ok' && UUID_RE.test(String(r.data.account))) return redirect(res, cookieHeader(req, signSession(skey, r.data.account, r.data.sv, now), SESSION_DAYS * 86400));
+    if(st === 'weak') return sendPage(res, 200, buildSetupPage(nonce, MSG.weak, login, code), nonce);
+    if(st === 'locked') return sendPage(res, 200, buildLoginPage(nonce, MSG.locked, login), nonce);
+    if(st === 'stopped') return sendPage(res, 200, buildLoginPage(nonce, MSG.stopped, login), nonce);
+    /* نقرة «حفظ» مزدوجة: الأولى فعّلت الحساب واستهلكت الرمز، فالثانية تفشل؛ ومعها كلمة المرور التي اختارها للتو، فندخله بها */
+    let again;
+    try { again = await supabase.rpc('portal_login', { p_login: login, p_secret: n1 }); } catch(e){ again = { error: e }; }
+    if(!again.error && again.data && again.data.status === 'ok' && UUID_RE.test(String(again.data.account))){
+      return redirect(res, cookieHeader(req, signSession(skey, again.data.account, again.data.sv, now), SESSION_DAYS * 86400));
+    }
+    return bad();
+  };
+}
+
+module.exports = createHandler();
+module.exports.createHandler = createHandler;
+module.exports.normalizePayload = normalizePayload;
+module.exports.buildStudentPage = buildStudentPage;
+module.exports.buildLoginPage = buildLoginPage;
+module.exports.signSession = signSession;
+module.exports.verifySession = verifySession;
+module.exports.sessionKey = sessionKey;
+module.exports.normLogin = normLogin;
+module.exports.normSecret = normSecret;
+module.exports.loadSession = loadSession;
+module.exports.LOGIN_RE = LOGIN_RE;

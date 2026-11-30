@@ -629,6 +629,23 @@ async function srLoadCases(studentId){
    يرجع { html, mark } كما يتوقعه gradeReportRun */
 async function srBuildReport(studentId, version, to, opts){
   opts = opts || {};
+  const c = await srCollect(studentId, version, opts);
+  const { student, term, rows, overall, dx, prefs, rules, extra } = c;
+  const analytic = version === 'analytical';
+  await srEnsureFonts();
+  const label = studentClassLabel(student, crmGradeLevels, crmSections);
+  const html = buildStudentReportHtml2(Object.assign({
+    version, student: { name: student.full_name, label: label.grade + ' — الشعبة ' + label.section }, term, date: localIsoDate(), prefs,
+    logo: await gradeReportLogoData(), schoolLogo: await gradeReportSchoolLogoData(), to, rows, rules, overall, dx,
+    noDx: opts.noDx !== undefined ? !!opts.noDx : !(typeof reportDxOn === 'function' ? reportDxOn() : true)
+  }, extra));
+  return { html, mark: gradeReportMark(prefs, analytic ? 'تقرير أداء الطالب التحليلي' : 'تقرير أداء الطالب', student.full_name) };
+}
+
+/* جمع بيانات تقرير طالب واحد (بلا رسم) — يشترك فيه التقرير وصفحة الطالب المنشورة (app-58)، فما يراه الطالب
+   هو ما يحسبه تقريره حرفيًا. opts.g = كشف محمَّل، opts.hw = واجبات الشعبة المحمَّلة (للدفعة: تحميل واحد) */
+async function srCollect(studentId, version, opts){
+  opts = opts || {};
   const analytic = version === 'analytical';
   const student = srStudentById(studentId);
   if(!student) throw new Error('الطالب غير موجود في السنة المعروضة');
@@ -644,7 +661,7 @@ async function srBuildReport(studentId, version, to, opts){
   const gr = g ? srGradeRowsFor(g, studentId, term) : { rows: [], overall: {} };
   const rows = gr.rows, overall = gr.overall;
   let homework = null;
-  if(analytic && rows.some(r => r.kind === 'homework')) homework = await srHomeworkCounts(g.sectionId, term, studentId);
+  if(analytic && rows.some(r => r.kind === 'homework')) homework = opts.hw ? srHomeworkCountsFrom(opts.hw, studentId, localIsoDate()) : await srHomeworkCounts(g.sectionId, term, studentId);
   let extra = { attendance: null, incidents: [], positives: [], followups: [], tasks: [], cases: [] };
   let lessonsHeld = 0;
   if(analytic){
@@ -671,14 +688,7 @@ async function srBuildReport(studentId, version, to, opts){
   if(analytic && g && typeof srExtraData === 'function') extra.partExtra = srExtraData(g, studentId); /* رصيد المشاركة الزائد (app-57) */
   const testGroups = typeof tlGroupsOf === 'function' ? tlGroupsOf(typeof appFeatures !== 'undefined' ? appFeatures : null, term) : [];
   const dx = srDiagnose({ rows, rules, homework, lessonsHeld, overall, testGroups });
-  await srEnsureFonts();
-  const label = studentClassLabel(student, crmGradeLevels, crmSections);
-  const html = buildStudentReportHtml2(Object.assign({
-    version, student: { name: student.full_name, label: label.grade + ' — الشعبة ' + label.section }, term, date: localIsoDate(), prefs,
-    logo: await gradeReportLogoData(), schoolLogo: await gradeReportSchoolLogoData(), to, rows, rules, overall, dx,
-    noDx: opts.noDx !== undefined ? !!opts.noDx : !(typeof reportDxOn === 'function' ? reportDxOn() : true)
-  }, extra));
-  return { html, mark: gradeReportMark(prefs, analytic ? 'تقرير أداء الطالب التحليلي' : 'تقرير أداء الطالب', student.full_name) };
+  return { student, g, term, rows, overall, homework, extra, lessonsHeld, dx, prefs, rules };
 }
 
 /* ============ التصدير والواجهة ============ */

@@ -24,3 +24,14 @@ test('صفحة /s/ تمنع التضمين بنفسها', () => {
   assert.match(s, /X-Frame-Options', 'DENY'/);
   assert.match(s, /frame-ancestors 'none'/);
 });
+
+test('صفحة الطالب /m: مستثناة من القاعدة العامة وتمنع التضمين بنفسها، و/manifest.json غير مستثنى', () => {
+  const rule = (vj.headers || []).find(h => /\(\?!s\//.test(h.source));
+  const re = new RegExp('^' + rule.source + '$');
+  assert.ok(!re.test('/m'), 'تستثني /m');
+  assert.ok(re.test('/manifest.json') && re.test('/moe-logo.png') && re.test('/m.js'), 'لا تستثني غيرها');
+  assert.ok((vj.rewrites || []).some(r => r.source === '/m' && r.destination === '/api/m'));
+  const m = fs.readFileSync(path.join(__dirname, '..', 'api', 'm.js'), 'utf8');
+  assert.match(m, /X-Frame-Options', 'DENY'/);
+  assert.match(m, /frame-ancestors 'none'/);
+});
