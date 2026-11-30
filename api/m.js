@@ -287,6 +287,23 @@ function buildSetupPage(nonce, msg, login, code){
     + `<button type="submit">حفظ والدخول</button></form></div></div></main></body></html>`;
 }
 
+/* دخل الطالب ولم ينشر معلمه صفحته بعد: يبقى مسجّلًا (يعود لاحقًا بلا كلمة مرور)، ومعه الخروج وتغيير كلمة المرور */
+function buildWaitingPage(nonce, msg){
+  return head('صفحتي', nonce) + `<body><main>${brandTop('دخلت بنجاح', 'صفحتك جاهزة')}<div class="wrap login"><div class="sec lift">${msgBox(msg)}`
+    + '<p>لم ينشر معلمك درجاتك بعد. ستجدها هنا عندما ينشرها، وستبقى مسجّلًا على هذا الجهاز فلا تحتاج كتابة كلمة المرور من جديد.</p>'
+    + '<form method="get" action="/m"><button type="submit">تحديث</button></form></div>'
+    + accountBox() + '</div></main></body></html>';
+}
+
+function accountBox(){
+  return `<section class="sec acc" id="acc"><details><summary>تغيير كلمة المرور</summary><form method="post" action="/m"><input type="hidden" name="a" value="password">`
+    + `<label for="o">كلمة المرور الحالية</label><input type="password" id="o" name="o" dir="ltr" autocomplete="current-password" maxlength="100" required>`
+    + `<label for="n1">الجديدة</label><input type="password" id="n1" name="n1" dir="ltr" autocomplete="new-password" minlength="6" maxlength="64" required>`
+    + `<label for="n2">أعد كتابتها</label><input type="password" id="n2" name="n2" dir="ltr" autocomplete="new-password" minlength="6" maxlength="64" required>`
+    + `<button type="submit">حفظ</button></form></details>`
+    + `<form method="post" action="/m"><input type="hidden" name="a" value="logout"><button type="submit" class="lite">خروج من هذا الجهاز</button></form></section>`;
+}
+
 function sec(id, title, body){ return `<section class="sec" id="${id}"><h2>${escapeHtml(title)}</h2>${body}</section>`; }
 
 function itemsHtml(list, rules){
@@ -392,12 +409,7 @@ function buildStudentPage(data, nonce, meta){
     + (tags.length ? `<div class="tags">${tags.map(t => `<span>${t}</span>`).join('')}</div>` : '') + '</header>';
   const navHtml = nav.length > 1 ? `<nav class="nav">${nav.map(([id, t]) => `<a href="#${id}">${escapeHtml(t)}</a>`).join('')}</nav>` : '';
   const empty = body ? '' : '<div class="sec">لا شيء مرصود لك بعد في هذه المادة.</div>';
-  const acc = `<section class="sec acc" id="acc"><details><summary>تغيير كلمة المرور</summary><form method="post" action="/m"><input type="hidden" name="a" value="password">`
-    + `<label for="o">كلمة المرور الحالية</label><input type="password" id="o" name="o" dir="ltr" autocomplete="current-password" maxlength="100" required>`
-    + `<label for="n1">الجديدة</label><input type="password" id="n1" name="n1" dir="ltr" autocomplete="new-password" minlength="6" maxlength="64" required>`
-    + `<label for="n2">أعد كتابتها</label><input type="password" id="n2" name="n2" dir="ltr" autocomplete="new-password" minlength="6" maxlength="64" required>`
-    + `<button type="submit">حفظ</button></form></details>`
-    + `<form method="post" action="/m"><input type="hidden" name="a" value="logout"><button type="submit" class="lite">خروج من هذا الجهاز</button></form></section>`;
+  const acc = accountBox();
   return head('صفحتي' + (d.subject ? ' — ' + d.subject : ''), nonce)
     + `<body><main>${top}<div class="wrap">${kp}${msgBox(meta.msg)}${navHtml}${body}${empty}${acc}`
     + '<p class="foot">ينشر معلمك هذه الصفحة ويحدّثها بنفسه. لأي سؤال عن درجة، كلّم معلمك.</p></div></main></body></html>';
@@ -490,7 +502,7 @@ function createHandler(opts){
       let r;
       try { r = await loadSession(supabase, sess); } catch(e){ return sendPage(res, 503, buildLoginPage(nonce, MSG.down), nonce); }
       if(!r.ok) return sendPage(res, 200, buildLoginPage(nonce, r.why === 'stopped' ? MSG.stopped : null), nonce, clear);
-      if(!r.data) return sendPage(res, 200, buildMessagePage('صفحتك جاهزة', 'لم ينشر معلمك درجاتك بعد. عُد لاحقًا.', nonce), nonce, cookie);
+      if(!r.data) return sendPage(res, 200, buildWaitingPage(nonce, msg), nonce, cookie);
       return sendPage(res, 200, buildStudentPage(r.data, nonce, { publishedAt: r.publishedAt, msg }), nonce, cookie);
     };
 

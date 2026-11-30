@@ -152,7 +152,9 @@ function closeCrmStudentProfile(){
   }
 }
 
-async function loadCrmStudentProfileData(student){
+/* opts.noGrades: لا يُحمَّل كشف شعبته (الأعمدة والدرجات والتحسين والرصيد) — لمن لا يستعمل data.grades
+   كجمع التقرير (srCollect) الذي يأخذ الدرجات من كشفه المحمَّل؛ يوفّر 6 طلبات لكل طالب عند النشر لشعبة كاملة */
+async function loadCrmStudentProfileData(student, opts){
   const uid = currentUser.id;
   const queries = [
     sb.from('classroom_attendance').select('lesson_id, status').eq('teacher_id', uid).eq('student_id', student.id),
@@ -179,7 +181,7 @@ async function loadCrmStudentProfileData(student){
   }
   /* كشف درجات شعبته الحالية للفصل المعروض (الأعمدة + درجات الشعبة لمتوسط كل عمود) */
   let grades = { columns: [], scores: [] };
-  if(student.section_id && typeof crmCurrentTerm === 'function'){
+  if(student.section_id && typeof crmCurrentTerm === 'function' && !(opts && opts.noGrades)){
     const { year, semester } = crmCurrentTerm();
     const { data: allCols, error: cErr } = await sb.from('classroom_grade_columns').select('id, category, name, max_score, measures, position, created_at, kind')
       .eq('teacher_id', uid).eq('section_id', student.section_id).eq('academic_year', year).eq('semester', semester);

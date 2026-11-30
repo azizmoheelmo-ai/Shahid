@@ -15,7 +15,8 @@
    ============================================================ */
 
 const SP_PATH = '/m';
-const SP_CHUNK = 20;
+const SP_FLUSH = 5;     /* يُحفظ كل 5 طلاب */
+const SP_PARALLEL = 3;  /* طلاب يُجهَّزون معًا */
 
 let spState = null;   /* { token, sectionId, accounts: Map, snaps: Map, issued: Map, busy, publishing, error } */
 let spToken = 0;
@@ -153,12 +154,16 @@ function portalStatusOf(acc, nowMs){
 
 /* ============ النشر ============ */
 
-/* ينشر صفحات طلاب شعبة. يرجع عدد المنشور. يرمي عند الفشل. */
-async function portalPublishSection(sectionId){
+/* ينشر صفحات طلاب شعبة. يرجع { n, failed, error } (n المنشور، failed من تعذّر بناء صفحته وأول خطأ).
+   - يحفظ كل SP_FLUSH طلاب فور تجهيزهم (لا في آخر الشعبة): لو توقف التطبيق في منتصفها (الجوال يوقف التطبيق المغلق)
+     يبقى ما نُشر منشورًا — حادثة 4.00: 65 حسابًا وصفر صفحات، لأن الحفظ كان بعد آخر طالب.
+   - SP_PARALLEL طلاب معًا، وفشل طالب لا يوقف الباقين؛ وفشل الحفظ نفسه يوقف النشر (يرمي).
+   - onProgress(done, total) للعدّاد في النافذة. */
+async function portalPublishSection(sectionId, onProgress){
   if(!currentUser) throw new Error('انتهت الجلسة');
   const uid = currentUser.id;
   const students = crmStudentsOfSection(sectionId);
-  if(!students.length) return 0;
+  if(!students.length) return { n: 0, failed: 0, error: null };
   const g = await loadCrmGradeSheet(sectionId);
   if(g && g.error) throw g.error;
   const term = g ? { year: g.year, semester: g.semester } : crmCurrentTerm();
@@ -171,21 +176,44 @@ async function portalPublishSection(sectionId){
     if(error) throw error;
     (data || []).forEach(n => { if(!notes.has(n.student_id)) notes.set(n.student_id, new Map()); notes.get(n.student_id).set(n.column_id, n.note); });
   }
+  if(!crmIncidentTypes.length) await loadCrmIncidentTypes(); /* مرة واحدة قبل التوازي */
   const prefs = gradeReportPrefsNow();
   const base = { teacher: gradeReportTeacherName(prefs), subject: gradeReportSubject(prefs), school: gradeReportSchool(prefs), hw, today: localIsoDate() };
-  const rows = [];
-  for(const st of students){
-    if(!currentUser || currentUser.id !== uid) throw new Error('انتهت الجلسة');
-    const c = await srCollect(st.id, 'analytical', { g, hw });
-    const lbl = studentClassLabel(st, crmGradeLevels, crmSections);
-    rows.push({ teacher_id: uid, student_id: st.id,
-      payload: portalPayload(c, Object.assign({}, base, { label: lbl.grade + ' — الشعبة ' + lbl.section, notes: notes.get(st.id) || new Map() })) });
-  }
-  for(const part of chunkArray(rows, SP_CHUNK)){
+  const queue = students.slice();
+  const pending = [];
+  const out = { n: 0, failed: 0, error: null };
+  let done = 0, saveErr = null;
+  const flush = async () => {
+    const part = pending.splice(0); /* متزامن: كل عامل يأخذ صفوفًا مختلفة */
+    if(!part.length) return;
     const { error } = await sb.from('student_portal_snapshots').upsert(part, { onConflict: 'teacher_id,student_id' });
     if(error) throw error;
-  }
-  return rows.length;
+    out.n += part.length;
+  };
+  const worker = async () => {
+    while(queue.length && !saveErr){
+      const st = queue.shift();
+      if(!currentUser || currentUser.id !== uid){ saveErr = new Error('انتهت الجلسة'); return; }
+      try{
+        const c = await srCollect(st.id, 'analytical', { g, hw });
+        const lbl = studentClassLabel(st, crmGradeLevels, crmSections);
+        pending.push({ teacher_id: uid, student_id: st.id,
+          payload: portalPayload(c, Object.assign({}, base, { label: lbl.grade + ' — الشعبة ' + lbl.section, notes: notes.get(st.id) || new Map() })) });
+      } catch(e){
+        out.failed++;
+        if(!out.error) out.error = e;
+      }
+      done++;
+      if(onProgress){ try{ onProgress(done, students.length); } catch(e){} }
+      if(pending.length >= SP_FLUSH){
+        try{ await flush(); } catch(e){ saveErr = e; return; }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(SP_PARALLEL, students.length) }, worker));
+  if(saveErr) throw saveErr;
+  await flush();
+  return out;
 }
 
 /* بعد قفل فترة (app-27): تُنشر تلقائيًا صفحات الشعب التي لطلابها حسابات، بعد ثوانٍ (قفل عدة فترات = نشر واحد).
@@ -208,7 +236,7 @@ async function portalAutoPublish(){
     let n = 0;
     for(const sid of sections){
       if(!currentUser || currentUser.id !== uid) return;
-      n += await portalPublishSection(sid);
+      n += (await portalPublishSection(sid)).n;
     }
     if(n) showToast('حُدّثت صفحات الطلاب بعد قفل الفترة ✓', 'ok');
   } catch(e){
@@ -302,8 +330,8 @@ function spRender(){
     <p class="sp-txt">يدخل الطالب من <bdi dir="ltr">${escapeHtml(portalUrl())}</bdi> ويرى آخر ما نشرته: درجاته بالبنود والاختبارات والمهام والواجبات والحضور والتشخيص والمتابعات والمواقف — عدا ملاحظاتك الخاصة.</p>
     ${st.error ? `<p class="tlx-note">${spMissing(st.error) ? 'الميزة تحتاج تحديث قاعدة البيانات أولًا (تواصل مع المسؤول).' : 'تعذّر التحميل — تحقق من الاتصال.'}</p>` : ''}
     <div class="tlx-strip"><span>مفعّل<b>${stats.active}</b></span><span>بانتظار أو موقوف<b>${stats.pending}</b></span><span>بلا حساب<b>${stats.none}</b></span></div>
-    <button type="button" id="spPublishBtn" class="tlx-btn is-navy sp-main" ${dis} onclick="spPublish()">${st.publishing ? 'جارٍ النشر...' : 'نشر للطلاب'}</button>
-    <p class="sp-txt">${lastPub ? 'آخر نشر: ' + escapeHtml(spDate(lastPub)) + ' · ' : ''}تُنشر تلقائيًا أيضًا بعد قفل أي فترة.</p>
+    <button type="button" id="spPublishBtn" class="tlx-btn is-navy sp-main" ${dis} onclick="spPublish()">${st.publishing ? `جارٍ النشر${st.progress ? ' ' + st.progress : ''}...` : 'نشر للطلاب'}</button>
+    <p class="sp-txt">${lastPub ? 'آخر نشر: ' + escapeHtml(spDate(lastPub)) + ' · ' : ''}${st.publishing ? 'أبقِ التطبيق مفتوحًا حتى ينتهي النشر.' : 'تُنشر تلقائيًا أيضًا بعد قفل أي فترة.'}</p>
     <div class="tlx-sec">رموز الدخول</div>
     ${needCodes.length || issued.length ? `<div class="tlx-btns">
       ${needCodes.length ? `<button type="button" class="tlx-btn is-ghost" ${dis} onclick="spIssueMissing()">رموز لمن لا حساب له (${needCodes.length})</button>` : ''}
@@ -341,9 +369,16 @@ async function spRun(flag, work){
 async function spPublish(){
   const st = spState;
   if(!st) return;
-  const n = await spRun('publishing', () => portalPublishSection(st.sectionId));
-  if(n === null) return;
-  showToast(n ? `نُشرت صفحات ${n} ${n === 1 ? 'طالب' : 'طلاب'} ✓` : 'لا طلاب في الشعبة', 'ok');
+  st.progress = '';
+  const r = await spRun('publishing', () => portalPublishSection(st.sectionId, (done, total) => {
+    if(spState !== st) return;
+    st.progress = `${done} من ${total}`;
+    const b = document.getElementById('spPublishBtn');
+    if(b) b.textContent = `جارٍ النشر ${st.progress}...`;
+  }));
+  if(!r) return;
+  if(r.failed) showToast(`نُشرت ${r.n} ${r.n === 1 ? 'صفحة' : 'صفحات'}، وتعذّرت ${r.failed}: ${(r.error && r.error.message) || ''}`, 'error');
+  else showToast(r.n ? `نُشرت صفحات ${r.n} ${r.n === 1 ? 'طالب' : 'طلاب'} ✓` : 'لا طلاب في الشعبة', 'ok');
   await spLoad();
 }
 
