@@ -519,6 +519,10 @@ create table if not exists public.portfolio_shares (
   check (expires_at <= created_at + interval '121 days')
 );
 create index if not exists portfolio_shares_teacher_idx on public.portfolio_shares(teacher_id, expires_at);
+-- رسالة المعلم أعلى الصفحة، وعدّاد الفتح الذي يراه المعلم (2026-11-29). العدّاد يكتبه الخادم وحده (لا سياسة update للمعلم).
+alter table public.portfolio_shares add column if not exists note text check (note is null or char_length(note) <= 300);
+alter table public.portfolio_shares add column if not exists view_count integer not null default 0;
+alter table public.portfolio_shares add column if not exists last_viewed_at timestamptz;
 alter table public.portfolio_shares enable row level security;
 -- لا تعديل بعد الإنشاء (لا سياسة update): الرمز والمدة والدورة ثابتة، والإلغاء حذف وحسب.
 drop policy if exists "المعلم يدير روابط شواهده فقط" on public.portfolio_shares;
@@ -533,6 +537,8 @@ create or replace function public.portfolio_shares_guard()
 returns trigger language plpgsql set search_path = '' as $fn$
 begin
   new.created_at := now();
+  new.view_count := 0;
+  new.last_viewed_at := null;
   if new.expires_at <= now() or new.expires_at > now() + interval '121 days' then
     raise exception 'portfolio_share_bad_expiry';
   end if;
@@ -542,6 +548,15 @@ $fn$;
 drop trigger if exists trg_portfolio_shares_guard on public.portfolio_shares;
 create trigger trg_portfolio_shares_guard before insert on public.portfolio_shares
 for each row execute function public.portfolio_shares_guard();
+-- تسجيل فتح الرابط من صفحة /p/ (مفتاح الخادم وحده): +1 وآخر وقت، لرابط ساري فقط. بصلاحية المستدعي (لا security definer)،
+-- ومسحوبة من الزائر والمعلم: لا أحد غير الخادم يضخّم عدّاد غيره.
+create or replace function public.portfolio_share_viewed(p_code text)
+returns void language sql set search_path = '' as $fn$
+  update public.portfolio_shares set view_count = view_count + 1, last_viewed_at = now()
+  where code = p_code and expires_at > now();
+$fn$;
+revoke execute on function public.portfolio_share_viewed(text) from public, anon, authenticated;
+grant execute on function public.portfolio_share_viewed(text) to service_role;
 
 -- ============================================================
 -- سجل الدرجات والاستعادة (30 يومًا)
