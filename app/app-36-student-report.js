@@ -666,7 +666,7 @@ async function srCollect(studentId, version, opts){
   let lessonsHeld = 0;
   if(analytic){
     if(!crmIncidentTypes.length) await loadCrmIncidentTypes();
-    const data = await loadCrmStudentProfileData(student); /* ملاحظات المعلم الخاصة (privateNotes) لا تُستعمل هنا أبدًا */
+    const data = await loadCrmStudentProfileData(student, { noGrades: true }); /* الدرجات من g أعلاه؛ وملاحظات المعلم الخاصة (privateNotes) لا تُستعمل هنا أبدًا */
     lessonsHeld = data.recordedLessons || 0;
     const sum = srAttendanceSummary(data.attendance, data.currentSectionId, data.recordedLessons);
     /* مفاتيح التشغيل كما في بقية التطبيق: أداة موقوفة (الحضور/السلوك) أو ميزة موقوفة (المتابعات/المتابعة الأكاديمية)

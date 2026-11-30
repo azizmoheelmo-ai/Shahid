@@ -238,6 +238,7 @@ test('صفحة الجلسة: تُقرأ بحساب الجلسة وحده ثم ص
   res = await run({ sb: fakeSb({ tables: { student_portal_accounts: ACCOUNT, profiles: {}, student_portal_snapshots: { teacher_id: T1, student_id: 'other', payload: PAYLOAD } } }) },
     { headers: { host: 'shahid.example', cookie: cookieFor(3, now) } });
   assert.match(res.body, /لم ينشر معلمك/);
+  assert.match(res.body, /name="a" value="logout"/, 'صفحة الانتظار فيها خروج (لا طريق مسدود)');
   assert.doesNotMatch(res.body, /فهد/);
 });
 
@@ -351,15 +352,16 @@ test('النشر: صفوف باسم المعلم وحده لكل طلاب الش
     srCollect = async (id, v, o) => { window.__collect.push([id, v, !!o.g]); const c = window.__sample(); c.student = { id, full_name: id }; return c; };`);
   app.__sample = sampleCollect;
   runInAppContext(app, 'window.__sample = this.__sample;');
-  const n = await runInAppContext(app, `portalPublishSection('sec1')`);
-  assert.equal(n, 2);
+  const r = await runInAppContext(app, `portalPublishSection('sec1')`);
+  assert.equal(r.n, 2);
+  assert.equal(r.failed, 0);
   assert.deepEqual(JSON.parse(runInAppContext(app, 'JSON.stringify(window.__collect)')), [['st1', 'analytical', true], ['st2', 'analytical', true]]);
   const up = log.find(l => l.op === 'upsert');
   assert.equal(up.table, 'student_portal_snapshots');
   assert.equal(up.values.opts.onConflict, 'teacher_id,student_id');
   assert.ok(up.values.rows.every(r => r.teacher_id === 'u1'));
   assert.doesNotMatch(JSON.stringify(up.values.rows), /سرية/);
-  log.filter(l => l.table && l.op === 'select').forEach(l => assert.ok(l.filters.some(([c, v]) => c === 'teacher_id' && v === 'u1'), l.table));
+  log.filter(l => l.table && l.op === 'select' && l.table !== 'classroom_incident_types' /* فهرس مشترك بلا مالك */).forEach(l => assert.ok(l.filters.some(([c, v]) => c === 'teacher_id' && v === 'u1'), l.table));
 });
 
 test('رموز الدخول: نقرتان = إصدار واحد؛ ورمز جديد لطالب مفعَّل يحتاج نقرة تأكيد ثانية', async () => {
@@ -394,4 +396,48 @@ test('التفعيل بنقرة مزدوجة: الثانية تجد الرمز �
   assert.match(res.headers['set-cookie'], /^sp=v1\./);
   res = await run({ sb }, form({ a: 'activate', u: 'K7Q2X9M4', c: '482917', n1: 'zzz999', n2: 'zzz999' }));
   assert.match(res.body, /غير صحيحة/);
+});
+
+/* حادثة 4.00 (2026-11-30): 65 حسابًا وصفر صفحات — الحفظ كان بعد آخر طالب، فتوقف التطبيق في منتصف الشعبة أضاع كل شيء */
+function publishApp(nStudents, opts){
+  opts = opts || {};
+  const log = [];
+  const client = portalClient(log);
+  const realFrom = client.from;
+  let ups = 0;
+  client.from = t => { const api = realFrom(t); const up = api.upsert; api.upsert = (v, o) => { ups++; if(opts.failUpsertAt && ups >= opts.failUpsertAt){ api.then = (a, b) => Promise.resolve({ data: null, error: { message: 'boom' } }).then(a, b); } return up(v, o); }; return api; };
+  const app = loadApp({ supabaseClient: client, currentUser: { id: 'u1' } });
+  runInAppContext(app, `showToast = () => {};
+    crmStudentsOfSection = () => Array.from({ length: ${nStudents} }, (_, i) => ({ id: 'st' + i, full_name: 'ط' + i, section_id: 'sec1' }));
+    loadCrmGradeSheet = async () => ({ sectionId: 'sec1', year: '1447', semester: 1, columns: [], scores: [] });
+    loadSectionHomework = async () => ({ homeworks: [], statusRows: [] });
+    studentClassLabel = () => ({ grade: 'الثاني', section: '3' });
+    srCollect = async (id) => { ${opts.badId ? `if(id === '${opts.badId}') throw new Error('بيانات تالفة');` : ''} const c = window.__sample(); c.student = { id, full_name: id }; return c; };`);
+  app.__sample = sampleCollect;
+  runInAppContext(app, 'window.__sample = this.__sample;');
+  return { app, log };
+}
+
+test('النشر يحفظ تدريجيًا (كل 5 طلاب)، فما جُهّز يبقى منشورًا لو توقف الباقي', async () => {
+  const { app, log } = publishApp(12, { failUpsertAt: 2 });
+  await assert.rejects(runInAppContext(app, `portalPublishSection('sec1')`));
+  const ups = log.filter(l => l.op === 'upsert'); /* الحفظ الثاني فشل (لا يُسجَّل)؛ الأول نجح قبل تجهيز الباقين */
+  assert.equal(ups.length, 1);
+  assert.equal(ups[0].values.rows.length, 5, 'أول 5 حُفظت فور تجهيزها، لا بعد آخر طالب');
+});
+
+test('النشر: طالب تتعذّر صفحته لا يوقف الباقين، ويُبلَّغ المعلم بعدده وسببه', async () => {
+  const { app, log } = publishApp(7, { badId: 'st3' });
+  const r = await runInAppContext(app, `portalPublishSection('sec1').then(r => ({ n: r.n, failed: r.failed, msg: r.error && r.error.message }))`);
+  assert.deepEqual(JSON.parse(JSON.stringify(r)), { n: 6, failed: 1, msg: 'بيانات تالفة' });
+  const saved = log.filter(l => l.op === 'upsert').flatMap(l => l.values.rows.map(x => x.student_id));
+  assert.equal(saved.length, 6);
+  assert.ok(!saved.includes('st3'));
+});
+
+test('جمع التقرير لا يعيد تحميل كشف الشعبة لكل طالب (noGrades)', () => {
+  const p36 = fs.readFileSync(path.join(root, 'app', 'app-36-student-report.js'), 'utf8');
+  assert.match(p36, /loadCrmStudentProfileData\(student, \{ noGrades: true \}\)/);
+  const p15 = fs.readFileSync(path.join(root, 'app', 'app-15-student-profile.js'), 'utf8');
+  assert.match(p15, /typeof crmCurrentTerm === 'function' && !\(opts && opts\.noGrades\)/);
 });
