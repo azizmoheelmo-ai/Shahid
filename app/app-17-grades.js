@@ -720,6 +720,8 @@ function openCrmGradeToolsMenu(){
   if(typeof openGradeExtra === 'function') html += `<button type="button" class="crm-am-head crm-am-solo" onclick="openGradeExtra('${g.sectionId}')">${ic('swap')}${tx('رصيد المشاركة الزائد', 'ما شارك به الطالب بعد اكتمال درجته — رحّله لأي بند')}<span class="crm-am-chev" aria-hidden="true">‹</span></button>`;
   /* سجل الدرجات (app-55): كل تغيير محفوظ 30 يومًا، والاستعادة لما قبل أي لحظة */
   html += `<button type="button" class="crm-am-head crm-am-solo" onclick="openGradeHistory('${g.sectionId}')">${ic('clock')}${tx('سجل الدرجات والاستعادة', 'رجّع درجات الشعبة كما كانت قبل أي لحظة')}<span class="crm-am-chev" aria-hidden="true">‹</span></button>`;
+  /* صفحات الطلاب (app-58): نشر درجات الشعبة ليطّلع كل طالب على صفحته، ورموز الدخول */
+  if(typeof openStudentPortal === 'function') html += `<button type="button" class="crm-am-head crm-am-solo" onclick="openStudentPortal('${g.sectionId}')">${ic('up')}${tx('صفحات الطلاب', 'كل طالب يطّلع على درجاته وما يخصه — نشر ورموز دخول')}<span class="crm-am-chev" aria-hidden="true">‹</span></button>`;
   showInfoModal(html + '</div>', '420px');
 }
 

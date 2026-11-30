@@ -3721,6 +3721,225 @@ end $b$;
 revoke execute on function public.move_grade_extra(uuid, uuid, smallint, uuid, numeric, numeric) from public, anon;
 grant execute on function public.move_grade_extra(uuid, uuid, smallint, uuid, numeric, numeric) to authenticated;
 
+-- ============ صفحة الطالب: حسابه للاطلاع على درجاته (STUDENT-PORTAL.md، app-58، api/m.js) ============
+-- الطالب لا يملك حسابًا في Supabase Auth (حسابات المعلمين): حسابه هنا في جدول مستقل لا يفتح إلا صفحته /m.
+-- - المعلم يصدر للطالب «رقم دخول» ثابتًا (8 أحرف) و«رمز أول مرة» (6 أرقام، 30 يومًا) بالدالة portal_issue_codes؛
+--   في أول دخول يختار الطالب كلمة مرور فيبطل الرمز. إصدار رمز جديد يُبطل كلمة المرور القديمة وكل جلساته.
+-- - الرمز وكلمة المرور مخزّنان مشفّرين (bcrypt من pgcrypto)؛ لا يقرأ المعلم ولا الطالب عمود التشفير (صلاحيات أعمدة).
+-- - التحقق في دوال لا ينفّذها إلا مفتاح الخادم (service_role) من api/m.js؛ عدّاد الأخطاء وقفل مؤقت متصاعد لكل حساب.
+-- - صفحة الطالب صورة «منشورة» (student_portal_snapshots) يحفظها تطبيق المعلم من نفس حساب تقريره التحليلي:
+--   الطالب يرى أرقام معلمه حرفيًا، ومتى ينشرها هو. الصفحة تعرض حقولًا مسمّاة فقط (لا ملاحظات المعلم الخاصة أبدًا).
+-- - الجدولان خارج النسخ الاحتياطية عمدًا (الحساب يُعاد برمز جديد، والصورة بنقرة نشر)، وداخل سياسة تعطيل الحساب.
+-- آمن التكرار.
+create table if not exists public.student_portal_accounts (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  student_id uuid not null,
+  login_id text not null unique check (login_id ~ '^[A-HJKMNP-Z2-9]{8}$'),
+  setup_hash text,
+  setup_expires_at timestamptz,
+  password_hash text,
+  session_version integer not null default 1,
+  failed_count integer not null default 0,
+  locked_until timestamptz,
+  disabled boolean not null default false,
+  activated_at timestamptz,
+  last_login_at timestamptz,
+  created_at timestamptz not null default now(),
+  unique (teacher_id, student_id),
+  foreign key (student_id, teacher_id) references public.classroom_students(id, teacher_id) on update cascade on delete cascade
+);
+create index if not exists student_portal_accounts_student_idx on public.student_portal_accounts(student_id);
+alter table public.student_portal_accounts enable row level security;
+drop policy if exists "المعلم يرى حسابات طلابه فقط" on public.student_portal_accounts;
+create policy "المعلم يرى حسابات طلابه فقط" on public.student_portal_accounts for select using (auth.uid() = teacher_id);
+-- لا سياسة كتابة للمعلم: الإصدار والإيقاف بدالتيهما فقط. والقراءة لأعمدة آمنة فقط (لا عمود تشفير ولا عدّاد جلسة).
+revoke all on public.student_portal_accounts from anon, authenticated;
+grant select (id, teacher_id, student_id, login_id, setup_expires_at, disabled, locked_until, activated_at, last_login_at, created_at)
+  on public.student_portal_accounts to authenticated;
+
+create table if not exists public.student_portal_snapshots (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  student_id uuid not null,
+  payload jsonb not null check (jsonb_typeof(payload) = 'object' and octet_length(payload::text) <= 262144),
+  published_at timestamptz not null default now(),
+  unique (teacher_id, student_id),
+  foreign key (student_id, teacher_id) references public.classroom_students(id, teacher_id) on update cascade on delete cascade
+);
+create index if not exists student_portal_snapshots_student_idx on public.student_portal_snapshots(student_id);
+alter table public.student_portal_snapshots enable row level security;
+drop policy if exists "المعلم يدير صفحات طلابه فقط" on public.student_portal_snapshots;
+create policy "المعلم يدير صفحات طلابه فقط" on public.student_portal_snapshots for all using (auth.uid() = teacher_id) with check (auth.uid() = teacher_id);
+create or replace function public.touch_portal_snapshot() returns trigger
+language plpgsql set search_path = '' as $b$
+begin
+  new.published_at := now();
+  return new;
+end $b$;
+drop trigger if exists trg_touch_portal_snapshot on public.student_portal_snapshots;
+create trigger trg_touch_portal_snapshot before insert or update on public.student_portal_snapshots for each row execute function public.touch_portal_snapshot();
+
+-- رقم دخول عشوائي: 8 أحرف من 31 (بلا I وL وO و0 و1 الملتبسة) ≈ 40 بتًا، بلا انحياز (رفض البايت ≥ 248)
+create or replace function public.portal_new_login_id() returns text
+language plpgsql volatile set search_path = '' as $b$
+declare v_alpha text := 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; v_out text := ''; v_b bytea; i integer;
+begin
+  while char_length(v_out) < 8 loop
+    v_b := extensions.gen_random_bytes(16);
+    for i in 0..15 loop
+      exit when char_length(v_out) >= 8;
+      if get_byte(v_b, i) < 248 then v_out := v_out || substr(v_alpha, 1 + get_byte(v_b, i) % 31, 1); end if;
+    end loop;
+  end loop;
+  return v_out;
+end $b$;
+revoke execute on function public.portal_new_login_id() from public, anon, authenticated;
+
+-- رمز أول مرة: 6 أرقام بلا انحياز (3 بايتات، رفض ما فوق 16,000,000)
+create or replace function public.portal_new_code() returns text
+language plpgsql volatile set search_path = '' as $b$
+declare v_b bytea; v_n integer;
+begin
+  loop
+    v_b := extensions.gen_random_bytes(3);
+    v_n := get_byte(v_b, 0) * 65536 + get_byte(v_b, 1) * 256 + get_byte(v_b, 2);
+    exit when v_n < 16000000;
+  end loop;
+  return lpad((v_n % 1000000)::text, 6, '0');
+end $b$;
+revoke execute on function public.portal_new_code() from public, anon, authenticated;
+
+-- المعلم: يصدر رمز أول مرة لطلابه (ينشئ الحساب إن لم يوجد). يُرجع الرمز مرة واحدة فقط (لا يُخزَّن إلا مشفّرًا).
+-- الإصدار يُبطل كلمة المرور السابقة وكل جلسات الطالب ويفتح القفل ويعيد تفعيل الصفحة.
+create or replace function public.portal_issue_codes(p_student_ids uuid[])
+returns table (student_id uuid, login_id text, code text, expires_at timestamptz)
+language plpgsql volatile security definer set search_path = '' as $b$
+declare v_uid uuid := auth.uid(); v_sid uuid; v_code text; v_exp timestamptz := now() + interval '30 days'; v_login text; v_try integer;
+begin
+  if v_uid is null then raise exception 'not authenticated'; end if;
+  if public.am_disabled() then raise exception 'forbidden'; end if;
+  if p_student_ids is null or cardinality(p_student_ids) = 0 or cardinality(p_student_ids) > 200 then raise exception 'bad list'; end if;
+  foreach v_sid in array (select array_agg(distinct x) from unnest(p_student_ids) x) loop
+    if not exists (select 1 from public.classroom_students s where s.id = v_sid and s.teacher_id = v_uid) then continue; end if;
+    v_code := public.portal_new_code();
+    v_try := 0;
+    loop
+      begin
+        insert into public.student_portal_accounts as a (teacher_id, student_id, login_id, setup_hash, setup_expires_at)
+          values (v_uid, v_sid, public.portal_new_login_id(), extensions.crypt(v_code, extensions.gen_salt('bf', 8)), v_exp)
+          on conflict on constraint student_portal_accounts_teacher_id_student_id_key do update set setup_hash = excluded.setup_hash, setup_expires_at = excluded.setup_expires_at,
+            password_hash = null, session_version = a.session_version + 1, failed_count = 0, locked_until = null,
+            disabled = false, activated_at = null
+          returning a.login_id into v_login;
+        exit;
+      exception when unique_violation then
+        v_try := v_try + 1;
+        if v_try >= 5 then raise; end if;
+      end;
+    end loop;
+    student_id := v_sid; login_id := v_login; code := v_code; expires_at := v_exp;
+    return next;
+  end loop;
+end $b$;
+revoke execute on function public.portal_issue_codes(uuid[]) from public, anon;
+grant execute on function public.portal_issue_codes(uuid[]) to authenticated;
+
+-- المعلم: يوقف صفحة طلاب أو يعيدها (الإيقاف يُخرج الطالب فورًا: كل طلب يفحص الحالة)
+create or replace function public.portal_set_disabled(p_student_ids uuid[], p_disabled boolean)
+returns integer language plpgsql volatile security definer set search_path = '' as $b$
+declare v_uid uuid := auth.uid(); v_n integer;
+begin
+  if v_uid is null then raise exception 'not authenticated'; end if;
+  if public.am_disabled() then raise exception 'forbidden'; end if;
+  if p_student_ids is null or cardinality(p_student_ids) > 200 or p_disabled is null then raise exception 'bad list'; end if;
+  update public.student_portal_accounts a set disabled = p_disabled
+    where a.teacher_id = v_uid and a.student_id = any(p_student_ids);
+  get diagnostics v_n = row_count;
+  return v_n;
+end $b$;
+revoke execute on function public.portal_set_disabled(uuid[], boolean) from public, anon;
+grant execute on function public.portal_set_disabled(uuid[], boolean) to authenticated;
+
+-- الخادم فقط: تحقق الدخول. يرجع {status: ok|setup|fail|locked|stopped, account, sv}.
+-- fail واحد للرقم الخاطئ والسر الخاطئ (لا يُكشف وجود الحساب)، وكل خطأ يُحتسب: كل 5 أخطاء قفل يتضاعف (15 دقيقة حتى يوم).
+-- stopped لا يُعطى إلا لمن أدخل سرًّا صحيحًا (صفحة أوقفها المعلم أو حساب معلم معطَّل).
+create or replace function public.portal_login(p_login text, p_secret text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare a public.student_portal_accounts; v_ok boolean := false; v_setup boolean := false; v_n integer;
+begin
+  if p_login is null or p_secret is null or p_login !~ '^[A-HJKMNP-Z2-9]{8}$' or octet_length(p_secret) < 1 or octet_length(p_secret) > 72 then
+    return jsonb_build_object('status', 'fail');
+  end if;
+  select * into a from public.student_portal_accounts x where x.login_id = p_login for update;
+  if a.id is null then
+    perform extensions.crypt(p_secret, extensions.gen_salt('bf', 8)); -- زمن مقارب: لا يُكشف وجود الرقم بالتوقيت
+    return jsonb_build_object('status', 'fail');
+  end if;
+  if a.locked_until is not null and a.locked_until > now() then return jsonb_build_object('status', 'locked'); end if;
+  if a.password_hash is not null and extensions.crypt(p_secret, a.password_hash) = a.password_hash then v_ok := true;
+  elsif a.setup_hash is not null and a.setup_expires_at > now() and extensions.crypt(p_secret, a.setup_hash) = a.setup_hash then v_setup := true;
+  end if;
+  if not (v_ok or v_setup) then
+    v_n := a.failed_count + 1;
+    update public.student_portal_accounts x set failed_count = v_n,
+      locked_until = case when v_n % 5 = 0 then now() + least(interval '24 hours', interval '15 minutes' * power(2, v_n / 5 - 1)) else x.locked_until end
+      where x.id = a.id;
+    return jsonb_build_object('status', 'fail');
+  end if;
+  update public.student_portal_accounts x set failed_count = 0, locked_until = null where x.id = a.id;
+  if a.disabled or coalesce((select p.disabled from public.profiles p where p.id = a.teacher_id), false) then
+    return jsonb_build_object('status', 'stopped');
+  end if;
+  if v_ok then update public.student_portal_accounts x set last_login_at = now() where x.id = a.id; end if;
+  return jsonb_build_object('status', case when v_ok then 'ok' else 'setup' end, 'account', a.id, 'sv', a.session_version);
+end $b$;
+revoke execute on function public.portal_login(text, text) from public, anon, authenticated;
+grant execute on function public.portal_login(text, text) to service_role;
+
+-- الخادم فقط: أول دخول بالرمز + اختيار كلمة المرور (6 أحرف فأكثر، حتى 72 بايتًا، لا تساوي الرمز ولا رقم الدخول)
+create or replace function public.portal_activate(p_login text, p_code text, p_password text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare v_r jsonb; v_sv integer;
+begin
+  if p_password is null or char_length(p_password) < 6 or octet_length(p_password) > 72
+     or p_password = p_code or upper(p_password) = p_login then
+    return jsonb_build_object('status', 'weak');
+  end if;
+  v_r := public.portal_login(p_login, p_code);
+  if v_r->>'status' <> 'setup' then
+    return case when v_r->>'status' = 'ok' then jsonb_build_object('status', 'fail') else v_r end;
+  end if;
+  update public.student_portal_accounts x set password_hash = extensions.crypt(p_password, extensions.gen_salt('bf', 10)),
+    setup_hash = null, setup_expires_at = null, activated_at = now(), last_login_at = now(), session_version = x.session_version + 1
+    where x.id = (v_r->>'account')::uuid
+    returning x.session_version into v_sv;
+  return jsonb_build_object('status', 'ok', 'account', v_r->>'account', 'sv', v_sv);
+end $b$;
+revoke execute on function public.portal_activate(text, text, text) from public, anon, authenticated;
+grant execute on function public.portal_activate(text, text, text) to service_role;
+
+-- الخادم فقط: تغيير كلمة المرور من جلسة قائمة (بكلمة المرور الحالية). يُخرج الأجهزة الأخرى (رقم الجلسة يزيد).
+create or replace function public.portal_change_password(p_account uuid, p_sv integer, p_old text, p_new text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare v_login text; v_r jsonb; v_sv integer;
+begin
+  select x.login_id into v_login from public.student_portal_accounts x where x.id = p_account and x.session_version = p_sv;
+  if v_login is null then return jsonb_build_object('status', 'fail'); end if;
+  if p_new is null or char_length(p_new) < 6 or octet_length(p_new) > 72 or upper(p_new) = v_login then
+    return jsonb_build_object('status', 'weak');
+  end if;
+  v_r := public.portal_login(v_login, p_old);
+  if v_r->>'status' <> 'ok' then return case when v_r->>'status' = 'setup' then jsonb_build_object('status', 'fail') else v_r end; end if;
+  update public.student_portal_accounts x set password_hash = extensions.crypt(p_new, extensions.gen_salt('bf', 10)),
+    session_version = x.session_version + 1
+    where x.id = p_account
+    returning x.session_version into v_sv;
+  return jsonb_build_object('status', 'ok', 'account', p_account, 'sv', v_sv);
+end $b$;
+revoke execute on function public.portal_change_password(uuid, integer, text, text) from public, anon, authenticated;
+grant execute on function public.portal_change_password(uuid, integer, text, text) to service_role;
+
 -- ============================================================
 -- النسخة الاحتياطية الشاملة للمسؤول (app-07: exportFullBackup)
 -- سياسات الجداول تمنع المسؤول من قراءة بيانات المعلمين في أغلب جداول إدارة الصف (خصوصية مقصودة للشاشات)،
@@ -3828,7 +4047,7 @@ begin
     'personal_access_tokens', 'plan_header', 'portfolio_shares', 'program_sections', 'self_assessment', 'shahid_drafts', 'shawahid',
     'leader_followups', 'leader_templates', 'student_report_shares', 'support_messages', 'survey_campaign_sections', 'survey_campaigns', 'survey_invites',
     'survey_responses', 'tasks', 'user_app_settings', 'grade_history', 'classroom_improvements', 'classroom_improvement_scores',
-    'classroom_grade_extra', 'classroom_grade_extra_moves'
+    'classroom_grade_extra', 'classroom_grade_extra_moves', 'student_portal_accounts', 'student_portal_snapshots'
   ] loop
     if to_regclass(format('public.%I', v_t)) is null then continue; end if;
     execute format('drop policy if exists %I on public.%I', 'block_disabled_accounts', v_t);

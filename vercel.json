@@ -15,11 +15,15 @@
     {
       "source": "/p/:code",
       "destination": "/api/p?c=:code"
+    },
+    {
+      "source": "/m",
+      "destination": "/api/m"
     }
   ],
   "headers": [
     {
-      "source": "/((?!s/|f/|p/).*)",
+      "source": "/((?!s/|f/|p/|m$).*)",
       "headers": [
         {
           "key": "X-Frame-Options",
