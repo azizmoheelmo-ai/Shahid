@@ -28,20 +28,14 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
-    /** أقصى تكبير لنصوص الصفحة: WebView يكبّرها بنسبة «حجم الخط» في الجوال كاملة، فخرجت العناوين والبطاقات
-     *  أكبر من مكانها على جوال خطه مكبَّر (2026-12-02). من خطه عادي أو أصغر: كما هو؛ ومن كبّره: حتى 115% فقط.
-     *  تغيير حجم الخط في الجوال يعيد إنشاء الشاشة (fontScale ليس في configChanges)، فيُعاد الحساب هنا. */
-    static final int MAX_TEXT_ZOOM = 115;
-
-    static int textZoomFor(float fontScale) {
-        int z = Math.round(fontScale * 100f);
-        if (z <= 0) z = 100;
-        return Math.min(z, MAX_TEXT_ZOOM);
-    }
+    /** حجم النصوص = الموقع في Chrome تمامًا (100%): WebView يكبّرها بنسبة «حجم الخط» في الجوال، وChrome لا يفعل،
+     *  فخرجت العناوين والأرقام عن بطاقاتها على جوال خطه مكبَّر (2026-12-02). سقف 115% لم يكفِ: ظلّ أكبر من الموقع
+     *  و«متوسط الشعبة» يتداخل مع «تحت النصف» (صورة المالك مقارنةً بالموقع المثبّت من Chrome على الجوال نفسه). */
+    static final int TEXT_ZOOM = 100;
 
     private void applyTextZoom() {
         WebView wv = getBridge() == null ? null : getBridge().getWebView();
         if (wv == null) return;
-        wv.getSettings().setTextZoom(textZoomFor(getResources().getConfiguration().fontScale));
+        wv.getSettings().setTextZoom(TEXT_ZOOM);
     }
 }
