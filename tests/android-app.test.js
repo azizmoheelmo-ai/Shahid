@@ -66,3 +66,14 @@ test('الأصلي: لا نسخ احتياطي لأندرويد، والرواب
   const ign = read('android-app/.gitignore');
   for(const x of ['keystore.properties', '*.jks', 'www/']) assert.ok(ign.includes(x), x);
 });
+
+test('حجم النص داخل التطبيق: يتبع خط الجوال حتى 115% فقط (العناوين كانت تخرج عن البطاقات)', () => {
+  const act = read('android-app/android/app/src/main/java/app/shahid/teacher/MainActivity.java');
+  assert.match(act, /static final int MAX_TEXT_ZOOM = 115;/);
+  assert.match(act, /return Math\.min\(z, MAX_TEXT_ZOOM\);/);
+  assert.match(act, /setTextZoom\(textZoomFor\(getResources\(\)\.getConfiguration\(\)\.fontScale\)\)/);
+  const onCreate = act.slice(act.indexOf('public void onCreate'), act.indexOf('getOnBackPressedDispatcher'));
+  assert.ok(onCreate.indexOf('applyTextZoom();') > onCreate.indexOf('super.onCreate('), 'بعد بناء الجسر (قبله لا WebView)');
+  const man = read('android-app/android/app/src/main/AndroidManifest.xml');
+  assert.ok(!/configChanges="[^"]*fontScale/.test(man), 'fontScale في configChanges يمنع إعادة الحساب عند تغيير خط الجوال');
+});
