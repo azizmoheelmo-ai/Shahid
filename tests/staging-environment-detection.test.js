@@ -54,4 +54,21 @@ test('اختيار schema حسب hostname', async (t) => {
     assert.equal(url, 'https://urpsznuywezkqxhnwkyo.supabase.co');
     assert.match(key, /^sb_publishable_/);
   });
+
+  /* تطبيق أندرويد: طبقته تعرّف window.__shAuthStorage (الجلسة في ذاكرة أندرويد، لا localStorage وحده — كان يطلب الدخول كل مرة) */
+  await t.test('تطبيق أندرويد (__shAuthStorage): الجلسة تُحفظ بها، والإنتاج يبقى public', () => {
+    const storage = { getItem(){}, setItem(){}, removeItem(){} };
+    const app = loadApp({ location: { hostname: 'shahid-classroom.vercel.app' }, windowProps: { __shAuthStorage: storage } });
+    const [, , options] = app.__lastCreateClientArgs;
+    assert.equal(options.auth.storage, storage);
+    assert.equal(options.db, undefined, 'الإنتاج بلا schema staging');
+  });
+
+  await t.test('تطبيق أندرويد على نطاق غير إنتاج: staging والجلسة معًا', () => {
+    const storage = { getItem(){}, setItem(){}, removeItem(){} };
+    const app = loadApp({ location: { hostname: 'localhost' }, windowProps: { __shAuthStorage: storage } });
+    const [, , options] = app.__lastCreateClientArgs;
+    assert.equal(options.db.schema, 'staging');
+    assert.equal(options.auth.storage, storage);
+  });
 });

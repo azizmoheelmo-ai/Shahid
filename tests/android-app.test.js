@@ -74,3 +74,17 @@ test('حجم النص داخل التطبيق = الموقع في Chrome (100%) 
   const onCreate = act.slice(act.indexOf('public void onCreate'), act.indexOf('getOnBackPressedDispatcher'));
   assert.ok(onCreate.indexOf('applyTextZoom();') > onCreate.indexOf('super.onCreate('), 'بعد بناء الجسر (قبله لا WebView)');
 });
+
+test('جلسة الدخول في ذاكرة أندرويد: مفاتيح جلسة Supabase وحدها، وكتابة فورية، ومستبعدة من النسخ الاحتياطي', () => {
+  const plugin = read('android-app/android/app/src/main/java/app/shahid/teacher/ShahidNativePlugin.java');
+  assert.match(plugin, /Pattern\.compile\("\^sb-\[a-z0-9\]\{1,40\}-auth-token\(-code-verifier\)\?\$"\)/);
+  for(const m of ['authGet', 'authSet', 'authRemove']){
+    const body = plugin.slice(plugin.indexOf('public void ' + m), plugin.indexOf('}', plugin.indexOf('authKey(call)', plugin.indexOf('public void ' + m))));
+    assert.match(body, /authKey\(call\)/, m + ' يتحقق من المفتاح');
+  }
+  assert.ok(!/\.apply\(\)/.test(plugin), 'commit() لا apply(): الكتابة فورًا على القرص');
+  assert.match(plugin, /getSharedPreferences\("shahid_auth", Context\.MODE_PRIVATE\)/);
+  const rules = read('android-app/android/app/src/main/res/xml/data_extraction_rules.xml');
+  assert.equal((rules.match(/<exclude domain="sharedpref" path="\." \/>/g) || []).length, 2, 'لا نسخ سحابي ولا نقل جهاز');
+  assert.match(read('android-app/android-shim.js'), /window\.__shAuthStorage = \{/);
+});

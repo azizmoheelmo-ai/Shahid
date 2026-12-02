@@ -164,3 +164,58 @@ test('التطبيق الحقيقي مع الطبقة: لا Service Worker ول�
   expect(r).toEqual({ sw: 0, install: 'none', back: false, bars: true });
   expect(errors).toEqual([]);
 });
+
+/* ============================================================
+   جلسة الدخول تبقى رغم ضياع localStorage (2026-12-02: «كل مرة يطلب تسجيل دخول»).
+   WebView يكتب localStorage على القرص متأخرًا، فإن أغلق أندرويد التطبيق قبلها ضاع رمز الجلسة المجدَّد.
+   هنا: دخول حقيقي (حساب staging) بجسر بديل ذاكرته الأصلية خارج الصفحة (تبقى بعد إعادة التحميل)،
+   ثم محو جلسة localStorage وإعادة الفتح ← يجب أن يفتح مسجَّل الدخول، والخروج يمحو الأصلية أيضًا.
+   ============================================================ */
+const STAGING_EMAIL = 'staging-test@shahid.test';
+const STAGING_PASSWORD = 'ShahidStaging#2026';
+
+test('الجلسة محفوظة في ذاكرة أندرويد: ضياع localStorage لا يُخرج المعلم، والخروج يمحوها', async ({ page }) => {
+  const native = new Map();
+  await page.exposeBinding('__nativeAuth', (src, op, key, value) => {
+    if(!/^sb-[a-z0-9]{1,40}-auth-token(-code-verifier)?$/.test(key)) throw new Error('key not allowed');
+    if(op === 'get') return native.has(key) ? native.get(key) : null;
+    if(op === 'set') native.set(key, value); else native.delete(key);
+    return null;
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem('shahid_onboarded_v1', '1');
+    window.__calls = [];
+    window.Capacitor = {
+      isNativePlatform: () => true,
+      nativePromise(plugin, method, args){
+        window.__calls.push(method);
+        if(method === 'authGet') return window.__nativeAuth('get', args.key).then(v => ({ value: v }));
+        if(method === 'authSet') return window.__nativeAuth('set', args.key, args.value).then(() => ({}));
+        if(method === 'authRemove') return window.__nativeAuth('remove', args.key).then(() => ({}));
+        return Promise.resolve({});
+      }
+    };
+  });
+  const html = fs.readFileSync(path.join(__dirname, '../../index.html'), 'utf8');
+  await page.route(/\/(index\.html)?$/, r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: injectShim(html) }));
+  await page.route('**/android-shim.js', r => r.fulfill({ contentType: 'text/javascript', body: SHIM }));
+
+  await page.goto('/index.html');
+  await page.fill('#authEmail', STAGING_EMAIL);
+  await page.fill('#authPassword', STAGING_PASSWORD);
+  await page.click('#authSubmitBtn');
+  await expect(page.locator('#appView')).toBeVisible({ timeout: 15000 });
+  const key = [...native.keys()].find(k => /-auth-token$/.test(k));
+  expect(key, 'الجلسة كُتبت في الذاكرة الأصلية').toBeTruthy();
+
+  /* ما يحدث على الجوال: آخر ما كُتب في localStorage لم يصل القرص */
+  await page.evaluate(() => { for(const k of Object.keys(localStorage)) if(/^sb-/.test(k)) localStorage.removeItem(k); });
+  await page.reload();
+  await expect(page.locator('#appView')).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('#authView')).toBeHidden();
+  expect(await page.evaluate(k => !!localStorage.getItem(k), key), 'localStorage يُستعاد من الأصلية').toBe(true);
+
+  await page.evaluate(() => handleLogout());
+  await expect(page.locator('#authView')).toBeVisible();
+  await expect.poll(() => [...native.keys()].filter(k => /-auth-token$/.test(k)).length).toBe(0);
+});

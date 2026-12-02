@@ -18,8 +18,16 @@ const PRODUCTION_HOSTNAMES = [
   'shahid-classroom-git-main-shahid-3eaf.vercel.app'
 ];
 const IS_PRODUCTION_HOST = typeof location !== 'undefined' && PRODUCTION_HOSTNAMES.includes(location.hostname);
-const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY,
-  IS_PRODUCTION_HOST ? undefined : { db: { schema: 'staging' } });
+/* تطبيق أندرويد فقط (android-app/android-shim.js): الجلسة تُحفظ في ذاكرة أندرويد فورًا، لا في localStorage وحده
+   الذي قد يضيع آخر ما كُتب فيه إن أُغلق التطبيق — فكان يطلب الدخول كل مرة. في المتصفح: undefined = كما كان تمامًا. */
+const SB_APP_AUTH_STORAGE = (typeof window !== 'undefined' && window.__shAuthStorage) || undefined;
+function sbClientOptions(isProduction, appStorage){
+  const o = {};
+  if(!isProduction) o.db = { schema: 'staging' };
+  if(appStorage) o.auth = { storage: appStorage };
+  return Object.keys(o).length ? o : undefined; /* الموقع بالإنتاج: undefined كما كان تمامًا */
+}
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, sbClientOptions(IS_PRODUCTION_HOST, SB_APP_AUTH_STORAGE));
 
 /* ============ تحميل كسول للمكتبات الثقيلة (تُحمّل فقط وقت الحاجة الفعلية) ============ */
 const _loadedScripts = {};

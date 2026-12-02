@@ -7,17 +7,45 @@
    - زر الرجوع في الجوال (MainActivity يسأل window.__shBack): يغلق النافذة المفتوحة، وإلا يرجع للرئيسية،
      وفي الرئيسية يذهب التطبيق للخلفية كباقي التطبيقات.
    - ما خلف شريط الحالة وشريط التنقل بلون خلفية الصفحة.
-   - بلا Service Worker وبلا زر «تثبيت التطبيق» (هو مثبّت أصلًا). */
+   - بلا Service Worker وبلا زر «تثبيت التطبيق» (هو مثبّت أصلًا).
+   - جلسة الدخول تُحفظ في ذاكرة أندرويد فورًا (__shAuthStorage) كي لا يطلب الدخول كل مرة. */
 (function(){
   'use strict';
   var C = window.Capacitor;
   if(!C || !C.isNativePlatform || !C.isNativePlatform() || typeof C.nativePromise !== 'function') return;   // بلا جسر: الموقع كما هو تمامًا
   // الـAPK فيه جسر Capacitor الأصلي وحده (nativePromise)، لا @capacitor/core، فلا registerPlugin (درس مُصحّح 2026-12-02).
   var N = {};
-  ['begin', 'chunk', 'finish', 'abort', 'print', 'openExternal', 'bars'].forEach(function(m){
+  ['begin', 'chunk', 'finish', 'abort', 'print', 'openExternal', 'bars', 'authGet', 'authSet', 'authRemove'].forEach(function(m){
     N[m] = function(a){ return C.nativePromise('ShahidNative', m, a || {}); };
   });
   var say = function(m, t){ try{ if(typeof window.showToast === 'function') window.showToast(m, t); else alert(m); }catch(e){} };
+
+  // ---- جلسة الدخول --------------------------------------------------------------------------------
+  // app-01 يمرّرها لـSupabase (auth.storage). localStorage في WebView يُكتب على القرص متأخرًا، فإن أغلق أندرويد التطبيق
+  // قبلها ضاع رمز الجلسة المجدَّد وبقي القديم المستعمَل، فيرفضه الخادم ويطلب الدخول كل مرة (2026-12-02).
+  // الأصلي يكتب فورًا وهو المرجع؛ localStorage نسخة ثانية (شاشة «جارٍ الدخول…» تقرؤها) واحتياط إن تعذّر الأصلي.
+  var lsGet = function(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } };
+  var lsSet = function(k, v){ try{ localStorage.setItem(k, v); }catch(e){} };
+  var lsDel = function(k){ try{ localStorage.removeItem(k); }catch(e){} };
+  window.__shAuthStorage = {
+    getItem: async function(k){
+      var local = lsGet(k);
+      try{
+        var r = await N.authGet({key: k}), v = r && typeof r.value === 'string' ? r.value : null;
+        if(v !== null){ if(v !== local) lsSet(k, v); return v; }
+        if(local !== null) N.authSet({key: k, value: local}).catch(function(){});   // جلسة قبل هذا الإصدار: تُنقل للأصلي
+        return local;
+      }catch(e){ return local; }
+    },
+    setItem: async function(k, v){
+      lsSet(k, v);
+      try{ await N.authSet({key: k, value: String(v)}); }catch(e){}
+    },
+    removeItem: async function(k){
+      lsDel(k);
+      try{ await N.authRemove({key: k}); }catch(e){}
+    }
+  };
 
   // ---- Service Worker وزر التثبيت ------------------------------------------------------------------
   try{
