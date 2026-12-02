@@ -1,0 +1,6 @@
+node_modules/
+www/
+# مفتاح التوقيع لا يدخل git أبدًا
+keystore.properties
+*.jks
+*.keystore

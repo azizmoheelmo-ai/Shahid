@@ -1,0 +1,166 @@
+'use strict';
+/* ============================================================
+   طبقة تطبيق أندرويد (android-app/android-shim.js) في متصفح حقيقي، بجسر Capacitor بديل
+   بالشكل نفسه (window.Capacitor.nativePromise) يسجّل كل استدعاء للجانب الأصلي.
+   يتحقق: وصول بايتات الملف المحفوظ كاملة (نقرة برمجية، ورابط غير مُلحق بالصفحة، ونقرة بيد المعلم)،
+   والطباعة، والروابط الخارجية، وزر الرجوع (يغلق النافذة ثم يرجع للرئيسية ثم يترك التطبيق للخلفية)،
+   وزر Google، ومنع Service Worker، وأن الطبقة لا تفعل شيئًا بلا جسر (الموقع كما هو).
+   ============================================================ */
+const fs = require('fs');
+const path = require('path');
+const { test, expect } = require('@playwright/test');
+const { injectShim } = require('../../android-app/build-www.js');
+
+const SHIM = fs.readFileSync(path.join(__dirname, '../../android-app/android-shim.js'), 'utf8');
+
+/* جسر بديل: يسجّل الاستدعاءات، ويجمع دفعات الملف كما يفعل ShahidNativePlugin */
+function fakeBridge(){
+  window.__calls = [];
+  window.__files = {};
+  let n = 0;
+  window.Capacitor = {
+    isNativePlatform: () => true,
+    nativePromise(plugin, method, args){
+      window.__calls.push({ plugin, method, args });
+      if(plugin !== 'ShahidNative') return Promise.reject(new Error('wrong plugin'));
+      if(method === 'begin'){ const id = 'f' + (++n); window.__files[id] = { name: args.name, mime: args.mime, data: '' }; return Promise.resolve({ id }); }
+      if(method === 'chunk'){ window.__files[args.id].data += atob(args.data); return Promise.resolve(); }
+      if(method === 'finish'){ window.__files[args.id].done = true; return Promise.resolve({ where: 'downloads' }); }
+      return Promise.resolve({});
+    }
+  };
+}
+
+const PAGE = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"></head><body>
+<div id="toastContainer"></div>
+<a id="dl" href="#">dl</a>
+<div id="appView" style="display:block">
+  <div id="homeView" style="display:none">home</div>
+  <div id="listView" style="display:block">list</div>
+  <div id="formView" style="display:none">form</div>
+</div>
+<div id="m1" class="confirm-overlay" style="display:flex;position:fixed;inset:0" role="dialog" aria-modal="true">
+  <div><p>سؤال</p><button id="ok">تأكيد</button><button id="no" onclick="document.getElementById('m1').style.display='none'">إلغاء</button></div>
+</div>
+<button class="google-signin-btn" onclick="window.__google = true">Google</button>
+<script>
+  window.__toasts = [];
+  function showToast(m, t){ window.__toasts.push([m, t]); }
+  function showHome(){ document.getElementById('listView').style.display = 'none'; document.getElementById('formView').style.display = 'none'; document.getElementById('homeView').style.display = 'block'; }
+  let formDirty = false;
+</script>
+</body></html>`;
+
+async function open(page, { bridge = true } = {}){
+  if(bridge) await page.addInitScript(fakeBridge);
+  await page.route('**/android-shim-test.html', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: injectShim(PAGE) }));
+  await page.route('**/android-shim.js', r => r.fulfill({ contentType: 'text/javascript', body: SHIM }));
+  await page.goto('/android-shim-test.html');
+}
+
+test('الحفظ: بايتات الملف تصل كاملة للجانب الأصلي (نقرة برمجية، ورابط غير مُلحق، ونقرة بيد المعلم)', async ({ page }) => {
+  await open(page);
+  const res = await page.evaluate(async () => {
+    /* ملف أكبر من دفعة واحدة (786432 بايت) بكل قيم البايت */
+    const big = new Uint8Array(2 * 786432 + 1234); for(let i = 0; i < big.length; i++) big[i] = (i * 7) & 255;
+    const u1 = URL.createObjectURL(new Blob([big], { type: 'application/pdf' }));
+    const a = document.getElementById('dl'); a.href = u1; a.download = 'شاهد.pdf'; a.click(); URL.revokeObjectURL(u1); /* إلغاء فوري كما يفعل التطبيق */
+
+    const u2 = URL.createObjectURL(new Blob(['abc'], { type: 'text/plain' }));
+    const b = document.createElement('a'); b.href = u2; b.download = 'detached.txt';
+    b.dispatchEvent(new MouseEvent('click')); /* FileSaver/jsPDF */
+
+    const c = document.createElement('a'); c.href = 'data:text/plain;base64,' + btoa('hi'); c.download = 'tap.txt'; c.textContent = 'x';
+    document.body.appendChild(c); c.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+
+    await new Promise(r => setTimeout(r, 500));
+    const files = Object.values(window.__files);
+    const f1 = files.find(f => f.name === 'شاهد.pdf');
+    let same = f1 && f1.data.length === big.length;
+    if(same) for(let i = 0; i < big.length; i++) if((f1.data.charCodeAt(i) & 255) !== big[i]){ same = false; break; }
+    return { same, mime: f1 && f1.mime, done: files.map(f => f.name + ':' + !!f.done).sort(), detached: (files.find(f => f.name === 'detached.txt') || {}).data, tap: (files.find(f => f.name === 'tap.txt') || {}).data, toasts: window.__toasts.length, url: location.href };
+  });
+  expect(res.same).toBe(true);
+  expect(res.mime).toBe('application/pdf');
+  expect(res.done).toEqual(['detached.txt:true', 'tap.txt:true', 'شاهد.pdf:true']);
+  expect(res.detached).toBe('abc');
+  expect(res.tap).toBe('hi');
+  expect(res.toasts).toBe(3); /* «حُفظ الملف في التنزيلات» لكل ملف */
+  expect(res.url).toMatch(/android-shim-test\.html$/); /* لم يتنقّل */
+});
+
+test('الطباعة والروابط الخارجية تذهب للجانب الأصلي', async ({ page }) => {
+  await open(page);
+  const calls = await page.evaluate(async () => {
+    window.print();
+    const w = window.open('https://wa.me/966500000000?text=x', '_blank', 'noopener');
+    const a = document.createElement('a'); a.href = 'https://shahid-classroom.vercel.app/p/abc'; a.target = '_blank'; a.click();
+    await new Promise(r => setTimeout(r, 100));
+    return { w, calls: window.__calls.filter(c => c.method === 'print' || c.method === 'openExternal').map(c => c.method + ':' + (c.args.url || '')) };
+  });
+  expect(calls.w).toBe(null);
+  expect(calls.calls).toEqual(['print:', 'openExternal:https://wa.me/966500000000?text=x', 'openExternal:https://shahid-classroom.vercel.app/p/abc']);
+});
+
+test('زر الرجوع: يغلق النافذة المفتوحة، ثم يرجع للرئيسية، ثم يترك التطبيق للخلفية', async ({ page }) => {
+  await open(page);
+  expect(await page.evaluate(() => window.__shBack())).toBe(true);
+  await expect(page.locator('#m1')).toBeHidden();             /* «إلغاء» لا «تأكيد» */
+  expect(await page.evaluate(() => window.__shBack())).toBe(true);
+  await expect(page.locator('#homeView')).toBeVisible();
+  expect(await page.evaluate(() => window.__shBack())).toBe(false);
+});
+
+test('زر الرجوع لا يغادر نموذج شاهد فيه كتابة لم تُحفظ', async ({ page }) => {
+  await open(page);
+  const r = await page.evaluate(() => {
+    document.getElementById('m1').style.display = 'none';
+    document.getElementById('listView').style.display = 'none';
+    document.getElementById('formView').style.display = 'block';
+    formDirty = true;
+    return { back: window.__shBack(), form: document.getElementById('formView').style.display, toast: window.__toasts.length };
+  });
+  expect(r).toEqual({ back: true, form: 'block', toast: 1 });
+});
+
+test('زر Google يُظهر شرحًا ولا يبدأ الدخول، وService Worker لا يُسجَّل', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => { document.getElementById('m1').style.display = 'none'; });
+  await page.click('.google-signin-btn');
+  const r = await page.evaluate(async () => {
+    let sw = 'registered';
+    try{ await navigator.serviceWorker.register('./sw.js'); } catch(e){ sw = 'refused'; }
+    return { google: !!window.__google, toast: (window.__toasts[0] || [''])[0], sw };
+  });
+  expect(r.google).toBe(false);
+  expect(r.toast).toContain('Google');
+  expect(r.sw).toBe('refused');
+});
+
+test('بلا جسر Capacitor (الموقع في المتصفح): الطبقة لا تغيّر شيئًا', async ({ page }) => {
+  await open(page, { bridge: false });
+  await page.evaluate(() => { document.getElementById('m1').style.display = 'none'; });
+  await page.click('.google-signin-btn');
+  const r = await page.evaluate(() => ({ google: !!window.__google, back: typeof window.__shBack, click: HTMLAnchorElement.prototype.click.toString().includes('native code') }));
+  expect(r).toEqual({ google: true, back: 'undefined', click: true });
+});
+
+test('التطبيق الحقيقي مع الطبقة: لا Service Worker ولا زر «تثبيت»، والرجوع في شاشة الدخول يترك التطبيق للخلفية', async ({ page }) => {
+  await page.addInitScript(fakeBridge);
+  const html = fs.readFileSync(path.join(__dirname, '../../index.html'), 'utf8');
+  await page.route(/\/index\.html$/, r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: injectShim(html) }));
+  await page.route('**/android-shim.js', r => r.fulfill({ contentType: 'text/javascript', body: SHIM }));
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.goto('/index.html');
+  await expect(page.locator('#authView')).toBeVisible({ timeout: 15000 });
+  await page.waitForTimeout(500);
+  const r = await page.evaluate(async () => ({
+    sw: navigator.serviceWorker ? (await navigator.serviceWorker.getRegistrations()).length : 0,
+    install: (() => { const b = document.getElementById('installAppBtn'); return b ? getComputedStyle(b).display : 'none'; })(),
+    back: window.__shBack(),
+    bars: window.__calls.some(c => c.method === 'bars')
+  }));
+  expect(r).toEqual({ sw: 0, install: 'none', back: false, bars: true });
+  expect(errors).toEqual([]);
+});

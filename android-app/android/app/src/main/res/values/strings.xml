@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">إدارة الأداء</string>
+    <string name="title_activity_main">إدارة الأداء</string>
+    <string name="package_name">app.shahid.teacher</string>
+    <string name="custom_url_scheme">app.shahid.teacher</string>
+</resources>
