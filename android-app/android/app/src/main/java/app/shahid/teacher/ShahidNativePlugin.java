@@ -5,6 +5,7 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -36,6 +37,7 @@ import java.io.OutputStream;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * What the WebView cannot do for the web app (see android-shim.js):
@@ -54,6 +56,48 @@ public class ShahidNativePlugin extends Plugin {
     private final Map<String, Pending> pending = new HashMap<>();
 
     /** The strips behind the status and navigation bars: the page's background, icons readable on it (android-shim.js). */
+    // ---- جلسة الدخول (android-shim.js: __shAuthStorage) -------------------------------------------------
+    // localStorage في WebView يُكتب على القرص متأخرًا (حتى دقيقة)، فإن أغلق أندرويد التطبيق قبلها ضاع رمز الجلسة
+    // المجدَّد وبقي القديم، والقديم يرفضه الخادم (استُعمل)، فيطلب الدخول كل مرة (2026-12-02).
+    // هنا تُكتب الجلسة فورًا (commit). مفاتيح جلسة Supabase وحدها، وملف خاص بالتطبيق مستبعد من النسخ الاحتياطي.
+    private static final Pattern AUTH_KEY = Pattern.compile("^sb-[a-z0-9]{1,40}-auth-token(-code-verifier)?$");
+
+    private SharedPreferences authPrefs() {
+        return getContext().getSharedPreferences("shahid_auth", Context.MODE_PRIVATE);
+    }
+
+    private String authKey(PluginCall call) {
+        String k = call.getString("key", "");
+        if (k == null || !AUTH_KEY.matcher(k).matches()) { call.reject("key not allowed"); return null; }
+        return k;
+    }
+
+    @PluginMethod
+    public void authGet(PluginCall call) {
+        String k = authKey(call);
+        if (k == null) return;
+        JSObject r = new JSObject();
+        String v = authPrefs().getString(k, null);
+        r.put("value", v == null ? JSObject.NULL : v);
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void authSet(PluginCall call) {
+        String k = authKey(call);
+        if (k == null) return;
+        String v = call.getString("value", null);
+        if (v == null || v.length() > 64 * 1024) { call.reject("bad value"); return; }
+        if (authPrefs().edit().putString(k, v).commit()) call.resolve(); else call.reject("write failed");
+    }
+
+    @PluginMethod
+    public void authRemove(PluginCall call) {
+        String k = authKey(call);
+        if (k == null) return;
+        if (authPrefs().edit().remove(k).commit()) call.resolve(); else call.reject("write failed");
+    }
+
     @PluginMethod
     public void bars(PluginCall call) {
         int r = clamp(call.getInt("r", 255)), g = clamp(call.getInt("g", 255)), b = clamp(call.getInt("b", 255));

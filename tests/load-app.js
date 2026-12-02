@@ -172,6 +172,8 @@ function loadApp(opts) {
   };
   sandbox.window = sandbox; // كما بالمتصفح: window === global scope
   sandbox.globalThis = sandbox;
+  /* opts.windowProps: خصائص على window قبل تشغيل الكود (مثل __shAuthStorage من طبقة تطبيق أندرويد) */
+  if(opts && opts.windowProps) Object.assign(sandbox, opts.windowProps);
 
   const context = vm.createContext(sandbox);
   vm.runInContext(script, context, { filename: 'index.html-inline-script.js' });
