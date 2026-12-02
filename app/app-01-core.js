@@ -671,6 +671,9 @@ async function offerDraftRestore(){
 }
 
 let myRecords = [];
+/* صاحب myRecords: تعرض «الشواهد» آخر قائمة نزلت فورًا ثم تحدّثها (loadMyShawahid)، فلا تُعرض إلا لصاحبها —
+   لا لحساب آخر دخل بعد الخروج على الجهاز نفسه (handleLogout يفرّغها). */
+let myRecordsOwner = null;
 
 /* ============ بيانات وصفية لكل عنصر أداء (fallback + المحتوى الغني) ============ */
 const ELEMENT_META = {

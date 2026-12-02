@@ -1,0 +1,17 @@
+{
+  "name": "shahid-android",
+  "private": true,
+  "description": "Android (Capacitor) wrapper of Shahid: the same index.html bundled inside an APK",
+  "scripts": {
+    "www": "node build-www.js",
+    "sync": "node build-www.js && npx cap sync android",
+    "apk": "node build-www.js && npx cap sync android && cd android && ./gradlew assembleRelease"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.6.2",
+    "@capacitor/core": "8.6.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.2"
+  }
+}

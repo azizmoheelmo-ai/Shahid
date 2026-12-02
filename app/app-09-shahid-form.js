@@ -146,26 +146,48 @@ function getElementsOrder(){
     .map(o => ({ key: o.value, label: o.textContent.trim() }));
 }
 
+/* آخر قائمة نزلت تظهر فورًا (بلا «جارِ التحميل» كل مرة يُفتح التبويب)، ثم تُحدَّث من القاعدة بالخلفية.
+   - لا تُعرض إلا لصاحبها (myRecordsOwner)، والتحميل الأول لأي حساب يُظهر «جارِ التحميل» كما كان.
+   - البحث والفلتر يُصفَّران عند الفتح لا بعد وصول البيانات: ما يكتبه المعلم أثناء التحديث لا يُمسح، والنتيجة تُعرض بفلتره.
+   - ردّ قديم لا يكتب فوق أحدث (فتح التبويب مرتين بسرعة)، ولا ردّ وصل بعد الخروج أو تبديل الحساب.
+   - فشل التحديث مع قائمة معروضة: تبقى القائمة وتنبيه صغير، بدل استبدالها برسالة خطأ. */
+let myShawahidLoadSeq = 0;
 async function loadMyShawahid(){
   const body = document.getElementById('listBody');
-  body.innerHTML = '<div class="loading-state">جارِ التحميل...</div>';
+  const uid = currentUser.id;
+  const seq = ++myShawahidLoadSeq;
+  const cached = myRecordsOwner === uid;
+  if(!cached){ myRecords = []; myRecordsOwner = null; }
+
+  document.getElementById('shahidSearch').value = '';
+  currentStageFilter = '';
+  document.querySelectorAll('.stage-filter button').forEach(b => b.classList.toggle('active', b.dataset.stage === ''));
+  document.getElementById('filterPanel').style.display = 'none';
+  const sb2 = document.getElementById('shSearchBtn'); if(sb2 && sb2.classList) sb2.classList.remove('is-on');
+  if(cached) filterMyShawahid();
+  else body.innerHTML = '<div class="loading-state">جارِ التحميل...</div>';
+
   /* فلترة صريحة بمعرّف المستخدم ضرورية هنا: shawahid له صلاحية "المسؤول
      يشوف الكل" أيضًا، فبدونها تظهر شواهد كل المعلمين مختلطة في قائمة
      "شواهدي" الخاصة بحساب المسؤول بدل شواهده هو فقط. */
   const { data, error } = await fetchAllRows((from, to) => sb
     .from('shawahid')
     .select('*')
-    .eq('user_id', currentUser.id)
+    .eq('user_id', uid)
     .order('created_at', { ascending: false })
     .range(from, to));
 
+  if(seq !== myShawahidLoadSeq || !currentUser || currentUser.id !== uid) return; /* ردّ قديم، أو تغيّر الحساب */
+
   if(error){
-    body.innerHTML = '<div class="empty-state">تعذّر تحميل الشواهد: ' + error.message + '</div>';
+    if(cached){ showToast('تعذّر تحديث الشواهد — المعروض آخر نسخة نزلت', 'error'); return; }
+    body.innerHTML = '<div class="empty-state">تعذّر تحميل الشواهد: ' + escapeHtml(error.message) + '</div>';
     myRecords = [];
     return;
   }
 
   myRecords = data || [];
+  myRecordsOwner = uid;
 
   /* تصنيف تلقائي للشواهد القديمة التي أُنشئت قبل إضافة ميزتي تصنيف المرحلة وسنة الدورة */
   myRecords.forEach(r => {
@@ -177,15 +199,7 @@ async function loadMyShawahid(){
     }
   });
 
-  document.getElementById('shahidSearch').value = '';
-  currentStageFilter = '';
-  document.querySelectorAll('.stage-filter button').forEach(b => b.classList.toggle('active', b.dataset.stage === ''));
-  document.getElementById('listTitle').textContent = `الشواهد (${myRecords.length})`;
-  if(typeof syncTopTitle === 'function') syncTopTitle();
-  updateFilterSummary();
-  document.getElementById('filterPanel').style.display = 'none';
-  const sb2 = document.getElementById('shSearchBtn'); if(sb2 && sb2.classList) sb2.classList.remove('is-on');
-  renderShawahidGroups(myRecords, false);
+  filterMyShawahid(); /* بالبحث/الفلتر الحالي (فارغان إن لم يكتب المعلم شيئًا) */
 }
 
 let currentStageFilter = '';
@@ -1007,6 +1021,9 @@ async function saveShahid(){
       if(error) throw error;
       if(!(upd || []).length) throw new Error('هذا الشاهد لم يعد موجودًا — ربما حُذف من جهاز آخر');
       newPaths.length = 0; /* الصور صارت للشاهد */
+      /* «الشواهد» تُظهر آخر قائمة فورًا قبل تحديثها: النسخة المعدّلة لا القديمة */
+      const edited = myRecords.find(r => String(r.id) === String(editingId));
+      if(edited) Object.assign(edited, record);
       formDirty = false;
       clearDraft();
       showSaveMsg('تم تحديث الشاهد بنجاح ✓', 'ok');

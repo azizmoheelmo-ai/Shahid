@@ -1,0 +1,76 @@
+'use strict';
+/* تطبيق أندرويد (android-app/): ما يربطه بالموقع ويتلف بصمت لو نُسي.
+   - النطاق داخل التطبيق نطاق إنتاج: وإلا اختار التطبيق قاعدة staging (PRODUCTION_HOSTNAMES بـapp-01)،
+     وخرجت روابط الطلاب والتقارير المنسوخة بعنوان localhost لا يفتح عند أحد.
+   - كل ملف يحتاجه الموقع (APP_SHELL بـsw.js) منسوخ إلى www.
+   - الطبقة أول سكربت بالصفحة، وبلا viewport-fit=cover (رأس الصفحة تحت شريط الحالة).
+   - رقم إصدار الـAPK من version.json بصيغة N.NN (رمز الإصدار يجب أن يكبر مع كل تحديث). */
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+
+const root = path.join(__dirname, '..');
+const read = f => fs.readFileSync(path.join(root, f), 'utf8');
+const { FILES, DIRS, injectShim } = require('../android-app/build-www.js');
+
+test('النطاق داخل التطبيق أحد نطاقات الإنتاج، وبـhttps', () => {
+  const cfg = JSON.parse(read('android-app/capacitor.config.json'));
+  const m = /const PRODUCTION_HOSTNAMES = \[([\s\S]*?)\]/.exec(read('app/app-01-core.js'));
+  assert.ok(m, 'PRODUCTION_HOSTNAMES');
+  const hosts = [...m[1].matchAll(/'([^']+)'/g)].map(x => x[1]);
+  assert.ok(hosts.includes(cfg.server.hostname), cfg.server.hostname + ' ليس نطاق إنتاج: التطبيق سيعمل على staging');
+  assert.strictEqual(cfg.server.androidScheme, 'https');
+  assert.strictEqual(cfg.android.webContentsDebuggingEnabled, false);
+  assert.strictEqual(cfg.appId, 'app.shahid.teacher');
+});
+
+test('كل ملف في APP_SHELL (sw.js) منسوخ إلى www', () => {
+  const shell = [...read('sw.js').matchAll(/'\.\/([^']*)'/g)].map(x => x[1]).filter(Boolean);
+  assert.ok(shell.length > 20);
+  for(const f of shell){
+    const ok = FILES.includes(f) || DIRS.some(d => f.startsWith(d + '/'));
+    assert.ok(ok, f + ' غير منسوخ في build-www.js');
+  }
+  for(const f of FILES) assert.ok(fs.existsSync(path.join(root, f)), f);
+  assert.ok(!FILES.includes('sw.js'), 'لا Service Worker داخل التطبيق');
+  assert.ok(FILES.includes('moe-logo.png'), 'شعار الوزارة (تقرير الدرجات يجلبه)');
+});
+
+test('الطبقة أول سكربت بالصفحة، قبل أي ملف من التطبيق', () => {
+  const html = injectShim(read('index.html'));
+  const first = /<script\b[^>]*>/.exec(html)[0];
+  assert.strictEqual(first, '<script src="android-shim.js">');
+  assert.ok(html.indexOf('android-shim.js') < html.indexOf('app/app-01-core.js'));
+  assert.throws(() => injectShim('<html><head><meta name="viewport" content="width=device-width, viewport-fit=cover"></head></html>'), /viewport-fit/);
+});
+
+test('رقم الإصدار بصيغة يقرؤها build.gradle، ورمزه = الرقم × 100', () => {
+  const v = JSON.parse(read('version.json')).version;
+  assert.match(v, /^\d+\.\d{2}$/, 'build.gradle يقرأ N.NN فقط');
+  const gradle = read('android-app/android/app/build.gradle');
+  assert.ok(gradle.includes("file('../../www/version.json')"));
+  assert.ok(gradle.includes('(m.group(1) as int) * 100 + (m.group(2) as int)'));
+});
+
+test('الأصلي: لا نسخ احتياطي لأندرويد، والروابط الخارجية بقائمة مخططات محددة', () => {
+  const man = read('android-app/android/app/src/main/AndroidManifest.xml');
+  assert.match(man, /android:allowBackup="false"/);
+  assert.match(man, /android:dataExtractionRules="@xml\/data_extraction_rules"/);
+  const perms = [...man.matchAll(/uses-permission android:name="([^"]+)"/g)].map(x => x[1]).sort();
+  assert.deepStrictEqual(perms, ['android.permission.CAMERA', 'android.permission.INTERNET']);
+  const plugin = read('android-app/android/app/src/main/java/app/shahid/teacher/ShahidNativePlugin.java');
+  assert.match(plugin, /@CapacitorPlugin\(name = "ShahidNative"\)/);
+  assert.ok(!/"intent"|"javascript"|"file"/.test(plugin.slice(plugin.indexOf('public void openExternal'), plugin.indexOf('---- helpers'))), 'مخطط خطِر مسموح');
+  assert.match(read('android-app/android-shim.js'), /nativePromise\('ShahidNative'/);
+  const ign = read('android-app/.gitignore');
+  for(const x of ['keystore.properties', '*.jks', 'www/']) assert.ok(ign.includes(x), x);
+});
+
+test('حجم النص داخل التطبيق = الموقع في Chrome (100%) مهما كان خط الجوال (العناوين والأرقام كانت تخرج عن البطاقات)', () => {
+  const act = read('android-app/android/app/src/main/java/app/shahid/teacher/MainActivity.java');
+  assert.match(act, /static final int TEXT_ZOOM = 100;/);
+  assert.match(act, /setTextZoom\(TEXT_ZOOM\)/);
+  const onCreate = act.slice(act.indexOf('public void onCreate'), act.indexOf('getOnBackPressedDispatcher'));
+  assert.ok(onCreate.indexOf('applyTextZoom();') > onCreate.indexOf('super.onCreate('), 'بعد بناء الجسر (قبله لا WebView)');
+});

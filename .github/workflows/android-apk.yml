@@ -1,0 +1,55 @@
+name: Android APK
+# Builds the Android app (android-app/) by hand only: Actions → «Android APK» → «Run workflow». Never on push (Actions minutes).
+# With the signing key saved as repository secrets (ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)
+# the APK is signed with it, so each new APK installs over the previous one. Without them a debug APK is built: it installs, but the next
+# one (signed by a different runner key) cannot update it without uninstalling first — and uninstalling erases the app's local data.
+on:
+  workflow_dispatch:
+concurrency:
+  group: android-apk
+  cancel-in-progress: true
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Web files into the Android project
+        working-directory: android-app
+        run: |
+          npm ci
+          node build-www.js
+          npx cap sync android
+      - name: Signing key (only if saved as secrets)
+        working-directory: android-app
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > shahid.jks
+            printf 'storeFile=shahid.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$KS_PASS" "$KEY_ALIAS" "$KEY_PASS" > keystore.properties
+            echo "SIGNED=1" >> "$GITHUB_ENV"
+          fi
+      - name: Build
+        working-directory: android-app/android
+        run: |
+          chmod +x gradlew
+          if [ "$SIGNED" = "1" ]; then ./gradlew --no-daemon assembleRelease; else ./gradlew --no-daemon assembleDebug; fi
+      - name: Remove the key from the runner
+        if: always()
+        run: rm -f android-app/shahid.jks android-app/keystore.properties
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shahid-apk
+          path: android-app/android/app/build/outputs/apk/**/*.apk
+          retention-days: 14

@@ -1,0 +1,260 @@
+package app.shahid.teacher;
+
+import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.ParcelFileDescriptor;
+import android.print.PageRange;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintDocumentInfo;
+import android.print.PrintManager;
+import android.provider.MediaStore;
+import android.util.Base64;
+import android.webkit.MimeTypeMap;
+import android.view.Window;
+import android.webkit.WebView;
+import androidx.core.content.FileProvider;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * What the WebView cannot do for the web app (see android-shim.js):
+ * save a file the app produced, print the page, open a link outside the app.
+ * Files arrive in base64 chunks (a whole PDF in one string can exhaust memory).
+ */
+@CapacitorPlugin(name = "ShahidNative")
+public class ShahidNativePlugin extends Plugin {
+
+    private static final class Pending {
+        String name, mime;
+        File tmp;
+        OutputStream out;
+    }
+
+    private final Map<String, Pending> pending = new HashMap<>();
+
+    /** The strips behind the status and navigation bars: the page's background, icons readable on it (android-shim.js). */
+    @PluginMethod
+    public void bars(PluginCall call) {
+        int r = clamp(call.getInt("r", 255)), g = clamp(call.getInt("g", 255)), b = clamp(call.getInt("b", 255));
+        boolean light = Boolean.TRUE.equals(call.getBoolean("light", true));
+        getBridge().executeOnMainThread(() -> {
+            Window w = getActivity().getWindow();
+            w.getDecorView().setBackgroundColor(Color.rgb(r, g, b));
+            WindowInsetsControllerCompat c = WindowCompat.getInsetsController(w, w.getDecorView());
+            c.setAppearanceLightStatusBars(light);
+            c.setAppearanceLightNavigationBars(light);
+            call.resolve();
+        });
+    }
+
+    private static int clamp(Integer v) { return v == null ? 255 : Math.max(0, Math.min(255, v)); }
+
+    @PluginMethod
+    public void begin(PluginCall call) {
+        String name = safeName(call.getString("name", "file"));
+        String mime = call.getString("mime", "application/octet-stream");
+        try {
+            File dir = new File(getContext().getCacheDir(), "share");
+            if (!dir.exists() && !dir.mkdirs()) throw new IOException("no cache dir");
+            Pending p = new Pending();
+            p.name = name;
+            p.mime = mime;
+            p.tmp = new File(dir, UUID.randomUUID().toString());
+            p.out = new FileOutputStream(p.tmp);
+            String id = UUID.randomUUID().toString();
+            synchronized (pending) { pending.put(id, p); }
+            JSObject r = new JSObject();
+            r.put("id", id);
+            call.resolve(r);
+        } catch (IOException e) {
+            call.reject("begin failed", e);
+        }
+    }
+
+    @PluginMethod
+    public void chunk(PluginCall call) {
+        Pending p = get(call);
+        if (p == null) return;
+        try {
+            p.out.write(Base64.decode(call.getString("data", ""), Base64.DEFAULT));
+            call.resolve();
+        } catch (IOException | IllegalArgumentException e) {
+            call.reject("write failed", e);
+        }
+    }
+
+    @PluginMethod
+    public void abort(PluginCall call) {
+        Pending p = take(call);
+        if (p == null) return;
+        closeQuietly(p);
+        //noinspection ResultOfMethodCallIgnored
+        p.tmp.delete();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void finish(PluginCall call) {
+        Pending p = take(call);
+        if (p == null) return;
+        try {
+            p.out.close();
+            JSObject r = new JSObject();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // Android 10+: straight into «التنزيلات», no storage permission needed
+                Uri uri = toDownloads(p);
+                //noinspection ResultOfMethodCallIgnored
+                p.tmp.delete();
+                r.put("where", "downloads");
+                r.put("uri", uri.toString());
+            } else {
+                // older phones: the share sheet (save to Files/Drive, send by WhatsApp…)
+                File named = new File(p.tmp.getParentFile(), p.name);
+                //noinspection ResultOfMethodCallIgnored
+                named.delete();
+                if (!p.tmp.renameTo(named)) throw new IOException("rename failed");
+                share(named, p.mime);
+                r.put("where", "share");
+            }
+            call.resolve(r);
+        } catch (IOException e) {
+            closeQuietly(p);
+            //noinspection ResultOfMethodCallIgnored
+            p.tmp.delete();
+            call.reject("save failed", e);
+        }
+    }
+
+    private Uri toDownloads(Pending p) throws IOException {
+        ContentResolver cr = getContext().getContentResolver();
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, p.name);
+        v.put(MediaStore.MediaColumns.MIME_TYPE, mimeOf(p));
+        v.put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Shahid");
+        v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+        if (uri == null) throw new IOException("insert failed");
+        try (OutputStream out = cr.openOutputStream(uri); java.io.InputStream in = new java.io.FileInputStream(p.tmp)) {
+            if (out == null) throw new IOException("no stream");
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        } catch (IOException e) {
+            cr.delete(uri, null, null);
+            throw e;
+        }
+        v.clear();
+        v.put(MediaStore.MediaColumns.IS_PENDING, 0);
+        cr.update(uri, v, null, null);
+        return uri;
+    }
+
+    private void share(File f, String mime) {
+        Context ctx = getContext();
+        Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", f);
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType(mime);
+        send.putExtra(Intent.EXTRA_STREAM, uri);
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent chooser = Intent.createChooser(send, f.getName());
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(chooser);
+    }
+
+    @PluginMethod
+    public void print(final PluginCall call) {
+        final String title = call.getString("title", "Shahid");
+        getActivity().runOnUiThread(() -> {
+            try {
+                WebView wv = getBridge().getWebView();
+                PrintManager pm = (PrintManager) getActivity().getSystemService(Context.PRINT_SERVICE);
+                final PrintDocumentAdapter inner = wv.createPrintDocumentAdapter(title);
+                // resolve only when Android's print dialog is closed (printed or cancelled)
+                PrintDocumentAdapter outer = new PrintDocumentAdapter() {
+                    @Override public void onStart() { inner.onStart(); }
+                    @Override public void onLayout(PrintAttributes o, PrintAttributes n, CancellationSignal c, LayoutResultCallback cb, Bundle b) { inner.onLayout(o, n, c, cb, b); }
+                    @Override public void onWrite(PageRange[] pages, ParcelFileDescriptor d, CancellationSignal c, WriteResultCallback cb) { inner.onWrite(pages, d, c, cb); }
+                    @Override public void onFinish() { inner.onFinish(); call.resolve(); }
+                };
+                pm.print(title, outer, new PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build());
+            } catch (RuntimeException e) {
+                call.reject("print failed", e);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openExternal(PluginCall call) {
+        String url = call.getString("url", "");
+        Uri u = Uri.parse(url);
+        String s = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
+        if (!(s.equals("https") || s.equals("http") || s.equals("mailto") || s.equals("tel") || s.equals("sms") || s.equals("whatsapp"))) {
+            call.reject("scheme not allowed");
+            return;
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, u);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+            call.resolve();
+        } catch (ActivityNotFoundException e) {
+            call.reject("no app", e);
+        }
+    }
+
+    // ---- helpers --------------------------------------------------------------------------------
+
+    private Pending get(PluginCall call) {
+        Pending p;
+        synchronized (pending) { p = pending.get(call.getString("id", "")); }
+        if (p == null) call.reject("unknown id");
+        return p;
+    }
+
+    private Pending take(PluginCall call) {
+        Pending p;
+        synchronized (pending) { p = pending.remove(call.getString("id", "")); }
+        if (p == null) call.reject("unknown id");
+        return p;
+    }
+
+    private static void closeQuietly(Pending p) {
+        try { p.out.close(); } catch (IOException ignored) { }
+    }
+
+    private static String mimeOf(Pending p) {
+        if (p.mime != null && !p.mime.isEmpty() && !p.mime.equals("application/octet-stream")) return p.mime;
+        int dot = p.name.lastIndexOf('.');
+        String ext = dot < 0 ? "" : p.name.substring(dot + 1).toLowerCase();
+        String m = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        return m != null ? m : "application/octet-stream";
+    }
+
+    /** a file name only: no folders, no characters Android refuses */
+    private static String safeName(String n) {
+        String s = n.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]+", "").trim();
+        if (s.isEmpty() || s.equals(".") || s.equals("..")) s = "file";
+        return s.length() > 120 ? s.substring(s.length() - 120) : s;
+    }
+}

@@ -666,6 +666,7 @@ async function handleLogout(){
   await sb.auth.signOut();
   currentUser = null;
   appLandingDone = false;
+  myRecords = []; myRecordsOwner = null; /* شواهد الحساب الخارج لا تظهر لمن يدخل بعده */
   document.getElementById('appView').style.display = 'none';
   document.getElementById('authView').style.display = 'block';
   document.getElementById('authEmail').value = '';
