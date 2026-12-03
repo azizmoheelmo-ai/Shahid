@@ -88,3 +88,20 @@ test('جلسة الدخول في ذاكرة أندرويد: مفاتيح جلس�
   assert.equal((rules.match(/<exclude domain="sharedpref" path="\." \/>/g) || []).length, 2, 'لا نسخ سحابي ولا نقل جهاز');
   assert.match(read('android-app/android-shim.js'), /window\.__shAuthStorage = \{/);
 });
+
+test('الدخول بالبصمة: كلمة المرور في Keystore لا تُفتح إلا ببصمة قوية، وتُبطَل ببصمة جديدة، ولا تغادر الجهاز', () => {
+  const bio = read('android-app/android/app/src/main/java/app/shahid/teacher/BioLogin.java');
+  assert.match(bio, /BIOMETRIC_STRONG/);
+  assert.ok(!/DEVICE_CREDENTIAL|BIOMETRIC_WEAK/.test(bio), 'البصمة القوية وحدها (لا رمز القفل ولا الضعيفة)');
+  assert.match(bio, /setUserAuthenticationRequired\(true\)/);
+  assert.match(bio, /setInvalidatedByBiometricEnrollment\(true\)/);
+  assert.match(bio, /new BiometricPrompt\.CryptoObject\(ci\)/, 'فك التشفير مربوط بالبصمة نفسها');
+  assert.match(bio, /"AndroidKeyStore"/);
+  assert.ok(!/\.apply\(\)/.test(bio), 'commit()');
+  const plugin = read('android-app/android/app/src/main/java/app/shahid/teacher/ShahidNativePlugin.java');
+  for(const m of ['bioStatus', 'bioSave', 'bioUnlock', 'bioClear']) assert.match(plugin, new RegExp('public void ' + m + '\\('));
+  const shim = read('android-app/android-shim.js');
+  assert.ok(shim.includes(".google-signin-btn:not(#bioLoginBtn)"), 'حاجز زر Google لا يبتلع زر البصمة');
+  assert.ok(!/innerHTML/.test(shim.slice(shim.indexOf('function bioRender'), shim.indexOf('function bioRefresh'))), 'البريد نص لا HTML');
+  assert.match(shim, /finally\{ bioViaPrompt = false; \$\('authPassword'\)\.value = ''; \}/, 'كلمة المرور لا تبقى في الحقل');
+});

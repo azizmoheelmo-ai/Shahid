@@ -8,14 +8,15 @@
      وفي الرئيسية يذهب التطبيق للخلفية كباقي التطبيقات.
    - ما خلف شريط الحالة وشريط التنقل بلون خلفية الصفحة.
    - بلا Service Worker وبلا زر «تثبيت التطبيق» (هو مثبّت أصلًا).
-   - جلسة الدخول تُحفظ في ذاكرة أندرويد فورًا (__shAuthStorage) كي لا يطلب الدخول كل مرة. */
+   - جلسة الدخول تُحفظ في ذاكرة أندرويد فورًا (__shAuthStorage) كي لا يطلب الدخول كل مرة.
+   - الدخول بالبصمة بعد تسجيل الخروج (BioLogin بالأصلي): يُعرض بعد الدخول بكلمة المرور، وزر في شاشة الدخول. */
 (function(){
   'use strict';
   var C = window.Capacitor;
   if(!C || !C.isNativePlatform || !C.isNativePlatform() || typeof C.nativePromise !== 'function') return;   // بلا جسر: الموقع كما هو تمامًا
   // الـAPK فيه جسر Capacitor الأصلي وحده (nativePromise)، لا @capacitor/core، فلا registerPlugin (درس مُصحّح 2026-12-02).
   var N = {};
-  ['begin', 'chunk', 'finish', 'abort', 'print', 'openExternal', 'bars', 'authGet', 'authSet', 'authRemove'].forEach(function(m){
+  ['begin', 'chunk', 'finish', 'abort', 'print', 'openExternal', 'bars', 'authGet', 'authSet', 'authRemove', 'bioStatus', 'bioSave', 'bioUnlock', 'bioClear'].forEach(function(m){
     N[m] = function(a){ return C.nativePromise('ShahidNative', m, a || {}); };
   });
   var say = function(m, t){ try{ if(typeof window.showToast === 'function') window.showToast(m, t); else alert(m); }catch(e){} };
@@ -206,9 +207,153 @@
     return false;   // الرئيسية: التطبيق إلى الخلفية
   };
 
+  // ---- الدخول بالبصمة -----------------------------------------------------------------------------
+  // بعد الدخول بالبريد وكلمة المرور يُعرض «تفعيل الدخول بالبصمة»؛ كلمة المرور تُحفظ مشفّرة في Android Keystore ولا تُفتح
+  // إلا ببصمة قوية (BioLogin.java). بعد تسجيل الخروج: زر «الدخول بالبصمة» في شاشة الدخول (ويُطلب تلقائيًا عند فتح التطبيق)
+  // يملأ البريد وكلمة المرور ويستدعي handleAuthSubmit نفسها — فعدّاد المحاولات وفحص الحساب المعطّل كما هما.
+  var bio = {available: false, email: null}, bioBusy = false, bioViaPrompt = false;
+  var $ = function(id){ return document.getElementById(id); };
+  var mode = function(){ try{ return authMode; }catch(e){ return 'login'; } };
+  var loggedIn = function(){ try{ return !!currentUser; }catch(e){ return false; } };
+
+  function bioRender(){
+    var submit = $('authSubmitBtn');
+    var b = $('bioLoginBtn');
+    if(!b && submit){
+      b = document.createElement('button');
+      b.type = 'button'; b.id = 'bioLoginBtn'; b.className = 'google-signin-btn'; b.style.marginTop = '10px';
+      var t = document.createElement('span'); t.textContent = '🔐 الدخول بالبصمة';
+      var em = document.createElement('span'); em.className = 'bio-email'; em.style.cssText = 'font-size:11px;color:var(--muted);font-weight:400;direction:ltr;';
+      b.appendChild(t); b.appendChild(em);
+      b.addEventListener('click', function(){ bioLogin(); });
+      submit.insertAdjacentElement('afterend', b);
+    }
+    if(b){
+      b.style.display = bio.available && bio.email && mode() !== 'signup' ? '' : 'none';
+      b.querySelector('.bio-email').textContent = bio.email || '';   // نص لا HTML
+    }
+    var settings = document.querySelector('#acctMenu button[onclick*="showSettings"]');
+    var m = $('bioMenuBtn');
+    if(!m && settings){
+      m = document.createElement('button');
+      m.type = 'button'; m.id = 'bioMenuBtn'; m.className = 'ghost'; m.textContent = '🔐 إيقاف الدخول بالبصمة';
+      m.addEventListener('click', bioTurnOff);
+      settings.insertAdjacentElement('beforebegin', m);
+    }
+    if(m) m.style.display = bio.available && bio.email ? '' : 'none';
+  }
+  function bioRefresh(){
+    return N.bioStatus().then(function(r){
+      bio.available = !!(r && r.available);
+      bio.email = r && typeof r.email === 'string' ? r.email : null;
+    }, function(){ bio.available = false; bio.email = null; }).then(bioRender);
+  }
+  function errCode(e){ return String((e && (e.code || e.message)) || ''); }
+
+  async function bioLogin(){
+    if(bioBusy || loggedIn() || !bio.email) return;
+    var b = $('bioLoginBtn');
+    bioBusy = true; if(b) b.disabled = true;
+    try{
+      var r = await N.bioUnlock();
+      if(!r || typeof r.password !== 'string' || !r.password) throw new Error('failed');
+      if(mode() === 'signup' && typeof window.switchAuthTab === 'function') window.switchAuthTab('login');
+      $('authEmail').value = r.email || bio.email;
+      $('authPassword').value = r.password;
+      bioViaPrompt = true;
+      try{ await window.handleAuthSubmit(); }
+      finally{ bioViaPrompt = false; $('authPassword').value = ''; }
+      if(!loggedIn()){
+        var msg = ($('authMsg') || {}).textContent || '';
+        if(/غير صحيحة/.test(msg)){   // تغيّرت كلمة المرور من مكان آخر: المحفوظة لا تصلح
+          await N.bioClear().catch(function(){});
+          await bioRefresh();
+          say('تغيّرت كلمة مرورك؟ ادخل بكلمة المرور الجديدة، ثم فعّل البصمة من جديد', 'error');
+        }
+      }
+    }catch(e){
+      var c = errCode(e);
+      if(c === 'invalidated'){
+        await bioRefresh();
+        say('أُضيفت بصمة جديدة للجوال، فأُوقف الدخول بالبصمة للأمان. ادخل بكلمة المرور مرة وفعّله من جديد', 'error');
+      }else if(c !== 'cancelled') say('تعذّر الدخول بالبصمة. ادخل بالبريد وكلمة المرور', 'error');
+    }finally{ bioBusy = false; if(b) b.disabled = false; }
+  }
+
+  function waitNoOverlay(ms){
+    return new Promise(function(res){
+      var t0 = Date.now();
+      (function tick(){
+        var open = false; try{ open = typeof appOverlayOpen === 'function' && appOverlayOpen(); }catch(e){}
+        if(!open || Date.now() - t0 > ms) return res(!open);
+        setTimeout(tick, 400);
+      })();
+    });
+  }
+  async function bioOffer(email, password){
+    await new Promise(function(r){ setTimeout(r, 1200); });   // بعد استقرار الشاشة الأولى
+    if(!(await waitNoOverlay(30000)) || !loggedIn() || typeof window.showConfirm !== 'function') return;
+    var ok = $('confirmOkBtn'), cls = ok ? ok.className : '', txt = ok ? ok.textContent : '';
+    if(ok){ ok.className = 'btn btn-primary'; ok.textContent = 'تفعيل'; }
+    var yes;
+    try{
+      yes = await window.showConfirm((bio.email ? 'الدخول بالبصمة مفعّل الآن لحساب ' + bio.email + '. تجعله لهذا الحساب؟\n\n' : 'تفعيل الدخول بالبصمة؟\n\n')
+        + 'بعد تسجيل الخروج تدخل ببصمتك بدل البريد وكلمة المرور. كلمة مرورك تُحفظ مشفّرة في جوالك، ولا تُفتح إلا ببصمتك.');
+    }finally{ if(ok){ ok.className = cls; ok.textContent = txt; } }
+    if(!yes) return;
+    try{ await N.bioSave({email: email, password: password}); await bioRefresh(); say('فُعّل الدخول بالبصمة ✓', 'ok'); }
+    catch(e){ say('تعذّر تفعيل الدخول بالبصمة على هذا الجوال', 'error'); }
+  }
+  async function afterPasswordLogin(email, password, viaBio){
+    await bioRefresh();
+    if(!bio.available || viaBio) return;
+    if(bio.email && bio.email.toLowerCase() === email.toLowerCase()){
+      N.bioSave({email: bio.email, password: password}).catch(function(){});   // نفس الحساب: تحديث صامت (ربما غيّر كلمة مروره)
+      return;
+    }
+    bioOffer(email, password);
+  }
+  async function bioTurnOff(){
+    try{ if(typeof window.closeAcctMenu === 'function') window.closeAcctMenu(); }catch(e){}
+    if(typeof window.showConfirm === 'function' && !(await window.showConfirm('إيقاف الدخول بالبصمة؟ تُحذف كلمة المرور المحفوظة من الجوال، وتدخل بعدها بالبريد وكلمة المرور.'))) return;
+    await N.bioClear().catch(function(){});
+    await bioRefresh();
+    say('أُوقف الدخول بالبصمة', 'ok');
+  }
+
+  document.addEventListener('DOMContentLoaded', function(){
+    // ملفات التطبيق حُمّلت: نغلّف دالتي الدخول وتبديل التبويب (onclick يستدعيهما بالاسم وقت النقر)
+    var submit0 = window.handleAuthSubmit;
+    if(typeof submit0 === 'function'){
+      window.handleAuthSubmit = async function(){
+        var m = mode(), email = (($('authEmail') || {}).value || '').trim(), pw = ($('authPassword') || {}).value || '', via = bioViaPrompt;
+        var r = await submit0.apply(this, arguments);
+        if(m === 'login' && email && pw && loggedIn()) afterPasswordLogin(email, pw, via);
+        return r;
+      };
+    }
+    var tab0 = window.switchAuthTab;
+    if(typeof tab0 === 'function') window.switchAuthTab = function(){ var r = tab0.apply(this, arguments); bioRender(); return r; };
+    var out0 = window.handleLogout;
+    if(typeof out0 === 'function') window.handleLogout = async function(){ var r = await out0.apply(this, arguments); bioRefresh(); return r; };
+
+    // فتح التطبيق على شاشة الدخول ومعه بصمة محفوظة: تُطلب البصمة مباشرة (مرة واحدة)
+    bioRefresh().then(function(){
+      var t0 = Date.now();
+      (function wait(){
+        if(loggedIn() || !bio.email) return;
+        var booting = document.documentElement.classList.contains('booting');
+        var rec = false; try{ rec = !!isRecoveryFlow; }catch(e){}
+        var auth = $('authView');
+        if(!booting && !rec && auth && auth.style.display !== 'none' && auth.getClientRects().length) return bioLogin();
+        if(Date.now() - t0 < 15000) setTimeout(wait, 300);
+      })();
+    });
+  });
+
   // ---- الدخول عبر Google ----------------------------------------------------------------------------
   window.addEventListener('click', function(e){
-    if(!(e.target && e.target.closest && e.target.closest('.google-signin-btn'))) return;
+    if(!(e.target && e.target.closest && e.target.closest('.google-signin-btn:not(#bioLoginBtn)'))) return;
     e.preventDefault(); e.stopImmediatePropagation();
     say('الدخول عبر Google غير متاح داخل تطبيق أندرويد. ادخل بالبريد وكلمة المرور (يمكنك تعيين كلمة مرور من الموقع بعد الدخول بـ Google)', 'error');
   }, true);

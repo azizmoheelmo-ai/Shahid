@@ -219,3 +219,89 @@ test('الجلسة محفوظة في ذاكرة أندرويد: ضياع localSt
   await expect(page.locator('#authView')).toBeVisible();
   await expect.poll(() => [...native.keys()].filter(k => /-auth-token$/.test(k)).length).toBe(0);
 });
+
+/* ============================================================
+   الدخول بالبصمة بعد تسجيل الخروج (2026-12-03). جسر بديل يحاكي BioLogin: bioSave يحفظ، bioUnlock يرجع المحفوظ
+   (= بصمة ناجحة) أو خطأ نحدده. دخول حقيقي بحساب staging:
+   الدخول بكلمة المرور ← سؤال «تفعيل» ← حفظ؛ الخروج ← زر البصمة بالبريد؛ النقر ← دخول؛ وإعادة فتح التطبيق
+   على شاشة الدخول ← تُطلب البصمة تلقائيًا؛ وكلمة مرور محفوظة لم تعد صحيحة ← تُمحى ولا يدخل.
+   ============================================================ */
+async function openBio(page, { saved = null, unlockError = null } = {}){
+  const st = { saved, unlockError, calls: [] };
+  await page.exposeBinding('__bio', (src, method, args) => {
+    st.calls.push(method);
+    if(method === 'bioStatus') return { available: true, email: st.saved ? st.saved.email : null };
+    if(method === 'bioSave'){ st.saved = { email: args.email, password: args.password }; return {}; }
+    if(method === 'bioClear'){ st.saved = null; return {}; }
+    if(method === 'bioUnlock'){
+      if(st.unlockError) return { __err: st.unlockError };
+      return st.saved ? { email: st.saved.email, password: st.saved.password } : { __err: 'no_login' };
+    }
+    return {};
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem('shahid_onboarded_v1', '1');
+    window.__toasts = [];
+    window.Capacitor = {
+      isNativePlatform: () => true,
+      nativePromise(plugin, method, args){
+        if(/^bio/.test(method)) return window.__bio(method, args || {}).then(r => {
+          if(r && r.__err){ const e = new Error(r.__err); e.code = r.__err; throw e; }
+          return r;
+        });
+        return Promise.resolve({});
+      }
+    };
+  });
+  const html = fs.readFileSync(path.join(__dirname, '../../index.html'), 'utf8');
+  await page.route(/\/(index\.html)?$/, r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: injectShim(html) }));
+  await page.route('**/android-shim.js', r => r.fulfill({ contentType: 'text/javascript', body: SHIM }));
+  await page.goto('/index.html');
+  return st;
+}
+
+test('البصمة: الدخول بكلمة المرور يعرض التفعيل، وبعد الخروج زر البصمة يُدخل بلا كتابة', async ({ page }) => {
+  const st = await openBio(page);
+  await expect(page.locator('#authView')).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('#bioLoginBtn')).toBeHidden();   // لا تفعيل بعد
+  await page.fill('#authEmail', STAGING_EMAIL);
+  await page.fill('#authPassword', STAGING_PASSWORD);
+  await page.click('#authSubmitBtn');
+  await expect(page.locator('#appView')).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('#confirmOkBtn')).toHaveText('تفعيل', { timeout: 40000 });
+  await page.click('#confirmOkBtn');
+  await expect.poll(() => st.saved && st.saved.email).toBe(STAGING_EMAIL);
+  expect(st.saved.password).toBe(STAGING_PASSWORD);
+  await expect(page.locator('#confirmOkBtn')).toHaveText('تأكيد');   // الزر رجع لشكله لبقية التطبيق
+
+  await page.evaluate(() => handleLogout());
+  await expect(page.locator('#bioLoginBtn')).toBeVisible();
+  await expect(page.locator('#bioLoginBtn')).toContainText(STAGING_EMAIL);
+  await page.click('#bioLoginBtn');
+  await expect(page.locator('#appView')).toBeVisible({ timeout: 15000 });
+  expect(await page.inputValue('#authPassword')).toBe('');   // لا تبقى كلمة المرور في الحقل
+  await page.waitForTimeout(2000);
+  await expect(page.locator('#confirmOkBtn')).toBeHidden();   // لا يُسأل عن التفعيل بعد الدخول بالبصمة
+});
+
+test('البصمة: فتح التطبيق على شاشة الدخول يطلبها تلقائيًا، وكلمة المرور المحفوظة الخاطئة تُمحى', async ({ page }) => {
+  const st = await openBio(page, { saved: { email: STAGING_EMAIL, password: 'old-wrong-password' } });
+  await expect.poll(() => st.calls.includes('bioUnlock'), { timeout: 20000 }).toBe(true);
+  await expect.poll(() => st.saved, { timeout: 15000 }).toBe(null);
+  await expect(page.locator('#authView')).toBeVisible();
+  await expect(page.locator('#bioLoginBtn')).toBeHidden();
+  expect(await page.inputValue('#authPassword')).toBe('');
+});
+
+test('البصمة: إلغاء النافذة لا يُظهر خطأ، وبصمة جديدة في الجوال توقفها برسالة', async ({ page }) => {
+  const st = await openBio(page, { saved: { email: STAGING_EMAIL, password: STAGING_PASSWORD }, unlockError: 'cancelled' });
+  await expect.poll(() => st.calls.includes('bioUnlock'), { timeout: 20000 }).toBe(true);
+  await page.waitForTimeout(500);
+  await expect(page.locator('#authView')).toBeVisible();
+  await expect(page.locator('#bioLoginBtn')).toBeVisible();
+  expect(await page.locator('#toastContainer').innerText()).not.toMatch(/البصمة/);
+  st.unlockError = 'invalidated'; st.saved = null;   // BioLogin يمحو عند الإبطال
+  await page.click('#bioLoginBtn');
+  await expect(page.locator('#toastContainer')).toContainText('بصمة جديدة');
+  await expect(page.locator('#bioLoginBtn')).toBeHidden();
+});
