@@ -98,6 +98,42 @@ public class ShahidNativePlugin extends Plugin {
         if (authPrefs().edit().remove(k).commit()) call.resolve(); else call.reject("write failed");
     }
 
+    // ---- الدخول بالبصمة (BioLogin؛ android-shim.js) -------------------------------------------------------
+    @PluginMethod
+    public void bioStatus(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("available", BioLogin.available(getContext()));
+        String e = BioLogin.email(getContext());
+        r.put("email", e == null ? JSObject.NULL : e);
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void bioSave(PluginCall call) {
+        String email = call.getString("email", ""), pw = call.getString("password", "");
+        if (email == null || pw == null || email.isEmpty() || email.length() > 254 || pw.isEmpty() || pw.length() > 128) { call.reject("bad input"); return; }
+        if (!BioLogin.available(getContext())) { call.reject("unavailable"); return; }
+        try { BioLogin.save(getContext(), email, pw); call.resolve(); }
+        catch (Exception e) { BioLogin.clear(getContext()); call.reject("save failed", e); }
+    }
+
+    @PluginMethod
+    public void bioUnlock(PluginCall call) {
+        getBridge().executeOnMainThread(() -> BioLogin.unlock(getActivity(), (pw, err) -> {
+            if (err != null) { call.reject(err, err); return; }
+            JSObject r = new JSObject();
+            r.put("email", BioLogin.email(getContext()));
+            r.put("password", pw);
+            call.resolve(r);
+        }));
+    }
+
+    @PluginMethod
+    public void bioClear(PluginCall call) {
+        BioLogin.clear(getContext());
+        call.resolve();
+    }
+
     @PluginMethod
     public void bars(PluginCall call) {
         int r = clamp(call.getInt("r", 255)), g = clamp(call.getInt("g", 255)), b = clamp(call.getInt("b", 255));
