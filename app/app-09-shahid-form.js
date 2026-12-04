@@ -329,7 +329,8 @@ function renderShawahidGroups(records, autoOpen){
     const covered = elements.filter(e => (grouped[e.key] || []).length > 0).length;
     const pct = Math.round(100 * covered / elements.length);
     summary = `<div class="sh-summary"><div class="sh-ring" style="background:conic-gradient(#1F7A6A 0 ${pct}%, #E5E0D4 0)"><i>${covered}/${elements.length}</i></div>
-      <div><b>غطّيت ${covered} من ${elements.length} معيارًا</b><small>${shawahidCountText(myRecords.length)}</small></div></div>`;
+      <div><b>غطّيت ${covered} من ${elements.length} معيارًا</b><small>${shawahidCountText(myRecords.length)}</small>
+      <div id="docProgressSlot">${typeof currentDocProgressHtml === 'function' ? currentDocProgressHtml() : ''}</div></div></div>`;
   }
 
   body.innerHTML = summary + allElements.map((el, idx) => {

@@ -3049,6 +3049,7 @@ async function showList(){
   document.getElementById('listView').style.display = 'block';
   refreshBatchEntry(); /* زر «تجهيز دفعة» — بالخلفية دون تعطيل عرض القائمة */
   if(typeof refreshInboxEntries === 'function') refreshInboxEntries(); /* أعمال تنتظر التوثيق — بالخلفية */
+  if(typeof refreshDocProgress === 'function') refreshDocProgress().catch(() => {}); /* مؤشر تقدّم التوثيق — بالخلفية */
   await loadMyShawahid();
 }
 
