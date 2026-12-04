@@ -2056,6 +2056,12 @@ html, body, *{touch-action:manipulation;}
 .sh-ring i{width:44px;height:44px;border-radius:50%;background:#F7F4EC;display:flex;align-items:center;justify-content:center;font-style:normal;font-weight:900;font-size:13.5px;color:#1F7A6A;}
 .sh-summary b{display:block;font-size:15px;color:var(--navy);}
 .sh-summary small{font-size:12px;color:var(--muted);}
+/* مؤشر تقدّم التوثيق (app-59) */
+.sh-summary > div:last-child{flex:1;min-width:0;}
+.sh-prog{display:block;width:100%;min-height:36px;margin-top:4px;padding:6px 10px;border:0;border-radius:var(--ui-r-btn);background:var(--ui-info-bg);color:var(--navy);font:inherit;font-size:12px;line-height:1.7;text-align:right;cursor:pointer;}
+.sh-prog b{display:inline;font-size:12px;font-weight:800;color:inherit;}
+.sh-prog.is-behind{background:var(--ui-warn-bg);color:var(--ui-warn);font-weight:700;}
+.sh-prog.is-ok{background:var(--ui-ok-bg);color:var(--ui-ok);}
 #listBody .criterion-group{border:1px solid #E4DECF;border-radius:14px;margin-bottom:8px;background:#fff;box-shadow:0 2px 0 #F1ECE0;overflow:hidden;}
 #listBody .criterion-group:last-child{border-bottom:1px solid #E4DECF;}
 #listBody .criterion-head{flex-wrap:wrap;background:#fff;padding:10px 12px 9px;gap:4px 8px;}
