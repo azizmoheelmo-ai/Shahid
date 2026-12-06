@@ -19,7 +19,8 @@
      بالضبط الأسلوب المستخدم غالبًا لاستغلال ثغرات XSS عمليًا. -->
 <meta http-equiv="Content-Security-Policy" content="
   default-src 'self';
-  script-src 'self' 'unsafe-inline';
+  script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com;
+  frame-src 'self' https://challenges.cloudflare.com;
   style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
   font-src 'self' https://fonts.gstatic.com;
   img-src 'self' data: blob: https://urpsznuywezkqxhnwkyo.supabase.co;
@@ -192,6 +193,7 @@
           <span>أوافق على <a href="#" onclick="showTermsModal();return false;" style="color:var(--navy);font-weight:700;text-decoration:underline;">شروط الاستخدام وسياسة الخصوصية</a></span>
         </label>
       </div>
+      <div id="authCaptcha" class="captcha-box"></div>
       <button class="auth-submit" id="authSubmitBtn" onclick="handleAuthSubmit()">دخول</button>
       <div id="forgotWrap" style="text-align:center;margin-top:12px;">
         <a href="#" style="font-size:12px;color:var(--muted);text-decoration:underline;" onclick="forgotPassword();return false;">نسيت كلمة المرور؟</a>
@@ -617,7 +619,7 @@
         <div style="margin-top:22px;padding-top:16px;border-top:1px solid var(--line);">
           <label id="pePwLabel" style="display:block;font-size:11px;color:var(--muted);margin-bottom:4px;">تغيير كلمة المرور</label>
           <div id="pePwGoogleNote" style="display:none;background:#EEF5EF;border:1px solid #BFD8C4;border-radius:8px;padding:9px;font-size:12px;line-height:1.7;color:#215C34;margin-bottom:10px;">دخلتَ عبر Google. يمكنك تعيين كلمة مرور لتسجّل بها أيضًا في «مُصحّح» وتطبيقات أخرى.</div>
-          <input class="goal-input" id="peCurrentPassword" type="password" placeholder="كلمة المرور الحالية" style="margin-bottom:8px;">
+          <input class="goal-input" id="peCurrentPassword" type="password" placeholder="كلمة المرور الحالية" style="margin-bottom:8px;" onfocus="ensureCaptcha('peCaptcha')">
           <input class="goal-input" id="peNewPassword" type="password" placeholder="كلمة المرور الجديدة" style="margin-bottom:6px;" oninput="updatePasswordStrengthUI('peNewPassword','peNewPwBar','peNewPwLabel','peNewPwBox')">
           <div id="peNewPwBox" style="display:none;margin:0 0 10px;">
             <div style="background:#F1EEE6;height:5px;border-radius:3px;overflow:hidden;">
@@ -626,6 +628,7 @@
             <div id="peNewPwLabel" style="font-size:10.5px;margin-top:3px;"></div>
           </div>
           <input class="goal-input" id="peNewPassword2" type="password" placeholder="تأكيد كلمة المرور الجديدة" style="margin-bottom:8px;">
+          <div id="peCaptcha" class="captcha-box"></div>
           <button class="btn btn-outline" id="pePwBtn" onclick="changePassword()">تحديث كلمة المرور</button>
           <span id="passwordChangeMsg" style="font-size:12px;margin-right:8px;"></span>
         </div>
