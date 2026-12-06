@@ -824,10 +824,13 @@ async function changePassword(){
   try{
     if(hasPw){
       msg.textContent = 'جارٍ التحقق من كلمة المرور الحالية...';
-      const { error: verifyError } = await sb.auth.signInWithPassword({ email: currentUser.email, password: currentPw });
+      /* التحقق بعملية دخول: تحتاج رمز CAPTCHA مثل شاشة الدخول تمامًا، وإلا تتعطل هذه الميزة متى فُعّلت الحماية */
+      const captchaToken = await getCaptchaToken('peCaptcha');
+      const { error: verifyError } = await sb.auth.signInWithPassword({ email: currentUser.email, password: currentPw, options: { captchaToken } });
+      resetCaptcha('peCaptcha');
       if(verifyError){
         msg.style.color = '#8A2C2C';
-        msg.textContent = 'كلمة المرور الحالية غير صحيحة.';
+        msg.textContent = isCaptchaError(verifyError.message) ? translateAuthError(verifyError.message) : 'كلمة المرور الحالية غير صحيحة.';
         return;
       }
     }

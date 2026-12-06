@@ -1,3 +1,79 @@
+/* ============ CAPTCHA (Cloudflare Turnstile) لحماية الدخول من التخمين ============
+   يعمل سواء فُعّلت الحماية في Supabase أم لا: الخادم يتجاهل الرمز وهي مطفأة، فننشر هذا الكود أولًا ثم تُفعَّل.
+   الرمز يُستعمل مرة واحدة فقط: بعد كل طلب دخول/تسجيل/استعادة نعيد ضبط المربع (resetCaptcha).
+   لو تعذّر تحميل المربع (لا إنترنت، نطاق غير مسجّل في Cloudflare) نُكمل بلا رمز ويقرر الخادم —
+   وهو مطفأ ذلك لا يمنع أحدًا، وهو مفعَّل يرفض الطلب برسالة واضحة (translateAuthError). */
+const TURNSTILE_SITE_KEY = '0x4AAAAAAGia4xu90VdiAoOF';
+const TURNSTILE_SCRIPT_URL = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+const captchaWidgets = {}; /* containerId → { id, token, failed, waiters:[] } */
+let turnstileLoading = null;
+function loadTurnstile(){
+  if(window.turnstile) return Promise.resolve(window.turnstile);
+  if(turnstileLoading) return turnstileLoading;
+  turnstileLoading = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = TURNSTILE_SCRIPT_URL;
+    s.async = true;
+    s.onload = () => window.turnstile ? resolve(window.turnstile) : reject(new Error('turnstile'));
+    s.onerror = () => { turnstileLoading = null; s.remove(); reject(new Error('turnstile')); };
+    document.head.appendChild(s);
+  });
+  return turnstileLoading;
+}
+function captchaSettle(w){
+  const ws = w.waiters; w.waiters = [];
+  ws.forEach(fn => fn());
+}
+/* يرسم المربع داخل الحاوية مرة واحدة (استدعاؤه أكثر من مرة آمن) */
+async function ensureCaptcha(containerId){
+  const el = document.getElementById(containerId);
+  if(!el) return null;
+  let w = captchaWidgets[containerId];
+  if(w && w.id != null) return w;
+  if(!w) w = captchaWidgets[containerId] = { id: null, token: null, failed: false, waiters: [], rendering: null };
+  if(w.rendering) return w.rendering;
+  w.rendering = (async () => {
+    try{
+      const ts = await loadTurnstile();
+      w.failed = false;
+      w.id = ts.render(el, {
+        sitekey: TURNSTILE_SITE_KEY,
+        language: 'ar',
+        appearance: 'interaction-only', /* لا يظهر إلا لو احتاج المعلم يضغط */
+        callback: (token) => { w.token = token; w.failed = false; captchaSettle(w); },
+        'expired-callback': () => { w.token = null; },
+        'error-callback': () => { w.token = null; w.failed = true; captchaSettle(w); return true; }
+      });
+    } catch(e){ w.failed = true; captchaSettle(w); }
+    w.rendering = null;
+    return w;
+  })();
+  return w.rendering;
+}
+/* يعيد رمزًا صالحًا أو undefined (المربع غير متاح) — ينتظر حتى يكمل المعلم التحقق إن لزم */
+async function getCaptchaToken(containerId, maxWaitMs){
+  const w = await ensureCaptcha(containerId);
+  if(!w) return undefined;
+  if(w.token) return w.token;
+  if(w.failed) return undefined;
+  await new Promise(resolve => {
+    const t = setTimeout(done, maxWaitMs || 30000);
+    function done(){ clearTimeout(t); resolve(); }
+    w.waiters.push(done);
+  });
+  return w.token || undefined;
+}
+function resetCaptcha(containerId){
+  const w = captchaWidgets[containerId];
+  if(!w) return;
+  w.token = null;
+  w.failed = false;
+  if(w.id != null && window.turnstile){ try{ window.turnstile.reset(w.id); } catch(e){} }
+}
+function isCaptchaError(msg){
+  return /captcha/i.test(msg || '');
+}
+
 /* ============ تبديل تبويبات تسجيل الدخول/حساب جديد ============ */
 let authMode = 'login';
 function switchAuthTab(mode){
@@ -270,10 +346,14 @@ async function handleAuthSubmit(){
   hideAuthMsg();
 
   try{
-    if(authMode === 'signup'){
+    /* نثبّت الوضع قبل انتظار التحقق: لو بدّل المعلم التبويب أثناء الانتظار لا ننفّذ عملية غير التي ضغطها
+       (مثلًا إنشاء حساب تخطّى فحوص الاسم والشروط لأنها فُحصت بوضع «دخول») */
+    const mode = authMode;
+    const captchaToken = await getCaptchaToken('authCaptcha');
+    if(mode === 'signup'){
       const { data, error } = await sb.auth.signUp({
         email, password,
-        options: { data: { full_name: name } }
+        options: { data: { full_name: name }, captchaToken }
       });
       if(error) throw error;
       if(data.session){
@@ -304,7 +384,7 @@ async function handleAuthSubmit(){
         }
       } catch(e){ /* لو تعذّر الفحص (مثلًا قبل تشغيل سكربت SQL)، نكمل بدون حظر */ }
 
-      const { data, error } = await sb.auth.signInWithPassword({ email, password });
+      const { data, error } = await sb.auth.signInWithPassword({ email, password, options: { captchaToken } });
 
       /* تسجيل نتيجة المحاولة بصمت (نجاح أو فشل) — لا يؤثر على تجربة المستخدم */
       try{ sb.rpc('record_login_attempt', { p_email: email, p_success: !error }); } catch(e){}
@@ -315,6 +395,7 @@ async function handleAuthSubmit(){
   } catch(err){
     showAuthMsg(translateAuthError(err.message), 'error');
   } finally {
+    resetCaptcha('authCaptcha'); /* الرمز لا يصلح إلا مرة واحدة */
     btn.disabled = false;
   }
 }
@@ -325,6 +406,7 @@ function translateAuthError(msg){
   if(msg.includes('User already registered')) return 'هذا البريد مسجّل مسبقًا، جرّب تسجيل الدخول بدلًا من إنشاء حساب.';
   if(msg.includes('Email not confirmed')) return 'يجب تأكيد بريدك الإلكتروني أولًا قبل تسجيل الدخول.';
   if(msg.includes('Password should be at least')) return 'كلمة المرور يجب أن تكون 6 أحرف على الأقل.';
+  if(isCaptchaError(msg)) return 'تعذّر التحقق من أنك لست روبوتًا. انتظر لحظة ثم حاول مرة أخرى، وتأكد من اتصالك بالإنترنت.';
   return msg;
 }
 
@@ -669,6 +751,7 @@ async function handleLogout(){
   myRecords = []; myRecordsOwner = null; /* شواهد الحساب الخارج لا تظهر لمن يدخل بعده */
   document.getElementById('appView').style.display = 'none';
   document.getElementById('authView').style.display = 'block';
+  ensureCaptcha('authCaptcha');
   document.getElementById('authEmail').value = '';
   document.getElementById('authPassword').value = '';
   document.getElementById('authPassword2').value = '';
@@ -708,6 +791,7 @@ function checkExistingSession(){
     } else {
       endBoot(); /* لا جلسة صالحة: شاشة الدخول */
       applySignupLink();
+      ensureCaptcha('authCaptcha'); /* نجهّز التحقق مبكرًا كي لا ينتظر المعلم عند الضغط على «دخول» */
     }
   })();
 }
@@ -737,21 +821,29 @@ async function signInWithGoogle(){
   }
 }
 
+let forgotPasswordBusy = false;
 async function forgotPassword(){
+  if(forgotPasswordBusy) return;
   let email = document.getElementById('authEmail').value.trim();
   if(!email){
     email = prompt('اكتب بريدك الإلكتروني لإرسال رابط استعادة كلمة المرور:');
     if(!email) return;
     email = email.trim();
   }
+  forgotPasswordBusy = true;
   try{
+    const captchaToken = await getCaptchaToken('authCaptcha');
     const { error } = await sb.auth.resetPasswordForEmail(email, {
-      redirectTo: window.location.href.split('#')[0].split('?')[0]
+      redirectTo: window.location.href.split('#')[0].split('?')[0],
+      captchaToken
     });
     if(error) throw error;
     showAuthMsg('تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني. افتح البريد واضغط الرابط.', 'ok');
   } catch(err){
     showAuthMsg(translateAuthError(err.message), 'error');
+  } finally {
+    resetCaptcha('authCaptcha');
+    forgotPasswordBusy = false;
   }
 }
 
