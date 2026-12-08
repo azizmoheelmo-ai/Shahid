@@ -52,6 +52,12 @@ const REPORT_DX_KEY = 'shahid_report_dx';
 function reportDxOn(){ try{ return localStorage.getItem(REPORT_DX_KEY) !== 'without'; } catch(e){ return true; } }
 function setReportDx(on){ try{ localStorage.setItem(REPORT_DX_KEY, on ? 'with' : 'without'); } catch(e){ /* بلا حفظ */ } }
 
+/* خيار «مع ما أرسله الطالب من صفحته» (المرحلة 2-د): تفضيل الجهاز، الأصل بدونه — قرار المعلم وحده،
+   ويخص النسخة التحليلية فقط (تقييمه لنفسه، اتفاقه على المتابعة، حلول الواجبات المرفوعة؛ لا الرسائل أبدًا) */
+const REPORT_PORTAL_KEY = 'shahid_report_portal';
+function reportPortalOn(){ try{ return localStorage.getItem(REPORT_PORTAL_KEY) === 'with'; } catch(e){ return false; } }
+function setReportPortal(on){ try{ localStorage.setItem(REPORT_PORTAL_KEY, on ? 'with' : 'without'); } catch(e){ /* بلا حفظ */ } }
+
 function gradeReportPrefsNow(){
   return normalizeReportPrefs(typeof appFeatures !== 'undefined' && appFeatures && appFeatures.reportPrefs) || gradeReportDefaultCopy();
 }

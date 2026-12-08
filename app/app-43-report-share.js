@@ -73,6 +73,7 @@ function openReportShare(studentId, who){
   if(!phone){ showToast('أضف رقم ' + (who === 'student' ? 'الطالب' : 'ولي الأمر') + ' أولًا', 'error'); return; }
   const token = ++reportShareToken;
   const dxOn = typeof reportDxOn === 'function' ? reportDxOn() : true;
+  const portalOn = typeof reportPortalOn === 'function' && reportPortalOn();
   showInfoModal(`<div id="reportShareBody" data-token="${token}" style="text-align:right;">
     <h3 style="margin:0 0 4px;font-size:15px;color:var(--navy);">إرسال تقرير ${escapeHtml(st.full_name)} إلى ${who === 'student' ? 'الطالب' : 'ولي الأمر'}</h3>
     <div dir="ltr" style="text-align:right;font-size:12px;color:var(--muted);margin-bottom:8px;">إلى: ${escapeHtml(phoneDisplay(phone))}</div>
@@ -82,6 +83,7 @@ function openReportShare(studentId, who){
         <label class="crm-ct-pick"><input type="radio" name="rsVer" value="analytical" onchange="paintReportShareOpts()"><span>النسخة التحليلية (كل ما يخص الطالب)</span></label>
       </div>
       <label id="rsDxWrap" class="crm-ga-chk" style="display:none;"><input type="checkbox" id="rsDx"${dxOn ? ' checked' : ''} onchange="if(typeof setReportDx === 'function') setReportDx(this.checked)"> مع التشخيص والتوصيات</label>
+      <label id="rsPortalWrap" class="crm-ga-chk" style="display:none;"><input type="checkbox" id="rsPortal"${portalOn ? ' checked' : ''} onchange="if(typeof setReportPortal === 'function') setReportPortal(this.checked)"> مع ما أرسله الطالب من صفحته</label>
       <label class="crm-field-label" style="margin-top:8px;">ينتهي الرابط بعد</label>
       <select class="goal-input" id="rsDays" style="margin-bottom:8px;">${REPORT_SHARE_DAYS.map(d => `<option value="${d}"${d === REPORT_SHARE_DEFAULT_DAYS ? ' selected' : ''}>${d} أيام</option>`).join('')}</select>
       <p style="font-size:11.5px;color:var(--muted);margin:0 0 10px;line-height:1.7;">يُرفع التقرير مؤقتًا ويصل ولي الأمر رابطًا؛ من يملك الرابط يفتحه حتى ينتهي ثم يُحذف الملف. لا يُرسل شيء حتى تضغط إرسال في واتساب.</p>
@@ -95,7 +97,10 @@ function openReportShare(studentId, who){
 function paintReportShareOpts(){
   const ver = document.querySelector ? document.querySelector('input[name="rsVer"]:checked') : null;
   const wrap = document.getElementById('rsDxWrap');
-  if(wrap) wrap.style.display = ver && ver.value === 'analytical' ? 'flex' : 'none';
+  const on = ver && ver.value === 'analytical' ? 'flex' : 'none';
+  if(wrap) wrap.style.display = on;
+  const pw = document.getElementById('rsPortalWrap');
+  if(pw) pw.style.display = on;
 }
 
 /* السباق: النافذة قد تُغلق أو تُستبدل أثناء التجهيز الطويل */
@@ -124,6 +129,7 @@ async function buildReportShare(studentId, who, token){
   const verEl = document.querySelector('input[name="rsVer"]:checked');
   const version = verEl && verEl.value === 'analytical' ? 'analytical' : 'grades';
   const noDx = version === 'analytical' ? !((document.getElementById('rsDx') || {}).checked) : false;
+  const portal = version === 'analytical' && !!(document.getElementById('rsPortal') || {}).checked;
   const days = Math.max(1, Math.min(14, Number((document.getElementById('rsDays') || {}).value) || REPORT_SHARE_DEFAULT_DAYS));
   const uid = currentUser.id;
   const btn = document.getElementById('rsGoBtn');
@@ -132,7 +138,7 @@ async function buildReportShare(studentId, who, token){
   let path = null, uploaded = false;
   try{
     await reportShareStage(token, 'جارٍ قراءة بيانات الطالب…');
-    const out = await srBuildReport(studentId, version, version === 'grades' && who === 'guardian' ? 'ولي الأمر' : null, { noDx });
+    const out = await srBuildReport(studentId, version, version === 'grades' && who === 'guardian' ? 'ولي الأمر' : null, { noDx, portal });
     if(!out || !out.html) throw new Error('تعذّر بناء التقرير');
     await reportShareStage(token, 'جارٍ تحويل التقرير إلى PDF…');
     const blob = await reportSharePdfBlob(out.html);
