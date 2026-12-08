@@ -262,7 +262,7 @@ function portalStudentInteractHtml(st, s){
   const on = PI_UI_FEATURES.filter(([f]) => flags[f]).map(x => x[2]);
   return `<div class="sp-int"><small>${on.length ? 'مسموح له: ' + on.join('، ') : 'لا تفاعل مسموح'}${own.length ? ' · استثناء: ' + own.join('، ') : ''}</small>
     ${piSelfPills(it.selfWeek && it.selfWeek.get(s.id))}
-    ${it.hwPending && it.hwPending.get(s.id) ? `<span class="tlx-pill is-new">واجب للمراجعة (${it.hwPending.get(s.id)})</span>` : ''}
+    ${it.hwPending && it.hwPending.get(s.id) ? `<span class="tlx-pill is-blue">واجب للمراجعة (${it.hwPending.get(s.id)})</span>` : ''}
     ${ag ? `<span class="tlx-pill ${ag === 'agreed' ? 'is-ok' : 'is-gold'}">${ag === 'agreed' ? 'اتفق من صفحته' : 'يريد الحديث معك'}</span>` : ''}
     ${n ? `<span class="tlx-pill is-new">${piNewText(n)}</span>` : ''}
     ${hasAcc && id ? `<button type="button" class="tlx-crumb sp-chat" ${blocked ? 'disabled' : ''} onclick="openPortalThread('${id}', '${sec}')">المحادثة ‹</button>` : ''}</div>`;
@@ -413,7 +413,9 @@ async function piShowThread(studentId){
 }
 
 /* ============ واجباته المرفوعة (المرحلة 2-ج) ============ */
-const PI_HW_REVIEW = { pending: 'بانتظار مراجعتك', accepted: 'مقبول', returned: 'أعدته له' };
+const PI_HW_REVIEW = { pending: 'بانتظار مراجعتك', accepted: 'مقبول', returned: 'أعدته للتصحيح' };
+/* يوم الرفع بتوقيت الرياض (موعد الواجب تاريخ بلا وقت) */
+const piRiyadhDay = iso => { const t = Date.parse(String(iso || '')); return isFinite(t) ? new Date(t + 3 * 3600000).toISOString().slice(0, 10) : ''; };
 
 /* آخر ملفات الطالب بعناوين واجباتها — مصفّاة بالمعلم والطالب. قبل تحديث القاعدة لا جدول: قائمة فارغة. */
 async function piLoadHwFiles(uid, studentId){
@@ -437,7 +439,7 @@ function piHwHtml(st){
   return `<div class="tlx-sec">واجباته المرفوعة</div>` + files.map(f => {
     const id = piId(f.id);
     if(!id) return '';
-    const late = f.hw && String(f.created_at).slice(0, 10) > f.hw.due_date;
+    const late = f.hw && piRiyadhDay(f.created_at) > f.hw.due_date;
     return `<div class="tlx-ans"><div class="tlx-ans-top"><span>${escapeHtml(f.hw ? f.hw.title : 'واجب')}</span>
         <span class="tlx-pill ${f.review_status === 'accepted' ? 'is-ok' : (f.review_status === 'returned' ? 'is-gold' : 'is-new')}">${escapeHtml(PI_HW_REVIEW[f.review_status] || '')}</span></div>
       <small>${f.mime === 'application/pdf' ? 'PDF' : 'صورة'} · ${escapeHtml(piTime(f.created_at))}${late ? ' · بعد الموعد' : ''}</small>
@@ -448,7 +450,7 @@ function piHwHtml(st){
         <button type="button" class="${f.review_status === 'accepted' ? 'is-on' : ''}" ${dis ? 'disabled' : ''} onclick="piHwReview('${id}', 'accepted')">مقبول</button>
         <button type="button" class="${f.review_status === 'returned' ? 'is-on' : ''}" ${dis ? 'disabled' : ''} onclick="piHwReview('${id}', 'returned')">أعده بملاحظة</button>
       </div>
-      <textarea id="piFb-${id}" class="tlx-inp pi-inp" maxlength="1000" placeholder="ملاحظة للطالب تظهر في صفحته (لازمة عند الإعادة)" ${dis ? 'disabled' : ''}>${escapeHtml((st.hwDrafts && st.hwDrafts[id]) || f.feedback || '')}</textarea>
+      ${f.review_status === 'accepted' && !(st.hwDrafts && st.hwDrafts[id]) && !(st.hwOpen && st.hwOpen.has(id)) ? '' : `<textarea id="piFb-${id}" class="tlx-inp pi-inp" maxlength="1000" placeholder="ملاحظة للطالب تظهر في صفحته (لازمة عند الإعادة)" ${dis ? 'disabled' : ''}>${escapeHtml((st.hwDrafts && st.hwDrafts[id]) || f.feedback || '')}</textarea>`}
     </div>`;
   }).join('');
 }
@@ -469,6 +471,10 @@ async function piHwReview(fileId, status){
   const st = piState;
   if(!st || !currentUser || st.hwBusy || st.sending || st.permBusy || !piId(fileId) || !PI_HW_REVIEW[status]) return;
   const box = document.getElementById('piFb-' + fileId);
+  if(!box && status === 'returned'){ /* ملف مقبول: مربع الملاحظة مطويّ — يُفتح أولًا */
+    st.hwOpen = st.hwOpen || new Set(); st.hwOpen.add(fileId); piRender();
+    showToast('اكتب للطالب سبب الإعادة ثم اضغط «أعده بملاحظة»', 'ok'); return;
+  }
   const fb = String((box && box.value) || '').trim().slice(0, 1000);
   if(status === 'returned' && !fb){ showToast('اكتب للطالب سبب الإعادة أولًا', 'error'); return; }
   const uid = currentUser.id, sid = st.studentId;

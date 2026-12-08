@@ -2488,29 +2488,40 @@ end $b$;
 revoke execute on function public.portal_student_homework(uuid, integer) from public, anon, authenticated;
 grant execute on function public.portal_student_homework(uuid, integer) to service_role;
 
--- الخادم فقط: قبل الرفع — هل يحق له رفع ملف لهذا الواجب؟ يعيد مسار الملف (مجلد المعلم/الطالب/معرّف جديد).
--- الحد: 3 ملفات لكل واجب، و15 ملفًا في اليوم.
-create or replace function public.portal_homework_begin(p_account uuid, p_sv integer, p_homework uuid, p_mime text, p_size integer)
-returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
-declare a public.student_portal_accounts; v_ext text; v_id uuid := gen_random_uuid();
+-- داخلي (بلا صلاحية لأحد): هل يحق لهذا الحساب رفع ملف لهذا الواجب الآن؟ ok | off | bad | closed | limit
+-- الحد: 3 ملفات لكل واجب (لا يُحسب ما أعاده المعلم للتصحيح)، و15 ملفًا في اليوم.
+create or replace function public.portal_homework_check(a public.student_portal_accounts, p_homework uuid, p_mime text, p_size integer)
+returns text language plpgsql stable security definer set search_path = '' as $b$
 begin
-  a := public.portal_session_account(p_account, p_sv);
-  if a.id is null then return jsonb_build_object('status', 'gone'); end if;
-  if not coalesce((public.portal_feature_flags(a.teacher_id, a.student_id)->>'homework')::boolean, false) then
-    return jsonb_build_object('status', 'off');
-  end if;
-  v_ext := case p_mime when 'image/jpeg' then 'jpg' when 'image/png' then 'png' when 'image/webp' then 'webp' when 'application/pdf' then 'pdf' end;
-  if v_ext is null or p_size is null or p_size < 1 or p_size > 4194304 then return jsonb_build_object('status', 'bad'); end if;
+  if not coalesce((public.portal_feature_flags(a.teacher_id, a.student_id)->>'homework')::boolean, false) then return 'off'; end if;
+  if p_mime is null or p_mime not in ('image/jpeg', 'image/png', 'image/webp', 'application/pdf') or p_size is null or p_size < 1 or p_size > 4194304 then return 'bad'; end if;
   if not exists (select 1 from public.classroom_homework h join public.classroom_students s on s.id = a.student_id and s.teacher_id = a.teacher_id
       where h.id = p_homework and h.teacher_id = a.teacher_id and h.section_id = s.section_id
         and h.due_date >= (now() at time zone 'Asia/Riyadh')::date - 14) then
-    return jsonb_build_object('status', 'closed');
+    return 'closed';
   end if;
-  if (select count(*) from public.student_portal_homework_files f where f.teacher_id = a.teacher_id and f.student_id = a.student_id and f.homework_id = p_homework) >= 3
+  if (select count(*) from public.student_portal_homework_files f where f.teacher_id = a.teacher_id and f.student_id = a.student_id and f.homework_id = p_homework and f.review_status <> 'returned') >= 3
      or (select count(*) from public.student_portal_homework_files f where f.teacher_id = a.teacher_id and f.student_id = a.student_id and f.created_at > now() - interval '1 day') >= 15 then
-    return jsonb_build_object('status', 'limit');
+    return 'limit';
   end if;
-  return jsonb_build_object('status', 'ok', 'path', a.teacher_id::text || '/' || a.student_id::text || '/' || v_id::text || '.' || v_ext);
+  return 'ok';
+end $b$;
+revoke execute on function public.portal_homework_check(public.student_portal_accounts, uuid, text, integer) from public, anon, authenticated;
+
+-- الخادم فقط: قبل الرفع — يعيد مسار الملف (مجلد المعلم/الطالب/معرّف جديد) ويسجّله «معلّقًا» في قائمة المسح:
+-- لو انقطع الطلب بين الرفع والتسجيل لا يبقى ملف بلا أثر (يُمسح بعد مدته)؛ والتسجيل (attach) يرفعه من القائمة.
+create or replace function public.portal_homework_begin(p_account uuid, p_sv integer, p_homework uuid, p_mime text, p_size integer)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare a public.student_portal_accounts; v_st text; v_path text;
+begin
+  a := public.portal_session_account(p_account, p_sv);
+  if a.id is null then return jsonb_build_object('status', 'gone'); end if;
+  v_st := public.portal_homework_check(a, p_homework, p_mime, p_size);
+  if v_st <> 'ok' then return jsonb_build_object('status', v_st); end if;
+  v_path := a.teacher_id::text || '/' || a.student_id::text || '/' || gen_random_uuid()::text || '.'
+    || case p_mime when 'image/jpeg' then 'jpg' when 'image/png' then 'png' when 'image/webp' then 'webp' else 'pdf' end;
+  insert into public.student_portal_homework_orphans (object_path, teacher_id) values (v_path, a.teacher_id) on conflict (object_path) do nothing;
+  return jsonb_build_object('status', 'ok', 'path', v_path);
 end $b$;
 revoke execute on function public.portal_homework_begin(uuid, integer, uuid, text, integer) from public, anon, authenticated;
 grant execute on function public.portal_homework_begin(uuid, integer, uuid, text, integer) to service_role;
@@ -2518,15 +2529,16 @@ grant execute on function public.portal_homework_begin(uuid, integer, uuid, text
 -- الخادم فقط: بعد رفع الملف — يسجّله بنفس الفحوص (بقفل صف الحساب كي لا يتجاوز طلبان معًا الحد). غير ok = يمسح الخادم الملف.
 create or replace function public.portal_homework_attach(p_account uuid, p_sv integer, p_homework uuid, p_path text, p_mime text, p_size integer, p_note text)
 returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
-declare a public.student_portal_accounts; v_chk jsonb; v_note text;
+declare a public.student_portal_accounts; v_st text; v_note text;
 begin
   a := public.portal_session_account(p_account, p_sv);
   if a.id is null then return jsonb_build_object('status', 'gone'); end if;
   perform 1 from public.student_portal_accounts x where x.id = a.id for update;
-  v_chk := public.portal_homework_begin(p_account, p_sv, p_homework, p_mime, p_size);
-  if v_chk->>'status' <> 'ok' then return v_chk; end if;
+  v_st := public.portal_homework_check(a, p_homework, p_mime, p_size);
+  if v_st <> 'ok' then return jsonb_build_object('status', v_st); end if;
   if p_path is null or split_part(p_path, '/', 1) <> a.teacher_id::text or split_part(p_path, '/', 2) <> a.student_id::text
-     or p_path !~ '^[0-9a-f-]{36}/[0-9a-f-]{36}/[0-9a-f-]{36}[.](jpg|png|webp|pdf)$' then
+     or p_path !~ '^[0-9a-f-]{36}/[0-9a-f-]{36}/[0-9a-f-]{36}[.](jpg|png|webp|pdf)$'
+     or not exists (select 1 from public.student_portal_homework_orphans o where o.object_path = p_path and o.teacher_id = a.teacher_id) then
     return jsonb_build_object('status', 'bad');
   end if;
   v_note := nullif(btrim(regexp_replace(replace(coalesce(p_note, ''), chr(13), ''),
@@ -2534,6 +2546,7 @@ begin
   if char_length(coalesce(v_note, '')) > 300 then return jsonb_build_object('status', 'bad'); end if;
   insert into public.student_portal_homework_files (teacher_id, student_id, homework_id, object_path, mime, size_bytes, note)
     values (a.teacher_id, a.student_id, p_homework, p_path, p_mime, p_size, v_note);
+  delete from public.student_portal_homework_orphans o where o.object_path = p_path;
   return jsonb_build_object('status', 'ok');
 end $b$;
 revoke execute on function public.portal_homework_attach(uuid, integer, uuid, text, text, integer, text) from public, anon, authenticated;

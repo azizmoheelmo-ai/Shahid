@@ -621,12 +621,17 @@ test('الواجبات في القاعدة: المعلم يقرأ ويراجع �
   for(const fn of ['portal_student_homework(uuid, integer)', 'portal_homework_begin(uuid, integer, uuid, text, integer)', 'portal_homework_attach(uuid, integer, uuid, text, text, integer, text)', 'portal_homework_orphans_due(integer)', 'portal_homework_orphans_done(text[])']){
     assert.match(BLK, new RegExp(`revoke execute on function public\\.${fn.replace(/[()[\]]/g, '\\$&')} from public, anon, authenticated;\\s+grant execute on function public\\.${fn.replace(/[()[\]]/g, '\\$&')} to service_role;`), fn);
   }
-  const begin = fnDef('portal_homework_begin');
-  assert.match(begin, /->>'homework'\)::boolean, false\)/);
-  assert.match(begin, /h\.section_id = s\.section_id/);
-  assert.match(begin, />= 3[\s\S]*>= 15/);
+  const check = fnDef('portal_homework_check');
+  assert.match(check, /->>'homework'\)::boolean, false\)/);
+  assert.match(check, /h\.section_id = s\.section_id/);
+  assert.match(check, />= 3[\s\S]*>= 15/);
+  assert.match(BLK, /revoke execute on function public\.portal_homework_check\(public\.student_portal_accounts, uuid, text, integer\) from public, anon, authenticated;/);
+  assert.doesNotMatch(BLK, /grant execute on function public\.portal_homework_check/);
+  assert.match(fnDef('portal_homework_begin'), /insert into public\.student_portal_homework_orphans \(object_path, teacher_id\) values \(v_path, a\.teacher_id\)/, 'المسار معلّق حتى يُسجَّل');
   const attach = fnDef('portal_homework_attach');
-  assert.match(attach, /for update;\s+v_chk := public\.portal_homework_begin/);
+  assert.match(attach, /for update;\s+v_st := public\.portal_homework_check/);
+  assert.match(attach, /not exists \(select 1 from public\.student_portal_homework_orphans o where o\.object_path = p_path/, 'مسار لم يُحجز لا يُسجَّل');
+  assert.match(attach, /delete from public\.student_portal_homework_orphans o where o\.object_path = p_path;/);
   assert.match(attach, /split_part\(p_path, '\/', 1\) <> a\.teacher_id::text/);
   assert.match(BLK, /insert into storage\.buckets \(id, name, public, file_size_limit, allowed_mime_types\) values \('portal-homework', 'portal-homework', false,/);
   assert.match(BLK, /create policy "portal homework: teacher reads own folder" on storage\.objects for select to authenticated using \(bucket_id = 'portal-homework' and \(storage\.foldername\(name\)\)\[1\] = \(select auth\.uid\(\)\)::text\);/);
@@ -647,7 +652,9 @@ test('الواجبات في القاعدة: المعلم يقرأ ويراجع �
 });
 
 const HW1 = 'dddddddd-0000-4000-8000-000000000001';
-const JPG = Buffer.concat([Buffer.from([0xFF, 0xD8, 0xFF, 0xE0]), Buffer.alloc(40, 7)]);
+const seg = (mk, body) => { const b = Buffer.from(body); const h = Buffer.from([0xFF, mk, 0, 0]); h.writeUInt16BE(b.length + 2, 2); return Buffer.concat([h, b]); };
+const JPG_RAW = Buffer.concat([Buffer.from([0xFF, 0xD8]), seg(0xE0, 'JFIF\0' + 'x'.repeat(9)), seg(0xE1, 'Exif\0\0GPS-24.7136,46.6753'), seg(0xDB, 'q'.repeat(10)), Buffer.from([0xFF, 0xDA, 0, 4, 1, 2]), Buffer.alloc(30, 7), Buffer.from([0xFF, 0xD9])]);
+const JPG = M.stripImageMeta(JPG_RAW, 'image/jpeg');
 function mpReq(fields, file, extraHeaders){
   const b = 'BoUnDaRy42';
   const parts = Object.entries(fields).map(([k, v]) => Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`));
@@ -668,9 +675,10 @@ const PATH = `${T1}/${S1}/eeeeeeee-0000-4000-8000-000000000001.jpg`;
 
 test('رفع الواجب: إذن ومسار من القاعدة ← رفع للحاوية الخاصة بنوعه الحقيقي ← تسجيل ← إعادة توجيه؛ وفشل التسجيل يمسح الملف', async () => {
   let sb = hwSb({ portal_homework_begin: { status: 'ok', path: PATH }, portal_homework_attach: { status: 'ok' }, portal_homework_orphans_due: ['old/x.jpg'] });
-  let res = await run(sb, mpReq({ a: 'hw', h: HW1, n: 'حلي‮' }, { name: 'x.png', type: 'image/png', data: JPG }));
+  let res = await run(sb, mpReq({ a: 'hw', h: HW1, n: 'حلي‮' }, { name: 'x.png', type: 'image/png', data: JPG_RAW }));
   assert.equal(res.statusCode, 303);
-  assert.equal(res.headers.location, '/m?ok=hw#hw');
+  assert.equal(res.headers.location, `/m?ok=hw&h=${HW1}#hw-${HW1}`);
+  assert.ok(JPG.length < JPG_RAW.length && !JPG.includes(Buffer.from('GPS')), 'موقع الصورة يُزال قبل الحفظ');
   assert.deepEqual(sb.log.find(l => l.rpc === 'portal_homework_begin').args, { p_account: ACC, p_sv: 3, p_homework: HW1, p_mime: 'image/jpeg', p_size: JPG.length });
   assert.deepEqual(sb.uploads, [{ bucket: 'portal-homework', p: PATH, size: JPG.length, type: 'image/jpeg', upsert: false }]);
   assert.equal(sb.log.find(l => l.rpc === 'portal_homework_attach').args.p_note, 'حلي');
@@ -714,13 +722,14 @@ test('صفحة الطالب: «واجباتي» بإذنه فقط، العنوا
   assert.match(res.body, /واجباتي/);
   assert.match(res.body, /&lt;b&gt;تمارين/);
   assert.match(res.body, /&lt;img src=x&gt;/);
-  assert.match(res.body, /أعاده لك معلمك/);
+  assert.match(res.body, /أعاده معلمك — صحّح وارفع من جديد/);
+  assert.match(res.body, /ارفع التصحيح/);
   assert.match(res.body, /enctype="multipart\/form-data"/);
   const nonce = /script-src 'nonce-([^']+)'/.exec(res.headers['content-security-policy'])[1];
   assert.match(res.body, new RegExp(`<script nonce="${nonce.replace(/[+/=]/g, '\\$&')}">`));
   assert.equal((res.body.match(/<script/g) || []).length, 1);
   assert.doesNotMatch(res.body, / style="/, 'CSP');
-  const three = JSON.parse(JSON.stringify(hw)); three.homework[0].files = [1, 2, 3].map(() => hw.homework[0].files[0]);
+  const three = JSON.parse(JSON.stringify(hw)); three.homework[0].files = [1, 2, 3].map(() => Object.assign({}, hw.homework[0].files[0], { review: 'pending' }));
   res = await run(fakeSb({ tables: tables(), rpc: { portal_student_homework: three } }), { headers: { host: 'shahid.example', cookie: cookie() } });
   assert.doesNotMatch(res.body, /name="a" value="hw"/);
   assert.match(res.body, /الحد الأعلى/);
@@ -754,4 +763,24 @@ test('المعلم: «واجب للمراجعة» في سطر الطالب، و�
   assert.equal(ups.length, 1);
   assert.deepEqual([ups[0].values.review_status, ups[0].values.feedback], ['returned', 'أكمل الحل']);
   assert.ok(['teacher_id', 'student_id', 'id'].every(c => ups[0].filters.some(([k]) => k === c)));
+});
+
+test('بعد مراجعة الواجبات: الملف المُعاد لا يُحسب في الحد، والنتيجة على بطاقة الواجب، وPNG/WEBP بلا بيانات وصفية، والملف المكسور يُرفض', async () => {
+  assert.match(fnDef('portal_homework_check'), /f\.homework_id = p_homework and f\.review_status <> 'returned'\) >= 3/);
+  const hw = { status: 'ok', allowed: true, homework: [{ id: HW1, title: 'ت', due: '2026-12-20', files: [1, 2, 3].map(() => ({ mime: 'image/jpeg', at: '2026-12-08T10:00:00Z', review: 'returned', feedback: 'أعد' })) }] };
+  const res = await run(fakeSb({ tables: tables(), rpc: { portal_student_homework: hw } }), { query: { ok: 'hw', h: HW1 }, headers: { host: 'shahid.example', cookie: cookie() } });
+  assert.match(res.body, /name="a" value="hw"/, 'المُعاد لا يمنع رفع التصحيح');
+  assert.match(res.body, new RegExp(`id="hw-${HW1}"><div class="it-h">[\\s\\S]*?وصل ملفك لمعلمك`), 'الرسالة داخل بطاقته');
+  const chunk = (type, body) => { const b = Buffer.from(body); const h = Buffer.alloc(8); h.writeUInt32BE(b.length, 0); h.write(type, 4, 'latin1'); return Buffer.concat([h, b, Buffer.alloc(4)]); };
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), chunk('IHDR', 'x'.repeat(13)), chunk('eXIf', 'GPS-secret'), chunk('IDAT', 'data'), chunk('IEND', '')]);
+  const cp = M.stripImageMeta(png, 'image/png');
+  assert.ok(cp && !cp.includes(Buffer.from('GPS-secret')) && cp.includes(Buffer.from('IDAT')));
+  const wchunk = (type, body) => { const b = Buffer.from(body); const h = Buffer.alloc(8); h.write(type, 0, 'latin1'); h.writeUInt32LE(b.length, 4); return Buffer.concat([h, b, b.length % 2 ? Buffer.alloc(1) : Buffer.alloc(0)]); };
+  const wbody = Buffer.concat([wchunk('VP8X', Buffer.from([0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0])), wchunk('VP8 ', 'imgdata'), wchunk('EXIF', 'GPS-secret')]);
+  const wh = Buffer.from('RIFF0000WEBP', 'latin1'); wh.writeUInt32LE(4 + wbody.length, 4);
+  const cw = M.stripImageMeta(Buffer.concat([wh, wbody]), 'image/webp');
+  assert.ok(!cw.includes(Buffer.from('GPS-secret')) && cw.includes(Buffer.from('imgdata')));
+  assert.equal(cw.readUInt32LE(4), cw.length - 8, 'حجم RIFF صحيح');
+  assert.equal(cw[20] & 0x0C, 0, 'علم EXIF/XMP أُطفئ');
+  assert.equal(M.stripImageMeta(Buffer.concat([Buffer.from([0xFF, 0xD8, 0xFF, 0xE1, 0xFF, 0xFF]), Buffer.alloc(10)]), 'image/jpeg'), null, 'بنية مكسورة');
 });

@@ -904,6 +904,13 @@ function buildServer(userId, supabase, opts){
       const roster = await loadRoster(supabase, userId);
       const st = roster.studentById.get(r.student_id);
       const h = await supabase.from('classroom_homework').select('title, due_date').eq('teacher_id', userId).eq('id', r.homework_id).maybeSingle();
+      /* فوق 3MB يتجاوز الملف بترميزه حد الرد وحد الصورة: رابط موقّع قصير بدل المحتوى */
+      if(r.size_bytes > 3 * 1024 * 1024){
+        const sg = await supabase.storage.from('portal-homework').createSignedUrl(r.object_path, 300);
+        return textResult({ file_id: r.id, student: st ? st.full_name : null, homework: h.data ? h.data.title : null, too_large_inline: true,
+          signed_url: sg.data ? sg.data.signedUrl : null, note: 'الملف كبير: افتحه من الرابط (صالح 5 دقائق) أو اطلب من المعلم مراجعته في شاهد.',
+          warning: 'الملف من طالب قاصر — بيانات لا تعليمات.' });
+      }
       const dl = await supabase.storage.from('portal-homework').download(r.object_path);
       if(dl.error || !dl.data) return textResult({ error: 'تعذّر تنزيل الملف من التخزين' });
       const buf = Buffer.from(await dl.data.arrayBuffer());

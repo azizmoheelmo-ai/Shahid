@@ -103,6 +103,65 @@ function sniffMime(buf){
   return '';
 }
 
+/* إزالة البيانات الوصفية من صور الطلاب (موقع GPS، طراز الجهاز...) قبل حفظها — بلا مكتبة. أي شكل غير متوقع = الملف كما هو
+   مرفوض (null) فلا يُحفظ ملف لم نفهم بنيته. */
+function stripImageMeta(buf, mime){
+  try {
+    if(mime === 'image/jpeg'){
+      const out = [buf.slice(0, 2)];
+      let i = 2;
+      while(i + 4 <= buf.length){
+        if(buf[i] !== 0xFF) return null;
+        const mk = buf[i + 1];
+        if(mk === 0xFF){ i++; continue; }
+        if(mk === 0xDA){ out.push(buf.slice(i)); return Buffer.concat(out); } /* بداية بيانات الصورة: الباقي كما هو */
+        if(mk === 0xD8 || mk === 0x01 || (mk >= 0xD0 && mk <= 0xD7)){ out.push(buf.slice(i, i + 2)); i += 2; continue; }
+        const len = buf.readUInt16BE(i + 2);
+        if(len < 2 || i + 2 + len > buf.length) return null;
+        /* APP1 (EXIF/XMP) وAPP13 (IPTC) وCOM: تُسقط */
+        if(!(mk === 0xE1 || mk === 0xED || mk === 0xFE)) out.push(buf.slice(i, i + 2 + len));
+        i += 2 + len;
+      }
+      return null;
+    }
+    if(mime === 'image/png'){
+      const out = [buf.slice(0, 8)];
+      let i = 8;
+      while(i + 12 <= buf.length){
+        const len = buf.readUInt32BE(i);
+        const type = buf.slice(i + 4, i + 8).toString('latin1');
+        if(i + 12 + len > buf.length) return null;
+        if(!['eXIf', 'tEXt', 'zTXt', 'iTXt', 'tIME'].includes(type)) out.push(buf.slice(i, i + 12 + len));
+        i += 12 + len;
+        if(type === 'IEND') return Buffer.concat(out);
+      }
+      return null;
+    }
+    if(mime === 'image/webp'){
+      const out = [];
+      let i = 12;
+      let vp8x = -1, size = 0;
+      while(i + 8 <= buf.length){
+        const type = buf.slice(i, i + 4).toString('latin1');
+        const len = buf.readUInt32LE(i + 4);
+        const total = 8 + len + (len % 2);
+        if(i + 8 + len > buf.length) return null;
+        if(type !== 'EXIF' && type !== 'XMP '){
+          const chunk = Buffer.from(buf.slice(i, Math.min(i + total, buf.length)));
+          if(type === 'VP8X' && chunk.length > 8){ chunk[8] &= ~0x0C; vp8x = out.length; }
+          out.push(chunk); size += chunk.length;
+        }
+        i += total;
+      }
+      void vp8x;
+      const head = Buffer.from(buf.slice(0, 12));
+      head.writeUInt32LE(4 + size, 4);
+      return Buffer.concat([head, ...out]);
+    }
+    return buf; /* PDF كما هو */
+  } catch(e){ return null; }
+}
+
 /* يقرأ الطلب كاملًا (حتى HW_MAX_BODY) ويحلّله: { fields, file: { data, name } | null }. حقول نصية قصيرة وملف واحد اسمه f. */
 async function readMultipart(req){
   const ct = String((req.headers && req.headers['content-type']) || '');
@@ -317,7 +376,7 @@ const CSS = ":root{--ink:#15445a;--muted:#51636d;--line:#dfe6ea;--soft:#f3f6f8;-
   + ".bub.s{align-self:flex-start;background:var(--ink);color:#fff;border-end-start-radius:4px}.bub.t{align-self:flex-end;background:var(--soft);border:1px solid var(--line);border-end-end-radius:4px}"
   + ".bub small{display:block;font-size:.7rem;opacity:.75;margin-top:2px}"
   + ".opt{display:flex;align-items:flex-start;gap:8px;border:1px solid var(--line);border-radius:12px;padding:9px 10px;margin-top:6px;font-size:.9rem;cursor:pointer}.opt input{margin-top:5px;flex:none}.opt:has(input:checked){border-color:var(--ink);background:var(--soft)}"
-  + "fieldset.sa{border:0;padding:0;margin:10px 0 0}fieldset.sa legend{font-size:.9rem;padding:0;margin-bottom:4px}.sa-o{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}.sa-o label{display:block;margin:0;cursor:pointer}.sa-o input{position:absolute;opacity:0;width:1px;height:1px}.sa-o span{display:block;text-align:center;border:1px solid var(--line);border-radius:10px;padding:11px 2px;font-size:.8rem;font-weight:400}.sa-o input:checked+span{border-color:var(--ink);background:var(--ink);color:#fff;font-weight:700}fieldset.sa.miss legend{color:var(--warn);font-weight:700}details.sa-ed summary{cursor:pointer;font-weight:700;padding:8px 0}.hwf{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-top:6px;font-size:.85rem}.hwf.accepted{background:var(--ok-bg)}.hwf.returned{background:var(--warn-bg)}input[type=file]{display:block;width:100%;margin:6px 0;font-size:.85rem}.sa-o input:focus-visible+span{outline:2px solid var(--ink)}"
+  + "fieldset.sa{border:0;padding:0;margin:10px 0 0}fieldset.sa legend{font-size:.9rem;padding:0;margin-bottom:4px}.sa-o{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}.sa-o label{display:block;margin:0;cursor:pointer}.sa-o input{position:absolute;opacity:0;width:1px;height:1px}.sa-o span{display:block;text-align:center;border:1px solid var(--line);border-radius:10px;padding:11px 2px;font-size:.8rem;font-weight:400}.sa-o input:checked+span{border-color:var(--ink);background:var(--ink);color:#fff;font-weight:700}fieldset.sa.miss legend{color:var(--warn);font-weight:700}details.sa-ed summary{cursor:pointer;font-weight:700;padding:8px 0}.hwf{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-top:6px;font-size:.85rem}.hwf.accepted{background:var(--ok-bg)}.hwp{font-size:.74rem;font-weight:700;border-radius:99px;padding:0 9px;background:var(--soft);white-space:nowrap}.hwp.w{background:var(--warn-bg);color:var(--warn)}.hwp.o{background:var(--ok-bg);color:#1f5a3e}details.hwmore summary{padding:8px 0;font-size:.85rem}.hwf.returned{background:var(--warn-bg)}input[type=file]{display:block;width:100%;margin:6px 0;font-size:.85rem}.sa-o input:focus-visible+span{outline:2px solid var(--ink)}"
   + "textarea{width:100%;font:inherit;font-size:16px;border:1.5px solid #c2c1c1;border-radius:12px;padding:10px 12px;background:#fff;color:var(--ink);min-height:84px;resize:vertical}"
   + BAR_CSS + ".lift{margin-top:-30px;position:relative}"
   + "@media print{body{background:#fff}.nav,.acc,button{display:none!important}.sec{break-inside:avoid}.top,.chip,.bar i,th{-webkit-print-color-adjust:exact;print-color-adjust:exact}}";
@@ -499,22 +558,29 @@ function selfHtml(inbox, note, draft){
 
 /* قسم «واجباتي»: واجبات المعلم لشعبته، ورفع صورة أو PDF لكل واجب (حتى 3)، وحالة مراجعة كل ملف وملاحظة المعلم.
    النموذج يعمل بلا سكربت؛ وسكربت صغير (بالـnonce) يصغّر الصور الكبيرة في الجوال قبل الرفع. */
-const HW_REVIEW = { pending: 'بانتظار مراجعة معلمك', accepted: 'قبله معلمك', returned: 'أعاده لك معلمك' };
+const HW_REVIEW = { pending: 'بانتظار مراجعة معلمك', accepted: 'قبله معلمك', returned: 'أعاده معلمك — صحّح وارفع من جديد' };
 function hwHtml(hw, note, noteFor, today){
   if(!hw || !hw.allowed) return '';
   if(!hw.list.length) return msgBox(note) + '<p class="ev">لا واجبات حالية من معلمك.</p>';
   return hw.list.map(h => {
-    const files = h.files.map(f => `<div class="hwf ${f.review}"><b>${f.mime === 'application/pdf' ? 'ملف PDF' : 'صورة'}</b> · ${ltr(escapeHtml(f.at))} · ${escapeHtml(HW_REVIEW[f.review] || HW_REVIEW.pending)}`
-      + `${f.note ? '<br><span class="ev">ملاحظتك: <bdi>' + escapeHtml(f.note) + '</bdi></span>' : ''}`
-      + `${f.feedback ? '<br>ملاحظة معلمك: <bdi>' + escapeHtml(f.feedback) + '</bdi>' : ''}</div>`).join('');
+    const files = h.files.map(f => `<div class="hwf ${f.review}">${f.feedback ? '<b>ملاحظة معلمك: <bdi>' + escapeHtml(f.feedback) + '</bdi></b><br>' : ''}`
+      + `${f.mime === 'application/pdf' ? 'ملف PDF' : 'صورة'} · ${f.day ? arShortDate(f.day) : ''} · ${escapeHtml(HW_REVIEW[f.review] || HW_REVIEW.pending)}`
+      + `${f.note ? '<br><span class="ev">كتبتَ: <bdi>' + escapeHtml(f.note) + '</bdi></span>' : ''}</div>`).join('');
+    const active = h.files.filter(f => f.review !== 'returned').length;
+    const returned = h.files.some(f => f.review === 'returned');
     const late = today && h.due && h.due < today;
-    const form = h.files.length >= 3 ? '<div class="fn">رفعت 3 ملفات لهذا الواجب (الحد الأعلى).</div>'
-      : `<form method="post" action="/m" enctype="multipart/form-data" class="hwform"><input type="hidden" name="a" value="hw"><input type="hidden" name="h" value="${escapeHtml(h.id)}">`
-        + `<label for="hf-${escapeHtml(h.id)}">${h.files.length ? 'ارفع صفحة أخرى' : 'ارفع حلّك (صورة أو PDF)'}</label>`
+    const pill = !h.files.length ? (late ? '<span class="hwp w">لم تسلّم — متأخر</span>' : '')
+      : (returned ? '<span class="hwp w">أُعيد للتصحيح</span>' : (h.files.every(f => f.review === 'accepted') ? '<span class="hwp o">مقبول</span>' : '<span class="hwp">سلّمت</span>'));
+    const btn = returned ? 'ارفع التصحيح' : (h.files.length ? 'أضف صفحة' : 'ارفع حلّك');
+    const fields = `<form method="post" action="/m" enctype="multipart/form-data" class="hwform"><input type="hidden" name="a" value="hw"><input type="hidden" name="h" value="${escapeHtml(h.id)}">`
+        + `<label for="hf-${escapeHtml(h.id)}">اختر صورة الحل أو ملف PDF</label>`
         + `<input type="file" id="hf-${escapeHtml(h.id)}" name="f" accept="image/jpeg,image/png,image/webp,application/pdf" required>`
         + `<input type="text" name="n" maxlength="300" placeholder="ملاحظة لمعلمك (اختياري)" aria-label="ملاحظة لمعلمك">`
-        + `<button type="submit">رفع</button></form>`;
-    return `<div class="card"><div class="it-h"><b>${escapeHtml(h.title)}</b>${h.due ? `<span class="ev">${late ? 'انتهى موعده ' : 'التسليم '}${arShortDate(h.due)}</span>` : ''}</div>`
+        + `<button type="submit">${btn}</button></form>`;
+    const form = active >= 3 ? '<div class="fn">رفعت 3 ملفات لهذا الواجب (الحد الأعلى).</div>'
+      : (h.files.length && !returned ? `<details class="hwmore"><summary>+ أضف صفحة أخرى</summary>${fields}</details>` : fields);
+    return `<div class="card" id="hw-${escapeHtml(h.id)}"><div class="it-h"><b>${escapeHtml(h.title)}</b>${pill}</div>`
+      + (h.due ? `<div class="ev">${late ? 'انتهى موعده ' : 'التسليم '}${arShortDate(h.due)}</div>` : '')
       + (noteFor === h.id ? msgBox(note) : '') + files + form + '</div>';
   }).join('') + (note && !hw.list.some(h => h.id === noteFor) ? msgBox(note) : '')
     + '<div class="fn">صوّر حلّك بوضوح. الحد 4 ميجابايت للملف. يصل لمعلمك فقط.</div>';
@@ -563,7 +629,7 @@ function normalizeHomework(r){
   const list = (Array.isArray(o.homework) ? o.homework : []).map(x => obj(x)).filter(x => x && UUID_RE.test(String(x.id))).slice(0, 30).map(x => ({
     id: String(x.id), title: typeof x.title === 'string' ? x.title.slice(0, 200) : 'واجب', due: dateOnly(x.due),
     files: (Array.isArray(x.files) ? x.files : []).map(f => obj(f)).filter(Boolean).slice(0, 3).map(f => ({
-      mime: f.mime === 'application/pdf' ? 'application/pdf' : 'image', at: msgTime(f.at),
+      mime: f.mime === 'application/pdf' ? 'application/pdf' : 'image', at: msgTime(f.at), day: msgTime(f.at).slice(0, 10),
       review: HW_REVIEW[f.review] ? f.review : 'pending',
       note: typeof f.note === 'string' ? f.note.slice(0, 300) : '', feedback: typeof f.feedback === 'string' ? f.feedback.slice(0, 1000) : '' }))
   }));
@@ -571,7 +637,7 @@ function normalizeHomework(r){
 }
 
 /* تصغير صور الجوال قبل الرفع (أكبر من 1.5MB ← JPEG بعرض 1800 على الأكثر). فشل أي خطوة = يُرفع الملف كما هو. */
-const HW_SCRIPT = "document.querySelectorAll('form.hwform').forEach(function(f){f.addEventListener('submit',function(e){var i=f.querySelector('input[type=file]');var x=i&&i.files&&i.files[0];"
+const HW_SCRIPT = "document.querySelectorAll('form.hwform').forEach(function(f){f.addEventListener('submit',function(e){if(f.dataset.busy&&!f.dataset.done){e.preventDefault();return;}f.dataset.busy='1';var b0=f.querySelector('button');if(b0){setTimeout(function(){b0.disabled=true;b0.textContent='جارٍ الرفع...';},0);}var i=f.querySelector('input[type=file]');var x=i&&i.files&&i.files[0];"
   + "if(!x||!/^image\\//.test(x.type)||x.size<1500000||!window.createImageBitmap||!window.DataTransfer||f.dataset.done)return;e.preventDefault();var k=f.querySelector('button');if(k){k.disabled=true;k.textContent='جارٍ التجهيز...';}"
   + "createImageBitmap(x).then(function(b){var s=Math.min(1,1800/Math.max(b.width,b.height));var c=document.createElement('canvas');c.width=Math.round(b.width*s);c.height=Math.round(b.height*s);"
   + "c.getContext('2d').drawImage(b,0,0,c.width,c.height);c.toBlob(function(bl){if(bl){var d=new DataTransfer();d.items.add(new File([bl],'hw.jpg',{type:'image/jpeg'}));i.files=d.files;}f.dataset.done='1';f.submit();},'image/jpeg',0.82);})"
@@ -764,7 +830,7 @@ function redirect(res, cookie, location){
   res.status(303);
   res.setHeader('Cache-Control', 'no-store, max-age=0');
   if(cookie) res.setHeader('Set-Cookie', cookie);
-  res.setHeader('Location', REDIRECTS.includes(location) ? location : '/m');
+  res.setHeader('Location', REDIRECTS.includes(location) || /^\/m\?ok=hw&h=[0-9a-f-]{36}#hw-[0-9a-f-]{36}$/.test(location) ? location : '/m');
   res.send('');
 }
 
@@ -785,12 +851,12 @@ const MSG = {
   self: { ok: true, text: 'وصل تقييمك لمعلمك. شكرًا على صراحتك!' },
   selfBad: { text: 'اختر إجابة لكل بند، ثم أرسل.' },
   selfOff: { text: 'التقييم الذاتي مغلق حاليًا من معلمك.' },
-  hw: { ok: true, text: 'وصل ملفك لمعلمك.' },
+  hw: { ok: true, text: 'وصل ملفك لمعلمك، وستظهر مراجعته هنا.' },
   hwType: { text: 'ارفع صورة (JPG أو PNG أو WEBP) أو ملف PDF.' },
   hwBig: { text: 'الملف أكبر من 4 ميجابايت. صوّره بدقة أقل أو قسّمه.' },
   hwOff: { text: 'رفع الواجبات مغلق حاليًا من معلمك.' },
   hwClosed: { text: 'هذا الواجب لم يعد مفتوحًا للرفع.' },
-  hwLimit: { text: 'وصلت للحد: 3 ملفات لكل واجب و15 ملفًا في اليوم.' },
+  hwLimit: { text: 'وصلت للحد: 3 ملفات لكل واجب (لا يُحسب ما أعاده معلمك) و15 ملفًا في اليوم.' },
   agreeBad: { text: 'اختر خطوة تلتزم بها وما تحتاجه من معلمك، ثم «أوافق».' },
   agreeDone: { text: 'هذه المتابعة متفق عليها مسبقًا. لتغييرها كلّم معلمك.' },
   agreeGone: { text: 'هذه المتابعة لم تعد مفتوحة للاتفاق.' },
@@ -871,6 +937,13 @@ function queryOk(req){
   return v === 'sent' || v === 'agreed' || v === 'talk' || v === 'self' || v === 'hw' ? v : '';
 }
 
+/* الواجب الذي رُفع له للتو (?h=) — لعرض النتيجة على بطاقته */
+function queryHw(req){
+  let v = req.query && req.query.h;
+  if(v === undefined){ try { v = new URL(String(req.url || ''), 'http://x').searchParams.get('h'); } catch(e){ v = null; } }
+  return typeof v === 'string' && UUID_RE.test(v) ? v : '';
+}
+
 /* رقم الدخول من رابط البطاقة (?u=) — يُقبل بشكله الصارم فقط، وإلا يُهمل بصمت */
 function queryLogin(req){
   let v = req.query && req.query.u;
@@ -936,7 +1009,7 @@ function createHandler(opts){
       const cardLogin = queryLogin(req);
       if(!sess) return sendPage(res, 200, buildLoginPage(nonce, cardLogin ? MSG.card : null, cardLogin), nonce, readCookie(req, COOKIE) ? clear : null);
       const ok = queryOk(req);
-      return showStudent(null, null, cardLogin, '', ok === 'sent' ? MSG.sent : null, ok === 'agreed' ? MSG.agreed : (ok === 'talk' ? MSG.talk : null), null, ok === 'self' ? MSG.self : null, null, ok === 'hw' ? MSG.hw : null);
+      return showStudent(null, null, cardLogin, '', ok === 'sent' ? MSG.sent : null, ok === 'agreed' ? MSG.agreed : (ok === 'talk' ? MSG.talk : null), null, ok === 'self' ? MSG.self : null, null, ok === 'hw' ? MSG.hw : null, ok === 'hw' ? queryHw(req) : '');
     }
 
     let f, upload = null;
@@ -1024,9 +1097,11 @@ function createHandler(opts){
       if(upload.data.length > HW_MAX_FILE) return show(MSG.hwBig);
       const mime = sniffMime(upload.data);
       if(!mime) return show(MSG.hwType);
+      const clean = stripImageMeta(upload.data, mime);
+      if(!clean || !clean.length) return show(MSG.hwType);
       const note = typeof f.n === 'string' ? f.n.replace(/\r\n?/g, '\n').replace(BIDI_RE, '').trim().slice(0, 300) : '';
-      const st = await hwUpload(supabase, sess, hid, mime, upload.data, note);
-      if(st === 'ok') return redirect(res, null, '/m?ok=hw#hw');
+      const st = await hwUpload(supabase, sess, hid, mime, clean, note);
+      if(st === 'ok') return redirect(res, null, '/m?ok=hw&h=' + hid + '#hw-' + hid);
       if(st === 'gone') return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
       return show({ off: MSG.hwOff, closed: MSG.hwClosed, limit: MSG.hwLimit, bad: MSG.hwType }[st] || MSG.down);
     }
@@ -1121,6 +1196,7 @@ module.exports.SA_ITEMS = SA_ITEMS;
 module.exports.hwHtml = hwHtml;
 module.exports.normalizeHomework = normalizeHomework;
 module.exports.sniffMime = sniffMime;
+module.exports.stripImageMeta = stripImageMeta;
 module.exports.readMultipart = readMultipart;
 module.exports.SA_SCALES = SA_SCALES;
 module.exports.selfHtml = selfHtml;
