@@ -611,3 +611,147 @@ test('بعد مراجعة التقييم الذاتي: خيارات تناسب �
   assert.match(runInAppContext(app, `saHistoryHtml([{ week_start: '2026-12-06', answers: { c_attend: 4 } }])`), /<span class="tlx-pill ">—<\/span>/, 'بند بلا إجابة لا يُلوَّن');
   assert.equal(runInAppContext(app, `piWeekStart(new Date('2026-12-12T21:30:00Z'))`), '2026-12-13', 'الأحد بتوقيت الرياض ولو كان الجهاز على UTC');
 });
+
+/* ============ المرحلة 2-ج: الواجبات ============ */
+
+test('الواجبات في القاعدة: المعلم يقرأ ويراجع ولا يُنشئ، المسار داخل مجلده وطالبه، والدوال للخادم وحده؛ والحاوية خاصة ومستبعدة من staging', () => {
+  assert.match(BLK, /revoke all on public\.student_portal_homework_files from anon, authenticated;\s+grant select on public\.student_portal_homework_files to authenticated;\s+grant update \(review_status, feedback, reviewed_at\) on public\.student_portal_homework_files to authenticated;/);
+  assert.doesNotMatch(BLK, /on public\.student_portal_homework_files for (insert|delete|all)/);
+  assert.match(BLK, /split_part\(object_path, '\/', 1\) = teacher_id::text and split_part\(object_path, '\/', 2\) = student_id::text/);
+  for(const fn of ['portal_student_homework(uuid, integer)', 'portal_homework_begin(uuid, integer, uuid, text, integer)', 'portal_homework_attach(uuid, integer, uuid, text, text, integer, text)', 'portal_homework_orphans_due(integer)', 'portal_homework_orphans_done(text[])']){
+    assert.match(BLK, new RegExp(`revoke execute on function public\\.${fn.replace(/[()[\]]/g, '\\$&')} from public, anon, authenticated;\\s+grant execute on function public\\.${fn.replace(/[()[\]]/g, '\\$&')} to service_role;`), fn);
+  }
+  const begin = fnDef('portal_homework_begin');
+  assert.match(begin, /->>'homework'\)::boolean, false\)/);
+  assert.match(begin, /h\.section_id = s\.section_id/);
+  assert.match(begin, />= 3[\s\S]*>= 15/);
+  const attach = fnDef('portal_homework_attach');
+  assert.match(attach, /for update;\s+v_chk := public\.portal_homework_begin/);
+  assert.match(attach, /split_part\(p_path, '\/', 1\) <> a\.teacher_id::text/);
+  assert.match(BLK, /insert into storage\.buckets \(id, name, public, file_size_limit, allowed_mime_types\) values \('portal-homework', 'portal-homework', false,/);
+  assert.match(BLK, /create policy "portal homework: teacher reads own folder" on storage\.objects for select to authenticated using \(bucket_id = 'portal-homework' and \(storage\.foldername\(name\)\)\[1\] = \(select auth\.uid\(\)\)::text\);/);
+  assert.doesNotMatch(BLK, /on storage\.objects for (insert|update|delete)[^;]*portal-homework/, 'لا رفع من المتصفح');
+  const stg = runInAppContext(loadApp({}), `buildSchemaSql('staging')`);
+  assert.doesNotMatch(stg, /portal-homework/, 'staging لا يمسّ التخزين المشترك');
+  assert.match(stg, /create table if not exists staging\.student_portal_homework_files/);
+  const restore = SQL.slice(SQL.indexOf('create or replace function public.restore_deleted_item'), SQL.indexOf('revoke execute on function public.restore_deleted_item'));
+  assert.match(restore, /if v_tab = 'student_portal_homework_files' then[\s\S]*portal_hw_digest\(r\.student_id, r\.homework_id, r\.object_path, r\.note, r\.created_at\)[\s\S]*delete from public\.student_portal_homework_orphans/);
+  const t = 'student_portal_homework_files';
+  const dis = SQL.slice(SQL.indexOf('-- فرض «تعطيل الحساب» من القاعدة نفسها'));
+  assert.match(dis.slice(0, dis.indexOf('end loop')), new RegExp(`'${t}'`));
+  assert.match(/function public\.admin_backup_tables\(\)[\s\S]*?\]::text\[\]/.exec(SQL)[0], new RegExp(`'${t}'`));
+  assert.match(fs.readFileSync(path.join(root, 'app', 'app-08-admin.js'), 'utf8'), new RegExp(`sb\\.from\\('${t}'\\)\\.select\\('\\*'\\)\\.eq\\('teacher_id', uid\\)`));
+  const trash = fs.readFileSync(path.join(root, 'app', 'app-32-trash.js'), 'utf8');
+  assert.match(trash, /trashRowsRubric\('student_portal_homework_files', f\)/, 'مع الطالب');
+  assert.match(trash, /trashRowsRubric\('student_portal_homework_files', \[\['eq', 'teacher_id', ownerId\], \['eq', 'homework_id', hwId\]\]\)/, 'مع الواجب');
+});
+
+const HW1 = 'dddddddd-0000-4000-8000-000000000001';
+const JPG = Buffer.concat([Buffer.from([0xFF, 0xD8, 0xFF, 0xE0]), Buffer.alloc(40, 7)]);
+function mpReq(fields, file, extraHeaders){
+  const b = 'BoUnDaRy42';
+  const parts = Object.entries(fields).map(([k, v]) => Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`));
+  if(file) parts.push(Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="f"; filename="${file.name}"\r\nContent-Type: ${file.type}\r\n\r\n`), file.data, Buffer.from('\r\n'));
+  parts.push(Buffer.from(`--${b}--\r\n`));
+  const body = Buffer.concat(parts);
+  return { method: 'POST', body, headers: Object.assign({ host: 'shahid.example', cookie: cookie(), 'content-type': 'multipart/form-data; boundary=' + b, 'content-length': String(body.length) }, extraHeaders || {}) };
+}
+function hwSb(rpc){
+  const sb = fakeSb({ tables: tables(), rpc });
+  sb.uploads = []; sb.removed = [];
+  sb.client.storage = { from: bucket => ({
+    upload: async (p, data, o) => { sb.uploads.push({ bucket, p, size: data.length, type: o.contentType, upsert: o.upsert }); return { data: {}, error: null }; },
+    remove: async ps => { sb.removed.push(...ps); return { data: [], error: null }; } }) };
+  return sb;
+}
+const PATH = `${T1}/${S1}/eeeeeeee-0000-4000-8000-000000000001.jpg`;
+
+test('رفع الواجب: إذن ومسار من القاعدة ← رفع للحاوية الخاصة بنوعه الحقيقي ← تسجيل ← إعادة توجيه؛ وفشل التسجيل يمسح الملف', async () => {
+  let sb = hwSb({ portal_homework_begin: { status: 'ok', path: PATH }, portal_homework_attach: { status: 'ok' }, portal_homework_orphans_due: ['old/x.jpg'] });
+  let res = await run(sb, mpReq({ a: 'hw', h: HW1, n: 'حلي‮' }, { name: 'x.png', type: 'image/png', data: JPG }));
+  assert.equal(res.statusCode, 303);
+  assert.equal(res.headers.location, '/m?ok=hw#hw');
+  assert.deepEqual(sb.log.find(l => l.rpc === 'portal_homework_begin').args, { p_account: ACC, p_sv: 3, p_homework: HW1, p_mime: 'image/jpeg', p_size: JPG.length });
+  assert.deepEqual(sb.uploads, [{ bucket: 'portal-homework', p: PATH, size: JPG.length, type: 'image/jpeg', upsert: false }]);
+  assert.equal(sb.log.find(l => l.rpc === 'portal_homework_attach').args.p_note, 'حلي');
+  assert.deepEqual(sb.removed, ['old/x.jpg'], 'تنظيف ما انتهت مدته');
+  assert.ok(sb.log.find(l => l.rpc === 'portal_homework_orphans_done'));
+
+  sb = hwSb({ portal_homework_begin: { status: 'ok', path: PATH }, portal_homework_attach: { status: 'limit' }, portal_student_inbox: { status: 'ok', features: {}, messages: [] } });
+  res = await run(sb, mpReq({ a: 'hw', h: HW1 }, { name: 'x.jpg', type: 'image/jpeg', data: JPG }));
+  assert.deepEqual(sb.removed, [PATH], 'رُفض بعد الرفع: يُمسح');
+  assert.match(res.body, /وصلت للحد/);
+
+  for(const [data, why] of [[Buffer.from('<html><script>alert(1)</script></html>'), 'HTML باسم صورة'], [Buffer.from('GIF89a' + 'x'.repeat(20)), 'GIF']]){
+    sb = hwSb({ portal_homework_begin: { status: 'ok', path: PATH } });
+    res = await run(sb, mpReq({ a: 'hw', h: HW1 }, { name: 'x.jpg', type: 'image/jpeg', data }));
+    assert.equal(sb.uploads.length, 0, why);
+    assert.equal(sb.log.filter(l => l.rpc === 'portal_homework_begin').length, 0, why);
+    assert.match(res.body, /ارفع صورة/);
+  }
+
+  sb = hwSb({ portal_homework_begin: { status: 'ok', path: '../../etc/x.jpg' } });
+  res = await run(sb, mpReq({ a: 'hw', h: HW1 }, { name: 'x.jpg', type: 'image/jpeg', data: JPG }));
+  assert.equal(sb.uploads.length, 0, 'مسار غريب من القاعدة لا يُرفع إليه');
+
+  sb = hwSb({});
+  res = await run(sb, mpReq({ a: 'hw', h: HW1 }, { name: 'x.jpg', type: 'image/jpeg', data: JPG }, { 'sec-fetch-site': 'cross-site' }));
+  assert.equal(res.statusCode, 403);
+  assert.equal(sb.log.filter(l => l.rpc).length, 0);
+
+  sb = hwSb({});
+  res = await run(sb, mpReq({ a: 'msg', t: 'x' }, null));
+  assert.equal(res.statusCode, 400, 'multipart لغير الواجب مرفوض');
+
+  const big = mpReq({ a: 'hw', h: HW1 }, { name: 'x.jpg', type: 'image/jpeg', data: JPG });
+  big.headers['content-length'] = String(5 * 1024 * 1024);
+  assert.equal((await run(hwSb({}), big)).statusCode, 413);
+});
+
+test('صفحة الطالب: «واجباتي» بإذنه فقط، العنوان والملاحظات مهرَّبة، والرفع حتى 3 ملفات؛ والسكربت بالـnonce وحده', async () => {
+  const hw = { status: 'ok', allowed: true, homework: [{ id: HW1, title: '<b>تمارين</b>', due: '2026-12-20', files: [{ id: 'x', mime: 'image/jpeg', at: '2026-12-08T10:00:00Z', note: '<i>n</i>', review: 'returned', feedback: '<img src=x>' }] }] };
+  let res = await run(fakeSb({ tables: tables(), rpc: { portal_student_homework: hw } }), { headers: { host: 'shahid.example', cookie: cookie() } });
+  assert.match(res.body, /واجباتي/);
+  assert.match(res.body, /&lt;b&gt;تمارين/);
+  assert.match(res.body, /&lt;img src=x&gt;/);
+  assert.match(res.body, /أعاده لك معلمك/);
+  assert.match(res.body, /enctype="multipart\/form-data"/);
+  const nonce = /script-src 'nonce-([^']+)'/.exec(res.headers['content-security-policy'])[1];
+  assert.match(res.body, new RegExp(`<script nonce="${nonce.replace(/[+/=]/g, '\\$&')}">`));
+  assert.equal((res.body.match(/<script/g) || []).length, 1);
+  assert.doesNotMatch(res.body, / style="/, 'CSP');
+  const three = JSON.parse(JSON.stringify(hw)); three.homework[0].files = [1, 2, 3].map(() => hw.homework[0].files[0]);
+  res = await run(fakeSb({ tables: tables(), rpc: { portal_student_homework: three } }), { headers: { host: 'shahid.example', cookie: cookie() } });
+  assert.doesNotMatch(res.body, /name="a" value="hw"/);
+  assert.match(res.body, /الحد الأعلى/);
+  res = await run(fakeSb({ tables: tables(), rpc: { portal_student_homework: { status: 'ok', allowed: false, homework: [] } } }), { headers: { host: 'shahid.example', cookie: cookie() } });
+  assert.doesNotMatch(res.body, /واجباتي/);
+  assert.doesNotMatch(res.body, /<script/);
+});
+
+test('المعلم: «واجب للمراجعة» في سطر الطالب، وملفاته في محادثته؛ المراجعة مصفّاة بالمعلم والطالب، والإعادة تحتاج ملاحظة، والنقرة المزدوجة حفظ واحد', async () => {
+  const log = [];
+  const FILE = 'ffffffff-0000-4000-8000-000000000001';
+  const app = loadApp({ supabaseClient: msgClient(log, {
+    student_portal_homework_files: [{ id: FILE, student_id: ST1, homework_id: 'h1', object_path: `u1/${ST1}/a.jpg`, mime: 'image/jpeg', note: '<b>n</b>', created_at: '2026-12-08T10:00:00Z', review_status: 'pending', feedback: null }],
+    classroom_homework: [{ id: 'h1', title: 'تمارين <i>', due_date: '2026-12-07' }] }), currentUser: { id: 'u1' } });
+  setup(app);
+  await runInAppContext(app, `openStudentPortal('${SEC}')`);
+  assert.match(runInAppContext(app, `portalStudentInteractHtml(spState, crmStudents[0])`), /واجب للمراجعة \(1\)/);
+  log.length = 0;
+  await runInAppContext(app, `openPortalThread('${ST1}', '${SEC}')`);
+  const html = runInAppContext(app, `document.getElementById('piBody').innerHTML`);
+  assert.match(html, /واجباته المرفوعة/);
+  assert.match(html, /تمارين &lt;i&gt;/);
+  assert.match(html, /بعد الموعد/);
+  assert.doesNotMatch(html, /<b>n<\/b>/);
+  log.filter(l => l.table === 'student_portal_homework_files' || l.table === 'classroom_homework').forEach(l => assert.ok(l.filters.some(([c, v]) => c === 'teacher_id' && v === 'u1'), l.table));
+  log.length = 0;
+  await runInAppContext(app, `piHwReview('${FILE}', 'returned')`);
+  assert.equal(log.filter(l => l.op === 'update').length, 0, 'الإعادة بلا ملاحظة');
+  await runInAppContext(app, `document.getElementById('piFb-${FILE}').value = 'أكمل الحل'; Promise.all([piHwReview('${FILE}', 'returned'), piHwReview('${FILE}', 'returned')])`);
+  const ups = log.filter(l => l.op === 'update' && l.table === 'student_portal_homework_files');
+  assert.equal(ups.length, 1);
+  assert.deepEqual([ups[0].values.review_status, ups[0].values.feedback], ['returned', 'أكمل الحل']);
+  assert.ok(['teacher_id', 'student_id', 'id'].every(c => ups[0].filters.some(([k]) => k === c)));
+});

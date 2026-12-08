@@ -77,7 +77,7 @@ function piMissing(e){
 
 /* يُستدعى من spLoad: إذن المعلم كله + غير المقروء لطلاب الشعبة. لا يرمي (الميزة اختيارية قبل تحديث القاعدة). */
 async function portalLoadInteract(uid, ids){
-  const out = { perms: [], unread: new Map(), agreed: new Map(), selfWeek: new Map(), ready: true };
+  const out = { perms: [], unread: new Map(), agreed: new Map(), selfWeek: new Map(), hwPending: new Map(), ready: true };
   const week = piWeekStart();
   try{
     const p = await sb.from('student_portal_permissions').select('id, teacher_id, scope, scope_id, messages, self_assess, followup, homework').eq('teacher_id', uid);
@@ -96,6 +96,8 @@ async function portalLoadInteract(uid, ids){
       /* من قيّم نفسه هذا الأسبوع (قبل تحديث القاعدة لا جدول: يُهمل بصمت) */
       const sa = await sb.from('student_portal_self_assessments').select('student_id, answers, note').eq('teacher_id', uid).eq('week_start', week).in('student_id', part);
       if(!sa.error) (sa.data || []).forEach(r => out.selfWeek.set(r.student_id, r));
+      const hp = await sb.from('student_portal_homework_files').select('student_id').eq('teacher_id', uid).eq('review_status', 'pending').in('student_id', part);
+      if(!hp.error) (hp.data || []).forEach(r => out.hwPending.set(r.student_id, (out.hwPending.get(r.student_id) || 0) + 1));
     }
   } catch(e){
     out.ready = false;
@@ -126,7 +128,8 @@ function piParentValue(perms, uid, scope, ctx, feature){
 
 /* الميزات التي يتحكم فيها المعلم الآن من الواجهة (تُضاف البقية مع مراحلها) */
 const PI_UI_FEATURES = [['messages', 'السماح للطالب بمراسلتك', 'الرسائل'], ['self_assess', 'السماح للطالب بتقييم نفسه أسبوعيًا من صفحته', 'التقييم'],
-  ['followup', 'السماح للطالب بالموافقة على اتفاق المتابعة من صفحته', 'الاتفاق']];
+  ['followup', 'السماح للطالب بالموافقة على اتفاق المتابعة من صفحته', 'الاتفاق'],
+  ['homework', 'السماح للطالب برفع حلول واجباته من صفحته', 'الواجبات']];
 
 /* التقييم الذاتي: مرآة حرفية لـSA_ITEMS/SA_SCALES في api/m.js ومفاتيح portal_self_assess (اختبار يقارن) */
 const SA_SCALES = {
@@ -217,7 +220,7 @@ function portalInteractHtml(st){
       <div class="tlx-ans"><div class="tlx-ans-top"><span>كل طلابي</span></div>${piSeg('all', uid, allV === null ? false : allV, '', dis, f)}</div>
       ${grade ? `<div class="tlx-ans"><div class="tlx-ans-top"><span>المرحلة: ${escapeHtml(grade.name)}</span></div>${piSeg('grade', gradeId, portalPermAt(it.perms, uid, 'grade', gradeId, f), 'مثل كل طلابي (' + piOnOff(piParentValue(it.perms, uid, 'grade', ctx, f)) + ')', dis, f)}</div>` : ''}
       <div class="tlx-ans"><div class="tlx-ans-top"><span>هذه الشعبة</span></div>${piSeg('section', st.sectionId, portalPermAt(it.perms, uid, 'section', st.sectionId, f), 'مثل ' + (grade ? 'المرحلة' : 'كل طلابي') + ' (' + piOnOff(piParentValue(it.perms, uid, 'section', ctx, f)) + ')', dis, f)}</div>
-    </div>${f === 'self_assess' ? '<p class="tlx-note">يقيّم الطالب التزامه وفهمه للمادة مرة كل أسبوع (يعدّله خلال أسبوعه)، وتراه في محادثته.</p>' : ''}${f === 'followup' ? '<p class="tlx-note">يظهر في صفحة الطالب فقط إذا فتحت له متابعة فردية لم تُغلق، ويصلك اختياره في المتابعة.</p>' : ''}`;
+    </div>${f === 'homework' ? '<p class="tlx-note">يرى واجبات شعبته التي أضفتها في شاهد (من أسبوعين فصاعدًا)، ويرفع صورة أو PDF، وتراجعها في محادثته. الرفع لا يغيّر كشف الواجبات.</p>' : ''}${f === 'self_assess' ? '<p class="tlx-note">يقيّم الطالب التزامه وفهمه للمادة مرة كل أسبوع (يعدّله خلال أسبوعه)، وتراه في محادثته.</p>' : ''}${f === 'followup' ? '<p class="tlx-note">يظهر في صفحة الطالب فقط إذا فتحت له متابعة فردية لم تُغلق، ويصلك اختياره في المتابعة.</p>' : ''}`;
   };
   return `<div class="tlx-sec">تفاعل الطلاب</div>
     <p class="sp-txt">اختر لكل طلابك، ثم استثنِ مرحلة أو شعبة أو طالبًا إن احتجت؛ الأقرب للطالب هو الذي يُطبَّق، واستثناء طالب واحد من محادثته.</p>
@@ -259,6 +262,7 @@ function portalStudentInteractHtml(st, s){
   const on = PI_UI_FEATURES.filter(([f]) => flags[f]).map(x => x[2]);
   return `<div class="sp-int"><small>${on.length ? 'مسموح له: ' + on.join('، ') : 'لا تفاعل مسموح'}${own.length ? ' · استثناء: ' + own.join('، ') : ''}</small>
     ${piSelfPills(it.selfWeek && it.selfWeek.get(s.id))}
+    ${it.hwPending && it.hwPending.get(s.id) ? `<span class="tlx-pill is-new">واجب للمراجعة (${it.hwPending.get(s.id)})</span>` : ''}
     ${ag ? `<span class="tlx-pill ${ag === 'agreed' ? 'is-ok' : 'is-gold'}">${ag === 'agreed' ? 'اتفق من صفحته' : 'يريد الحديث معك'}</span>` : ''}
     ${n ? `<span class="tlx-pill is-new">${piNewText(n)}</span>` : ''}
     ${hasAcc && id ? `<button type="button" class="tlx-crumb sp-chat" ${blocked ? 'disabled' : ''} onclick="openPortalThread('${id}', '${sec}')">المحادثة ‹</button>` : ''}</div>`;
@@ -337,6 +341,11 @@ function piKeepDraft(st){
   const box = typeof document !== 'undefined' ? document.getElementById('piText') : null;
   const sid = box && box.dataset ? box.dataset.sid : '';
   if(sid && typeof box.value === 'string') st.drafts[sid] = box.value;
+  /* ملاحظات مراجعة الواجبات المكتوبة (لا تضيع بإعادة الرسم) */
+  if(typeof document !== 'undefined' && document.querySelectorAll){
+    st.hwDrafts = st.hwDrafts || {};
+    document.querySelectorAll('textarea[id^="piFb-"]').forEach(t => { st.hwDrafts[t.id.slice(5)] = t.value; });
+  }
 }
 
 function piStudentAny(id){
@@ -377,9 +386,9 @@ async function piShowThread(studentId){
   if(!st || !currentUser || !piId(studentId)) return;
   const uid = currentUser.id;
   piKeepDraft(st);
-  st.view = 'thread'; st.studentId = studentId; st.thread = []; st.selfRows = []; st.loaded = false; st.error = null;
+  st.view = 'thread'; st.studentId = studentId; st.thread = []; st.selfRows = []; st.hwFiles = []; st.loaded = false; st.error = null;
   piRender();
-  let rows = [], error = null, perms = st.perms || [], selfRows = [];
+  let rows = [], error = null, perms = st.perms || [], selfRows = [], hwFiles = [];
   try{
     const r = await sb.from('student_portal_messages').select('id, student_id, sender, body, created_at, read_at')
       .eq('teacher_id', uid).eq('student_id', studentId).order('created_at', { ascending: false }).limit(100);
@@ -396,10 +405,93 @@ async function piShowThread(studentId){
     const sa = await sb.from('student_portal_self_assessments').select('student_id, week_start, answers, note, updated_at')
       .eq('teacher_id', uid).eq('student_id', studentId).order('week_start', { ascending: false }).limit(6);
     if(!sa.error) selfRows = (sa.data || []).filter(r => r.student_id === studentId);
+    hwFiles = await piLoadHwFiles(uid, studentId);
   } catch(e){ error = e; }
   if(piState !== st || !piOpen() || !currentUser || currentUser.id !== uid || st.studentId !== studentId) return;
-  st.thread = rows; st.perms = perms; st.selfRows = selfRows; st.error = error; st.loaded = true;
+  st.thread = rows; st.perms = perms; st.selfRows = selfRows; st.hwFiles = hwFiles; st.error = error; st.loaded = true;
   piRender();
+}
+
+/* ============ واجباته المرفوعة (المرحلة 2-ج) ============ */
+const PI_HW_REVIEW = { pending: 'بانتظار مراجعتك', accepted: 'مقبول', returned: 'أعدته له' };
+
+/* آخر ملفات الطالب بعناوين واجباتها — مصفّاة بالمعلم والطالب. قبل تحديث القاعدة لا جدول: قائمة فارغة. */
+async function piLoadHwFiles(uid, studentId){
+  const r = await sb.from('student_portal_homework_files').select('id, student_id, homework_id, object_path, mime, note, created_at, review_status, feedback')
+    .eq('teacher_id', uid).eq('student_id', studentId).order('created_at', { ascending: false }).limit(12);
+  if(r.error) return [];
+  const rows = (r.data || []).filter(x => x.student_id === studentId);
+  const ids = [...new Set(rows.map(x => x.homework_id))];
+  const titles = new Map();
+  if(ids.length){
+    const h = await sb.from('classroom_homework').select('id, title, due_date').eq('teacher_id', uid).in('id', ids);
+    (h.data || []).forEach(x => titles.set(x.id, x));
+  }
+  return rows.map(x => Object.assign({}, x, { hw: titles.get(x.homework_id) || null }));
+}
+
+function piHwHtml(st){
+  const files = st.hwFiles || [];
+  if(!files.length) return '';
+  const dis = st.sending || st.permBusy || st.hwBusy;
+  return `<div class="tlx-sec">واجباته المرفوعة</div>` + files.map(f => {
+    const id = piId(f.id);
+    if(!id) return '';
+    const late = f.hw && String(f.created_at).slice(0, 10) > f.hw.due_date;
+    return `<div class="tlx-ans"><div class="tlx-ans-top"><span>${escapeHtml(f.hw ? f.hw.title : 'واجب')}</span>
+        <span class="tlx-pill ${f.review_status === 'accepted' ? 'is-ok' : (f.review_status === 'returned' ? 'is-gold' : 'is-new')}">${escapeHtml(PI_HW_REVIEW[f.review_status] || '')}</span></div>
+      <small>${f.mime === 'application/pdf' ? 'PDF' : 'صورة'} · ${escapeHtml(piTime(f.created_at))}${late ? ' · بعد الموعد' : ''}</small>
+      ${f.note ? `<p class="sp-txt">ملاحظته: <bdi>${escapeHtml(f.note)}</bdi></p>` : ''}
+      ${f.feedback ? `<p class="sp-txt">ملاحظتك: <bdi>${escapeHtml(f.feedback)}</bdi></p>` : ''}
+      <div class="tlx-seg sp-seg">
+        <button type="button" ${dis ? 'disabled' : ''} onclick="piHwOpen('${id}')">فتح الملف</button>
+        <button type="button" class="${f.review_status === 'accepted' ? 'is-on' : ''}" ${dis ? 'disabled' : ''} onclick="piHwReview('${id}', 'accepted')">مقبول</button>
+        <button type="button" class="${f.review_status === 'returned' ? 'is-on' : ''}" ${dis ? 'disabled' : ''} onclick="piHwReview('${id}', 'returned')">أعده بملاحظة</button>
+      </div>
+      <textarea id="piFb-${id}" class="tlx-inp pi-inp" maxlength="1000" placeholder="ملاحظة للطالب تظهر في صفحته (لازمة عند الإعادة)" ${dis ? 'disabled' : ''}>${escapeHtml((st.hwDrafts && st.hwDrafts[id]) || f.feedback || '')}</textarea>
+    </div>`;
+  }).join('');
+}
+
+/* فتح الملف برابط موقّع قصير (الحاوية خاصة؛ سياسة القراءة لمجلد المعلم وحده) */
+async function piHwOpen(fileId){
+  const st = piState;
+  if(!st || !currentUser || st.hwBusy) return;
+  const f = (st.hwFiles || []).find(x => x.id === fileId);
+  if(!f || !String(f.object_path).startsWith(currentUser.id + '/')) return;
+  const win = typeof window !== 'undefined' && window.open ? window.open('', '_blank') : null; /* قبل await كي لا يحجبه المتصفح */
+  const { data, error } = await sb.storage.from('portal-homework').createSignedUrl(f.object_path, 300);
+  if(error || !data || !data.signedUrl){ if(win) win.close(); showToast('تعذّر فتح الملف', 'error'); return; }
+  if(win){ win.opener = null; win.location.href = data.signedUrl; } else showToast('اسمح بالنوافذ المنبثقة لفتح الملف', 'error');
+}
+
+async function piHwReview(fileId, status){
+  const st = piState;
+  if(!st || !currentUser || st.hwBusy || st.sending || st.permBusy || !piId(fileId) || !PI_HW_REVIEW[status]) return;
+  const box = document.getElementById('piFb-' + fileId);
+  const fb = String((box && box.value) || '').trim().slice(0, 1000);
+  if(status === 'returned' && !fb){ showToast('اكتب للطالب سبب الإعادة أولًا', 'error'); return; }
+  const uid = currentUser.id, sid = st.studentId;
+  st.hwDrafts = st.hwDrafts || {};
+  st.hwDrafts[fileId] = fb;
+  st.hwBusy = true; /* التعطيل قبل أي await */
+  piRender();
+  try{
+    const { error } = await sb.from('student_portal_homework_files').update({ review_status: status, feedback: fb || null, reviewed_at: new Date().toISOString() })
+      .eq('teacher_id', uid).eq('student_id', sid).eq('id', fileId);
+    if(error) throw error;
+    delete st.hwDrafts[fileId];
+    showToast(status === 'accepted' ? 'سُجّل: مقبول ✓' : 'أُعيد للطالب مع ملاحظتك', 'ok');
+    if(piState === st && piOpen() && st.studentId === sid && currentUser && currentUser.id === uid){
+      const files = await piLoadHwFiles(uid, sid);
+      if(piState === st && st.studentId === sid) st.hwFiles = files;
+    }
+  } catch(e){
+    showToast('تعذّر الحفظ: ' + ((e && e.message) || ''), 'error');
+  } finally {
+    st.hwBusy = false;
+    if(piState === st && piOpen()) piRender();
+  }
 }
 
 async function piSend(){
@@ -460,6 +552,7 @@ function piRender(){
       <textarea id="piText" data-sid="${sid}" class="tlx-inp pi-inp" maxlength="${PI_MAX}" ${sending ? 'disabled' : ''}>${escapeHtml(st.drafts[st.studentId] || '')}</textarea>
       <button type="button" class="tlx-btn is-navy sp-main" ${sending ? 'disabled' : ''} onclick="piSend()">${st.sending ? 'جارٍ الإرسال...' : 'إرسال'}</button>
       <p class="sp-txt">يظهر ردك في صفحة الطالب عند دخوله، حتى لو كانت الرسائل ممنوعة عليه.</p>
+      ${st.loaded ? piHwHtml(st) : ''}
       ${st.loaded ? saHistoryHtml(st.selfRows) : ''}
       ${perm}`;
     return;

@@ -281,7 +281,7 @@ declare
     'classroom_tasks','classroom_task_students','classroom_custom_tools','classroom_tool_marks','classroom_lessons',
     'classroom_rubric_criteria','classroom_rubric_marks','classroom_rubric_notes','leader_followups',
     'classroom_improvements','classroom_improvement_scores','classroom_grade_extra','classroom_grade_extra_moves',
-    'student_portal_messages','student_portal_self_assessments'];
+    'student_portal_messages','student_portal_self_assessments','student_portal_homework_files'];
   v_user_owned text[] := array['shawahid','activity_programs','performance_goals','tasks'];
   v_relinks text[] := array['shawahid.program_id','shawahid.goal_id','tasks.linked_goal_id','tasks.linked_program_id'];
   v_spec jsonb; v_rel jsonb; v_tab text; v_owner text; v_rows jsonb; v_c int; v_n int := 0;
@@ -323,6 +323,18 @@ begin
             and t.digest = public.portal_self_digest(r.student_id, r.week_start, r.answers, r.note, r.updated_at));
       delete from public.student_portal_message_tombstones t
         where t.id in (select (x->>'id')::uuid from jsonb_array_elements(v_rows) x);
+    end if;
+    -- ملفات واجبات الطالب: كما حُذفت حرفيًا فقط، ومسارها يخرج من قائمة المسح (الملف ما زال في التخزين خلال مدة السلة)
+    if v_tab = 'student_portal_homework_files' then
+      select coalesce(jsonb_agg(to_jsonb(r)), '[]'::jsonb) into v_rows
+        from jsonb_populate_recordset(null::public.student_portal_homework_files, v_rows) r
+        where exists (select 1 from public.student_portal_message_tombstones t
+          where t.id = r.id and t.teacher_id = v_item.teacher_id
+            and t.digest = public.portal_hw_digest(r.student_id, r.homework_id, r.object_path, r.note, r.created_at));
+      delete from public.student_portal_message_tombstones t
+        where t.id in (select (x->>'id')::uuid from jsonb_array_elements(v_rows) x);
+      delete from public.student_portal_homework_orphans o
+        where o.teacher_id = v_item.teacher_id and o.object_path in (select x->>'object_path' from jsonb_array_elements(v_rows) x);
     end if;
     execute format('insert into public.%I select * from jsonb_populate_recordset(null::public.%I, $1)', v_tab, v_tab)
       using v_rows;
@@ -2387,6 +2399,169 @@ end $b$;
 revoke execute on function public.portal_self_assess(uuid, integer, jsonb, text) from public, anon, authenticated;
 grant execute on function public.portal_self_assess(uuid, integer, jsonb, text) to service_role;
 
+-- ============ صفحة الطالب — المرحلة 2-ج: الواجبات (STUDENT-PORTAL.md §5) ============
+-- الواجبات نفسها هي واجبات المعلم في شاهد (classroom_homework لشعبة الطالب)؛ الطالب يرى ما موعده من 14 يومًا مضت فصاعدًا،
+-- ويرفع حتى 3 ملفات (صورة أو PDF، حتى 4MB) لكل واجب. الرفع عبر الخادم وحده (api/m.js بمفتاح الخدمة) إلى حاوية خاصة.
+-- المعلم يقرأ ويراجع (مقبول / أُعيد مع ملاحظة) ولا يُنشئ ملفًا باسم الطالب. الرفع لا يغيّر كشف الواجبات بنفسه.
+create table if not exists public.student_portal_homework_files (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  student_id uuid not null,
+  homework_id uuid not null,
+  object_path text not null unique,
+  mime text not null check (mime in ('image/jpeg', 'image/png', 'image/webp', 'application/pdf')),
+  size_bytes integer not null check (size_bytes between 1 and 4194304),
+  note text check (note is null or char_length(note) <= 300),
+  created_at timestamptz not null default now(),
+  review_status text not null default 'pending' check (review_status in ('pending', 'accepted', 'returned')),
+  feedback text check (feedback is null or char_length(feedback) <= 1000),
+  reviewed_at timestamptz,
+  -- المسار داخل مجلد المعلم ثم الطالب نفسيهما: لا يشير صف (ولو مسترجعًا من السلة) لملف غيره
+  check (object_path ~ '^[0-9a-f-]{36}/[0-9a-f-]{36}/[0-9a-f-]{36}[.](jpg|png|webp|pdf)$'
+    and split_part(object_path, '/', 1) = teacher_id::text and split_part(object_path, '/', 2) = student_id::text),
+  foreign key (homework_id, teacher_id) references public.classroom_homework(id, teacher_id) on update cascade on delete cascade,
+  foreign key (student_id, teacher_id) references public.classroom_students(id, teacher_id) on update cascade on delete cascade
+);
+create index if not exists student_portal_homework_files_hw_idx on public.student_portal_homework_files(teacher_id, homework_id, student_id);
+create index if not exists student_portal_homework_files_student_idx on public.student_portal_homework_files(student_id);
+create index if not exists student_portal_homework_files_pending_idx on public.student_portal_homework_files(teacher_id) where review_status = 'pending';
+alter table public.student_portal_homework_files enable row level security;
+drop policy if exists "hw files: owner read" on public.student_portal_homework_files;
+create policy "hw files: owner read" on public.student_portal_homework_files for select using (auth.uid() = teacher_id);
+drop policy if exists "hw files: owner review" on public.student_portal_homework_files;
+create policy "hw files: owner review" on public.student_portal_homework_files for update using (auth.uid() = teacher_id) with check (auth.uid() = teacher_id);
+revoke all on public.student_portal_homework_files from anon, authenticated;
+grant select on public.student_portal_homework_files to authenticated;
+grant update (review_status, feedback, reviewed_at) on public.student_portal_homework_files to authenticated;
+
+-- ملفات يُنتظر مسحها من التخزين: حذف الصف (حذف الطالب أو الواجب) يضع مساره هنا، ويمسحه الخادم بعد 31 يومًا
+-- (بعد انتهاء مدة السلة)؛ واسترجاع الصف من السلة يرفعه من هنا. لا سياسة: لا يقرؤه إلا الخادم ودوال security definer.
+create table if not exists public.student_portal_homework_orphans (
+  object_path text primary key,
+  teacher_id uuid not null,
+  deleted_at timestamptz not null default now()
+);
+alter table public.student_portal_homework_orphans enable row level security;
+revoke all on public.student_portal_homework_orphans from anon, authenticated;
+
+create or replace function public.portal_hw_digest(p_student uuid, p_homework uuid, p_path text, p_note text, p_at timestamptz)
+returns text language sql immutable set search_path = '' as $b$
+  select public.portal_message_digest(p_student, 'hw:' || coalesce(p_homework::text, '') || ':' || coalesce(p_path, ''), coalesce(p_note, ''), p_at)
+$b$;
+revoke execute on function public.portal_hw_digest(uuid, uuid, text, text, timestamptz) from public, anon, authenticated;
+
+create or replace function public.portal_hw_file_deleted() returns trigger
+language plpgsql security definer set search_path = '' as $b$
+begin
+  insert into public.student_portal_message_tombstones (id, teacher_id, digest)
+    values (old.id, old.teacher_id, public.portal_hw_digest(old.student_id, old.homework_id, old.object_path, old.note, old.created_at))
+    on conflict (id) do update set teacher_id = excluded.teacher_id, digest = excluded.digest, deleted_at = now();
+  insert into public.student_portal_homework_orphans (object_path, teacher_id) values (old.object_path, old.teacher_id)
+    on conflict (object_path) do update set deleted_at = now();
+  return old;
+end $b$;
+revoke execute on function public.portal_hw_file_deleted() from public, anon, authenticated;
+drop trigger if exists trg_portal_hw_file_deleted on public.student_portal_homework_files;
+create trigger trg_portal_hw_file_deleted before delete on public.student_portal_homework_files for each row execute function public.portal_hw_file_deleted();
+
+-- الخادم فقط: الواجبات التي يراها الطالب ورفعه لكل منها (للصفحة وللتحقق قبل الرفع)
+create or replace function public.portal_student_homework(p_account uuid, p_sv integer)
+returns jsonb language plpgsql stable security definer set search_path = '' as $b$
+declare a public.student_portal_accounts; v_sec uuid; v_today date := (now() at time zone 'Asia/Riyadh')::date; v_list jsonb;
+begin
+  a := public.portal_session_account(p_account, p_sv);
+  if a.id is null then return jsonb_build_object('status', 'gone'); end if;
+  if not coalesce((public.portal_feature_flags(a.teacher_id, a.student_id)->>'homework')::boolean, false) then
+    return jsonb_build_object('status', 'ok', 'allowed', false, 'homework', '[]'::jsonb);
+  end if;
+  select s.section_id into v_sec from public.classroom_students s where s.id = a.student_id and s.teacher_id = a.teacher_id;
+  select coalesce(jsonb_agg(jsonb_build_object('id', h.id, 'title', h.title, 'due', h.due_date,
+      'files', coalesce((select jsonb_agg(jsonb_build_object('id', f.id, 'mime', f.mime, 'at', f.created_at, 'note', f.note,
+          'review', f.review_status, 'feedback', f.feedback) order by f.created_at)
+        from public.student_portal_homework_files f
+        where f.teacher_id = a.teacher_id and f.student_id = a.student_id and f.homework_id = h.id), '[]'::jsonb))
+      order by h.due_date, h.created_at), '[]'::jsonb) into v_list
+    from public.classroom_homework h
+    where h.teacher_id = a.teacher_id and h.section_id = v_sec and h.due_date >= v_today - 14;
+  return jsonb_build_object('status', 'ok', 'allowed', true, 'homework', v_list);
+end $b$;
+revoke execute on function public.portal_student_homework(uuid, integer) from public, anon, authenticated;
+grant execute on function public.portal_student_homework(uuid, integer) to service_role;
+
+-- الخادم فقط: قبل الرفع — هل يحق له رفع ملف لهذا الواجب؟ يعيد مسار الملف (مجلد المعلم/الطالب/معرّف جديد).
+-- الحد: 3 ملفات لكل واجب، و15 ملفًا في اليوم.
+create or replace function public.portal_homework_begin(p_account uuid, p_sv integer, p_homework uuid, p_mime text, p_size integer)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare a public.student_portal_accounts; v_ext text; v_id uuid := gen_random_uuid();
+begin
+  a := public.portal_session_account(p_account, p_sv);
+  if a.id is null then return jsonb_build_object('status', 'gone'); end if;
+  if not coalesce((public.portal_feature_flags(a.teacher_id, a.student_id)->>'homework')::boolean, false) then
+    return jsonb_build_object('status', 'off');
+  end if;
+  v_ext := case p_mime when 'image/jpeg' then 'jpg' when 'image/png' then 'png' when 'image/webp' then 'webp' when 'application/pdf' then 'pdf' end;
+  if v_ext is null or p_size is null or p_size < 1 or p_size > 4194304 then return jsonb_build_object('status', 'bad'); end if;
+  if not exists (select 1 from public.classroom_homework h join public.classroom_students s on s.id = a.student_id and s.teacher_id = a.teacher_id
+      where h.id = p_homework and h.teacher_id = a.teacher_id and h.section_id = s.section_id
+        and h.due_date >= (now() at time zone 'Asia/Riyadh')::date - 14) then
+    return jsonb_build_object('status', 'closed');
+  end if;
+  if (select count(*) from public.student_portal_homework_files f where f.teacher_id = a.teacher_id and f.student_id = a.student_id and f.homework_id = p_homework) >= 3
+     or (select count(*) from public.student_portal_homework_files f where f.teacher_id = a.teacher_id and f.student_id = a.student_id and f.created_at > now() - interval '1 day') >= 15 then
+    return jsonb_build_object('status', 'limit');
+  end if;
+  return jsonb_build_object('status', 'ok', 'path', a.teacher_id::text || '/' || a.student_id::text || '/' || v_id::text || '.' || v_ext);
+end $b$;
+revoke execute on function public.portal_homework_begin(uuid, integer, uuid, text, integer) from public, anon, authenticated;
+grant execute on function public.portal_homework_begin(uuid, integer, uuid, text, integer) to service_role;
+
+-- الخادم فقط: بعد رفع الملف — يسجّله بنفس الفحوص (بقفل صف الحساب كي لا يتجاوز طلبان معًا الحد). غير ok = يمسح الخادم الملف.
+create or replace function public.portal_homework_attach(p_account uuid, p_sv integer, p_homework uuid, p_path text, p_mime text, p_size integer, p_note text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare a public.student_portal_accounts; v_chk jsonb; v_note text;
+begin
+  a := public.portal_session_account(p_account, p_sv);
+  if a.id is null then return jsonb_build_object('status', 'gone'); end if;
+  perform 1 from public.student_portal_accounts x where x.id = a.id for update;
+  v_chk := public.portal_homework_begin(p_account, p_sv, p_homework, p_mime, p_size);
+  if v_chk->>'status' <> 'ok' then return v_chk; end if;
+  if p_path is null or split_part(p_path, '/', 1) <> a.teacher_id::text or split_part(p_path, '/', 2) <> a.student_id::text
+     or p_path !~ '^[0-9a-f-]{36}/[0-9a-f-]{36}/[0-9a-f-]{36}[.](jpg|png|webp|pdf)$' then
+    return jsonb_build_object('status', 'bad');
+  end if;
+  v_note := nullif(btrim(regexp_replace(replace(coalesce(p_note, ''), chr(13), ''),
+    '[' || chr(8234) || '-' || chr(8238) || chr(8294) || '-' || chr(8297) || chr(8203) || '-' || chr(8207) || ']', '', 'g')), '');
+  if char_length(coalesce(v_note, '')) > 300 then return jsonb_build_object('status', 'bad'); end if;
+  insert into public.student_portal_homework_files (teacher_id, student_id, homework_id, object_path, mime, size_bytes, note)
+    values (a.teacher_id, a.student_id, p_homework, p_path, p_mime, p_size, v_note);
+  return jsonb_build_object('status', 'ok');
+end $b$;
+revoke execute on function public.portal_homework_attach(uuid, integer, uuid, text, text, integer, text) from public, anon, authenticated;
+grant execute on function public.portal_homework_attach(uuid, integer, uuid, text, text, integer, text) to service_role;
+
+-- الخادم فقط: مسارات يُمسح ملفها الآن (مضى عليها 31 يومًا ولم تُسترجع) — يمسحها الخادم من التخزين ثم يؤكد بـportal_homework_orphans_done
+create or replace function public.portal_homework_orphans_due(p_limit integer)
+returns text[] language sql stable security definer set search_path = '' as $b$
+  select coalesce(array_agg(o.object_path), '{}'::text[]) from (select x.object_path from public.student_portal_homework_orphans x
+    where x.deleted_at < now() - interval '31 days'
+      and not exists (select 1 from public.student_portal_homework_files f where f.object_path = x.object_path)
+    order by x.deleted_at limit least(greatest(coalesce(p_limit, 20), 1), 100)) o
+$b$;
+revoke execute on function public.portal_homework_orphans_due(integer) from public, anon, authenticated;
+grant execute on function public.portal_homework_orphans_due(integer) to service_role;
+create or replace function public.portal_homework_orphans_done(p_paths text[])
+returns void language sql volatile security definer set search_path = '' as $b$
+  delete from public.student_portal_homework_orphans x where x.object_path = any(p_paths)
+    and not exists (select 1 from public.student_portal_homework_files f where f.object_path = x.object_path)
+$b$;
+revoke execute on function public.portal_homework_orphans_done(text[]) from public, anon, authenticated;
+grant execute on function public.portal_homework_orphans_done(text[]) to service_role;
+
+-- حاوية خاصة لملفات الواجبات: الرفع والتنزيل عبر الخادم/روابط موقّعة. المعلم يقرأ مجلده فقط (لعرض الملف في شاهد).
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('portal-homework', 'portal-homework', false, 4194304, array['image/jpeg','image/png','image/webp','application/pdf']) on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+drop policy if exists "portal homework: teacher reads own folder" on storage.objects;
+create policy "portal homework: teacher reads own folder" on storage.objects for select to authenticated using (bucket_id = 'portal-homework' and (storage.foldername(name))[1] = (select auth.uid())::text);
+
 -- ============================================================
 -- النسخة الاحتياطية الشاملة للمسؤول (app-07: exportFullBackup)
 -- سياسات الجداول تمنع المسؤول من قراءة بيانات المعلمين في أغلب جداول إدارة الصف (خصوصية مقصودة للشاشات)،
@@ -2414,7 +2589,7 @@ returns text[] language sql immutable set search_path = '' as $fn$
     'survey_campaigns', 'survey_campaign_sections', 'survey_invites', 'survey_responses',
     'leader_followups', 'leader_templates', 'classroom_improvements', 'classroom_improvement_scores',
     'classroom_grade_extra', 'classroom_grade_extra_moves', 'student_portal_permissions', 'student_portal_messages',
-    'student_portal_self_assessments'
+    'student_portal_self_assessments', 'student_portal_homework_files'
   ]::text[]
 $fn$;
 
@@ -2497,7 +2672,7 @@ begin
     'survey_responses', 'tasks', 'user_app_settings', 'grade_history', 'classroom_improvements', 'classroom_improvement_scores',
     'classroom_grade_extra', 'classroom_grade_extra_moves', 'student_portal_accounts', 'student_portal_snapshots',
     'student_portal_permissions', 'student_portal_messages', 'student_portal_message_tombstones',
-    'student_portal_self_assessments'
+    'student_portal_self_assessments', 'student_portal_homework_files', 'student_portal_homework_orphans'
   ] loop
     if to_regclass(format('public.%I', v_t)) is null then continue; end if;
     execute format('drop policy if exists %I on public.%I', 'block_disabled_accounts', v_t);

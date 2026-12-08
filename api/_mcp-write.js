@@ -553,6 +553,35 @@ function registerWriteTools(server, ctx){
       } }];
   }));
 
+  /* مراجعة واجب رفعه طالب: مقبول أو أُعيد مع ملاحظة تظهر للطالب في صفحته. لا يغيّر كشف الواجبات (قرار المعلم من شاهد). */
+  server.registerTool('review_homework_submission', {
+    title: 'مراجعة واجب مرفوع',
+    description: 'يحفظ مراجعة ملف واجب رفعه طالب: accepted (مقبول) أو returned (أُعيد للطالب)، مع ملاحظة تظهر له في صفحته (حتى 1000 حرف). '
+      + 'اكتب ملاحظة تصحيح واضحة ولطيفة للطالب، واعرضها على المعلم قبل الحفظ.' + WRITE_NOTE,
+    inputSchema: {
+      file_id: z.string().uuid(),
+      status: z.enum(['accepted', 'returned']),
+      feedback: z.string().max(1000).optional(),
+      ...saveFields
+    }
+  }, args => runWrite('review_homework_submission', args, async ({ file_id, status, feedback }) => {
+    const { data: r, error } = await supabase.from('student_portal_homework_files').select('id, student_id, review_status, feedback')
+      .eq('teacher_id', userId).eq('id', file_id).maybeSingle();
+    if(error) fail(/does not exist|schema cache/i.test(error.message) ? 'رفع الواجبات يحتاج تحديث قاعدة البيانات أولًا' : error.message);
+    if(!r) fail('لا ملف بهذا المعرّف');
+    const roster = await loadRoster(supabase, userId);
+    const st = roster.studentById.get(r.student_id);
+    const fb = String(feedback || '').trim() || null;
+    if(status === 'returned' && !fb) fail('اكتب للطالب سبب الإعادة في feedback');
+    const noop = r.review_status === status && (r.feedback || null) === fb;
+    return [{ what: 'مراجعة واجب ' + (st ? st.full_name : 'طالب'), op: 'update', before: { review: r.review_status, feedback: r.feedback || null }, after: { review: status, feedback: fb }, noop,
+      apply: async () => {
+        const { error: e } = await supabase.from('student_portal_homework_files').update({ review_status: status, feedback: fb, reviewed_at: new Date().toISOString() })
+          .eq('teacher_id', userId).eq('id', file_id);
+        if(e) throw new Error(e.message);
+      } }];
+  }));
+
   /* ============ 6) مهام المعلم الشخصية ============ */
   server.registerTool('add_personal_task', {
     title: 'إضافة مهمة شخصية',
