@@ -281,7 +281,7 @@ declare
     'classroom_tasks','classroom_task_students','classroom_custom_tools','classroom_tool_marks','classroom_lessons',
     'classroom_rubric_criteria','classroom_rubric_marks','classroom_rubric_notes','leader_followups',
     'classroom_improvements','classroom_improvement_scores','classroom_grade_extra','classroom_grade_extra_moves',
-    'student_portal_messages'];
+    'student_portal_messages','student_portal_self_assessments'];
   v_user_owned text[] := array['shawahid','activity_programs','performance_goals','tasks'];
   v_relinks text[] := array['shawahid.program_id','shawahid.goal_id','tasks.linked_goal_id','tasks.linked_program_id'];
   v_spec jsonb; v_rel jsonb; v_tab text; v_owner text; v_rows jsonb; v_c int; v_n int := 0;
@@ -312,6 +312,15 @@ begin
         where exists (select 1 from public.student_portal_message_tombstones t
           where t.id = r.id and t.teacher_id = v_item.teacher_id
             and t.digest = public.portal_message_digest(r.student_id, r.sender, r.body, r.created_at));
+      delete from public.student_portal_message_tombstones t
+        where t.id in (select (x->>'id')::uuid from jsonb_array_elements(v_rows) x);
+    end if;
+    if v_tab = 'student_portal_self_assessments' then
+      select coalesce(jsonb_agg(to_jsonb(r)), '[]'::jsonb) into v_rows
+        from jsonb_populate_recordset(null::public.student_portal_self_assessments, v_rows) r
+        where exists (select 1 from public.student_portal_message_tombstones t
+          where t.id = r.id and t.teacher_id = v_item.teacher_id
+            and t.digest = public.portal_self_digest(r.student_id, r.week_start, r.answers, r.note, r.updated_at));
       delete from public.student_portal_message_tombstones t
         where t.id in (select (x->>'id')::uuid from jsonb_array_elements(v_rows) x);
     end if;
@@ -2204,7 +2213,7 @@ grant execute on function public.portal_session_account(uuid, integer) to servic
 -- الخادم فقط: صندوق الطالب — إذنه وآخر 50 رسالة بينه وبين معلمه، ويعلّم رسائل المعلم مقروءة.
 create or replace function public.portal_student_inbox(p_account uuid, p_sv integer)
 returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
-declare a public.student_portal_accounts; v_msgs jsonb; v_ids uuid[]; v_flags jsonb; v_fu jsonb := '[]'::jsonb;
+declare a public.student_portal_accounts; v_msgs jsonb; v_ids uuid[]; v_flags jsonb; v_fu jsonb := '[]'::jsonb; v_self jsonb;
 begin
   a := public.portal_session_account(p_account, p_sv);
   if a.id is null then return jsonb_build_object('status', 'gone'); end if;
@@ -2228,7 +2237,14 @@ begin
       from public.classroom_followups f
       where f.teacher_id = a.teacher_id and f.student_id = a.student_id and f.status = 'open' and f.group_id is null;
   end if;
-  return jsonb_build_object('status', 'ok', 'features', v_flags, 'messages', v_msgs, 'followups', v_fu);
+  -- التقييم الذاتي (المرحلة 2-ب): تقييم هذا الأسبوع إن وُجد، ليعدّله
+  if coalesce((v_flags->>'self_assess')::boolean, false) then
+    select jsonb_build_object('answers', x.answers, 'note', x.note, 'at', x.updated_at) into v_self
+      from public.student_portal_self_assessments x
+      where x.teacher_id = a.teacher_id and x.student_id = a.student_id
+        and x.week_start = (now() at time zone 'Asia/Riyadh')::date - extract(dow from (now() at time zone 'Asia/Riyadh'))::integer;
+  end if;
+  return jsonb_build_object('status', 'ok', 'features', v_flags, 'messages', v_msgs, 'followups', v_fu, 'self', v_self);
 end $b$;
 revoke execute on function public.portal_student_inbox(uuid, integer) from public, anon, authenticated;
 grant execute on function public.portal_student_inbox(uuid, integer) to service_role;
@@ -2297,6 +2313,80 @@ end $b$;
 revoke execute on function public.portal_followup_agree(uuid, integer, uuid, text, text, text) from public, anon, authenticated;
 grant execute on function public.portal_followup_agree(uuid, integer, uuid, text, text, text) to service_role;
 
+-- ============ صفحة الطالب — المرحلة 2-ب: التقييم الذاتي (STUDENT-PORTAL.md §5) ============
+-- تقييم واحد لكل طالب في كل أسبوع (يبدأ الأحد بتوقيت الرياض)، يعدّله الطالب خلال أسبوعه. جزءان: التزامه وفهمه للمادة،
+-- كل بند من 1 إلى 4، وملاحظة اختيارية قصيرة. يكتبه الطالب فقط عبر portal_self_assess (خادم فقط)؛ المعلم يقرأ فقط.
+-- البنود ثابتة هنا وفي api/m.js وapp-60 (SA_ITEMS؛ اختبار يقارن).
+create table if not exists public.student_portal_self_assessments (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  student_id uuid not null,
+  week_start date not null,
+  answers jsonb not null check (jsonb_typeof(answers) = 'object' and octet_length(answers::text) <= 600),
+  note text check (note is null or char_length(note) <= 300),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (teacher_id, student_id, week_start),
+  foreign key (student_id, teacher_id) references public.classroom_students(id, teacher_id) on update cascade on delete cascade
+);
+create index if not exists student_portal_self_assessments_student_idx on public.student_portal_self_assessments(student_id);
+alter table public.student_portal_self_assessments enable row level security;
+drop policy if exists "self assess: owner read" on public.student_portal_self_assessments;
+create policy "self assess: owner read" on public.student_portal_self_assessments for select using (auth.uid() = teacher_id);
+revoke all on public.student_portal_self_assessments from anon, authenticated;
+grant select on public.student_portal_self_assessments to authenticated;
+
+-- شاهد الحذف (كالرسائل): الاسترجاع من السلة لا يقبل تقييمًا إلا كما حُذف حرفيًا — لا يُكتب باسم الطالب ما لم يقله
+create or replace function public.portal_self_digest(p_student uuid, p_week date, p_answers jsonb, p_note text, p_at timestamptz)
+returns text language sql immutable set search_path = '' as $b$
+  select public.portal_message_digest(p_student, 'self:' || coalesce(p_week::text, ''), coalesce(p_answers::text, '') || '|' || coalesce(p_note, ''), p_at)
+$b$;
+revoke execute on function public.portal_self_digest(uuid, date, jsonb, text, timestamptz) from public, anon, authenticated;
+
+create or replace function public.portal_self_tombstone() returns trigger
+language plpgsql security definer set search_path = '' as $b$
+begin
+  insert into public.student_portal_message_tombstones (id, teacher_id, digest)
+    values (old.id, old.teacher_id, public.portal_self_digest(old.student_id, old.week_start, old.answers, old.note, old.updated_at))
+    on conflict (id) do update set teacher_id = excluded.teacher_id, digest = excluded.digest, deleted_at = now();
+  return old;
+end $b$;
+revoke execute on function public.portal_self_tombstone() from public, anon, authenticated;
+drop trigger if exists trg_portal_self_tombstone on public.student_portal_self_assessments;
+create trigger trg_portal_self_tombstone before delete on public.student_portal_self_assessments for each row execute function public.portal_self_tombstone();
+
+-- الخادم فقط: الطالب يقيّم نفسه لهذا الأسبوع (إنشاء أو تعديل). بجلسته وإذن «التقييم الذاتي»، والبنود كلها 1..4 بلا زيادة.
+create or replace function public.portal_self_assess(p_account uuid, p_sv integer, p_answers jsonb, p_note text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare a public.student_portal_accounts; v_keys text[] := array['c_attend','c_hw','c_part','c_rules','u_lessons','u_alone','u_test'];
+  v_k text; v_v jsonb; v_clean jsonb := '{}'::jsonb; v_note text; v_week date;
+begin
+  a := public.portal_session_account(p_account, p_sv);
+  if a.id is null then return jsonb_build_object('status', 'gone'); end if;
+  if not coalesce((public.portal_feature_flags(a.teacher_id, a.student_id)->>'self_assess')::boolean, false) then
+    return jsonb_build_object('status', 'off');
+  end if;
+  if p_answers is null or jsonb_typeof(p_answers) <> 'object' then return jsonb_build_object('status', 'bad'); end if;
+  if exists (select 1 from jsonb_object_keys(p_answers) k where not (k = any(v_keys))) then return jsonb_build_object('status', 'bad'); end if;
+  foreach v_k in array v_keys loop
+    v_v := p_answers->v_k;
+    if v_v is null or jsonb_typeof(v_v) <> 'number' or (v_v::text) not in ('1', '2', '3', '4') then
+      return jsonb_build_object('status', 'bad');
+    end if;
+    v_clean := v_clean || jsonb_build_object(v_k, (v_v::text)::integer);
+  end loop;
+  v_note := nullif(btrim(regexp_replace(replace(coalesce(p_note, ''), chr(13), ''),
+    '[' || chr(8234) || '-' || chr(8238) || chr(8294) || '-' || chr(8297) || chr(8203) || '-' || chr(8207) || ']', '', 'g')), '');
+  if char_length(coalesce(v_note, '')) > 300 then return jsonb_build_object('status', 'bad'); end if;
+  v_week := (now() at time zone 'Asia/Riyadh')::date - extract(dow from (now() at time zone 'Asia/Riyadh'))::integer;
+  insert into public.student_portal_self_assessments (teacher_id, student_id, week_start, answers, note)
+    values (a.teacher_id, a.student_id, v_week, v_clean, v_note)
+    on conflict (teacher_id, student_id, week_start) do update set answers = excluded.answers, note = excluded.note, updated_at = now();
+  return jsonb_build_object('status', 'ok');
+end $b$;
+revoke execute on function public.portal_self_assess(uuid, integer, jsonb, text) from public, anon, authenticated;
+grant execute on function public.portal_self_assess(uuid, integer, jsonb, text) to service_role;
+
 -- ============================================================
 -- النسخة الاحتياطية الشاملة للمسؤول (app-07: exportFullBackup)
 -- سياسات الجداول تمنع المسؤول من قراءة بيانات المعلمين في أغلب جداول إدارة الصف (خصوصية مقصودة للشاشات)،
@@ -2323,7 +2413,8 @@ returns text[] language sql immutable set search_path = '' as $fn$
     'lesson_plans', 'classroom_homework', 'classroom_homework_status', 'classroom_tasks', 'classroom_task_students',
     'survey_campaigns', 'survey_campaign_sections', 'survey_invites', 'survey_responses',
     'leader_followups', 'leader_templates', 'classroom_improvements', 'classroom_improvement_scores',
-    'classroom_grade_extra', 'classroom_grade_extra_moves', 'student_portal_permissions', 'student_portal_messages'
+    'classroom_grade_extra', 'classroom_grade_extra_moves', 'student_portal_permissions', 'student_portal_messages',
+    'student_portal_self_assessments'
   ]::text[]
 $fn$;
 
@@ -2405,7 +2496,8 @@ begin
     'leader_followups', 'leader_templates', 'student_report_shares', 'support_messages', 'survey_campaign_sections', 'survey_campaigns', 'survey_invites',
     'survey_responses', 'tasks', 'user_app_settings', 'grade_history', 'classroom_improvements', 'classroom_improvement_scores',
     'classroom_grade_extra', 'classroom_grade_extra_moves', 'student_portal_accounts', 'student_portal_snapshots',
-    'student_portal_permissions', 'student_portal_messages', 'student_portal_message_tombstones'
+    'student_portal_permissions', 'student_portal_messages', 'student_portal_message_tombstones',
+    'student_portal_self_assessments'
   ] loop
     if to_regclass(format('public.%I', v_t)) is null then continue; end if;
     execute format('drop policy if exists %I on public.%I', 'block_disabled_accounts', v_t);

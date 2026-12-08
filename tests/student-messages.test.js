@@ -488,3 +488,106 @@ test('صفحة الطالب (ب): «أوافق» لا يُرسل بلا اختي
   assert.match(h, /value="1" checked/);
   assert.match(h, /name="k" value="absence"/);
 });
+
+/* ============ المرحلة 2-ب: التقييم الذاتي ============ */
+
+test('التقييم الذاتي: البنود والمقياس مرآة واحدة في /m وapp-60 ومفاتيح القاعدة', () => {
+  const app = loadApp({});
+  assert.deepEqual(JSON.parse(runInAppContext(app, 'JSON.stringify(SA_ITEMS)')), JSON.parse(JSON.stringify(M.SA_ITEMS)));
+  assert.deepEqual(JSON.parse(runInAppContext(app, 'JSON.stringify(SA_SCALES)')), JSON.parse(JSON.stringify(M.SA_SCALES)));
+  const keys = /v_keys text\[\] := array\[([^\]]*)\]/.exec(fnDef('portal_self_assess'))[1].match(/'([a-z_]+)'/g).map(x => x.slice(1, -1));
+  assert.deepEqual(keys, M.SA_ITEMS.map(i => i.key));
+  const mcp = fs.readFileSync(path.join(root, 'api', 'mcp.js'), 'utf8');
+  M.SA_ITEMS.forEach(i => assert.ok(mcp.includes(`${i.key}: '${i.text}'`), 'الموصل: ' + i.key));
+});
+
+test('التقييم الذاتي في القاعدة: المعلم يقرأ فقط، والطالب يكتب بدالة الخادم بجلسته وإذنه، صف لكل أسبوع؛ والنسخ والتعطيل والسلة', () => {
+  assert.match(BLK, /create policy "self assess: owner read" on public\.student_portal_self_assessments for select using \(auth\.uid\(\) = teacher_id\);/);
+  assert.match(BLK, /revoke all on public\.student_portal_self_assessments from anon, authenticated;\s+grant select on public\.student_portal_self_assessments to authenticated;/);
+  assert.doesNotMatch(BLK, /on public\.student_portal_self_assessments for (insert|update|delete|all)/);
+  assert.match(BLK, /unique \(teacher_id, student_id, week_start\)/);
+  const fn = fnDef('portal_self_assess');
+  assert.match(fn, /portal_session_account\(p_account, p_sv\)/);
+  assert.match(fn, /->>'self_assess'\)::boolean, false\)/);
+  assert.match(fn, /not in \('1', '2', '3', '4'\)/);
+  assert.match(fn, /where not \(k = any\(v_keys\)\)/, 'لا مفاتيح زائدة');
+  assert.match(fn, /on conflict \(teacher_id, student_id, week_start\) do update/);
+  assert.match(BLK, /revoke execute on function public\.portal_self_assess\(uuid, integer, jsonb, text\) from public, anon, authenticated;\s+grant execute on function public\.portal_self_assess\(uuid, integer, jsonb, text\) to service_role;/);
+  assert.match(fnDef('portal_student_inbox'), /if coalesce\(\(v_flags->>'self_assess'\)::boolean, false\) then/);
+  const t = 'student_portal_self_assessments';
+  const dis = SQL.slice(SQL.indexOf('-- فرض «تعطيل الحساب» من القاعدة نفسها'));
+  assert.match(dis.slice(0, dis.indexOf('end loop')), new RegExp(`'${t}'`));
+  assert.match(/function public\.admin_backup_tables\(\)[\s\S]*?\]::text\[\]/.exec(SQL)[0], new RegExp(`'${t}'`));
+  const full = fs.readFileSync(path.join(root, 'app', 'app-07-backup-export.js'), 'utf8');
+  assert.match(full, new RegExp(`const tables = \\[[^\\]]*'${t}'`));
+  assert.match(full, new RegExp(`${t}\\.csv`));
+  assert.match(fs.readFileSync(path.join(root, 'app', 'app-08-admin.js'), 'utf8'), new RegExp(`sb\\.from\\('${t}'\\)\\.select\\('\\*'\\)\\.eq\\('teacher_id', uid\\)`));
+  assert.match(fs.readFileSync(path.join(root, 'app', 'app-32-trash.js'), 'utf8'), new RegExp(`trashRowsRubric\\('${t}', f\\)[\\s\\S]*\\{ t: '${t}', rows: portalSelf \\}`));
+  const restore = SQL.slice(SQL.indexOf('create or replace function public.restore_deleted_item'), SQL.indexOf('revoke execute on function public.restore_deleted_item'));
+  assert.match(/v_allowed text\[\] := array\[[\s\S]*?\];/.exec(restore)[0], new RegExp(`'${t}'`));
+  assert.match(restore, /if v_tab = 'student_portal_self_assessments' then[\s\S]*t\.digest = public\.portal_self_digest\(r\.student_id, r\.week_start, r\.answers, r\.note, r\.updated_at\)/, 'لا يُسترجع تقييم إلا كما حُذف');
+  assert.match(BLK, /create trigger trg_portal_self_tombstone before delete on public\.student_portal_self_assessments for each row/);
+});
+
+const fullSelf = { c_attend: '4', c_hw: '3', c_part: '2', c_rules: '4', u_lessons: '3', u_alone: '1', u_test: '2' };
+test('صفحة الطالب: نموذج التقييم بإذنه فقط، كل بند required، ويمتلئ بتقييم هذا الأسبوع؛ والإرسال بالأرقام فقط ثم إعادة توجيه', async () => {
+  const base = { status: 'ok', features: { self_assess: true }, messages: [] };
+  let res = await run(fakeSb({ tables: tables(), rpc: { portal_student_inbox: base } }), { headers: { host: 'shahid.example', cookie: cookie() } });
+  assert.match(res.body, /قيّم نفسك هذا الأسبوع/);
+  assert.equal((res.body.match(/type="radio" name="c_attend"/g) || []).length, 4);
+  assert.equal((res.body.match(/ required/g) || []).length >= 7, true);
+  assert.doesNotMatch(res.body, / style="/, 'CSP');
+  res = await run(fakeSb({ tables: tables(), rpc: { portal_student_inbox: Object.assign({}, base, { features: { self_assess: false } }) } }), { headers: { host: 'shahid.example', cookie: cookie() } });
+  assert.doesNotMatch(res.body, /value="self"/);
+  res = await run(fakeSb({ tables: tables(), rpc: { portal_student_inbox: Object.assign({}, base, { self: { answers: { c_attend: 2 }, note: '<i>الكسور</i>', at: '2026-12-08T10:00:00Z' } }) } }), { headers: { host: 'shahid.example', cookie: cookie() } });
+  assert.match(res.body, /name="c_attend" value="2" checked/);
+  assert.match(res.body, /&lt;i&gt;الكسور/);
+  assert.match(res.body, /حفظ التعديل/);
+
+  let sb = fakeSb({ tables: tables(), rpc: { portal_self_assess: { status: 'ok' } } });
+  res = await run(sb, post(Object.assign({ a: 'self', n: ' الكسور‮ ', evil: '9' }, fullSelf)));
+  assert.equal(res.statusCode, 303);
+  assert.equal(res.headers.location, '/m?ok=self#self');
+  assert.deepEqual(sb.log.find(l => l.rpc).args, { p_account: ACC, p_sv: 3, p_answers: { c_attend: 4, c_hw: 3, c_part: 2, c_rules: 4, u_lessons: 3, u_alone: 1, u_test: 2 }, p_note: 'الكسور' });
+
+  sb = fakeSb({ tables: tables(), rpc: { portal_self_assess: { status: 'ok' }, portal_student_inbox: base } });
+  res = await run(sb, post(Object.assign({}, fullSelf, { a: 'self', u_test: '5' })));
+  assert.equal(sb.log.filter(l => l.rpc === 'portal_self_assess').length, 0, 'قيمة خارج 1..4');
+  assert.match(res.body, /اختر إجابة لكل بند/);
+  assert.match(res.body, /name="c_hw" value="3" checked/, 'ما اختاره لا يضيع');
+
+  sb = fakeSb({ tables: tables(), rpc: { portal_self_assess: { status: 'off' }, portal_student_inbox: base } });
+  res = await run(sb, post(Object.assign({ a: 'self' }, fullSelf)));
+  assert.match(res.body, /مغلق حاليًا/);
+
+  const req = post(Object.assign({ a: 'self' }, fullSelf)); req.headers['sec-fetch-site'] = 'cross-site';
+  sb = fakeSb({ tables: tables() });
+  assert.equal((await run(sb, req)).statusCode, 403);
+  assert.equal(sb.log.filter(l => l.rpc).length, 0);
+});
+
+test('المعلم: «قيّم نفسه» في سطر الطالب لهذا الأسبوع، وتقييمه مهرَّبًا في محادثته؛ والاستعلامات مصفّاة بالمعلم والطالب', async () => {
+  const log = [];
+  const week = runInAppContext(loadApp({}), 'piWeekStart()');
+  const app = loadApp({ supabaseClient: msgClient(log, { student_portal_self_assessments: [{ student_id: ST1, week_start: week, answers: { c_attend: 4, c_hw: 1, c_part: 3, c_rules: 4, u_lessons: 2, u_alone: 2, u_test: 3 }, note: '<img src=x onerror=1>', updated_at: '2026-12-08T10:00:00Z' }] }), currentUser: { id: 'u1' } });
+  setup(app);
+  await runInAppContext(app, `openStudentPortal('${SEC}')`);
+  assert.match(runInAppContext(app, `portalStudentInteractHtml(spState, crmStudents[0])`), /قيّم نفسه/);
+  log.length = 0;
+  await runInAppContext(app, `openPortalThread('${ST1}', '${SEC}')`);
+  const q = log.find(l => l.table === 'student_portal_self_assessments');
+  assert.ok(q.filters.some(([c, v]) => c === 'teacher_id' && v === 'u1') && q.filters.some(([c, v]) => c === 'student_id' && v === ST1));
+  const html = runInAppContext(app, `document.getElementById('piBody').innerHTML`);
+  assert.match(html, /تقييمه لنفسه/);
+  assert.match(html, /التزام 3 من 4 · فهم 2\.3 من 4/);
+  assert.doesNotMatch(html, /<img src=x/);
+  const perms = log.filter(l => l.table === 'student_portal_permissions');
+  assert.ok(perms.length, 'الأذونات تُقرأ');
+});
+
+test('قراءة الأذونات في النافذة والمحادثة تجلب كل الميزات (لا يظهر إذن الاتفاق أو التقييم «مثل الأعلى» خطأً)', () => {
+  const src = fs.readFileSync(path.join(root, 'app', 'app-60-student-messages.js'), 'utf8');
+  const sels = src.match(/from\('student_portal_permissions'\)\.select\('[^']*'\)/g);
+  assert.ok(sels.length >= 4);
+  sels.forEach(x => ['messages', 'self_assess', 'followup', 'homework'].forEach(f => assert.ok(x.includes(f), x + ' ← ' + f)));
+});

@@ -91,14 +91,15 @@ async function trashCaptureStudent(studentId, ownerId){
   const stu = await trashRows('classroom_students', [['eq', 'id', studentId], ['eq', 'teacher_id', ownerId]]);
   if(!stu.length) return null;
   const f = [['eq', 'student_id', studentId], ['eq', 'teacher_id', ownerId]];
-  const [incidents, cases, attendance, positives, privates, followups, grades, periods, homework, tasks, marks, rubricMarks, rubricNotes, improveScores, extras, extraMoves, portalMsgs] = await Promise.all([
+  const [incidents, cases, attendance, positives, privates, followups, grades, periods, homework, tasks, marks, rubricMarks, rubricNotes, improveScores, extras, extraMoves, portalMsgs, portalSelf] = await Promise.all([
     trashRows('classroom_incidents', f), trashRows('academic_cases', f), trashRows('classroom_attendance', f),
     trashRows('classroom_positive_notes', f), trashRows('classroom_private_notes', f), trashRows('classroom_followups', f),
     trashRows('classroom_grade_scores', f), trashRows('classroom_grade_period_scores', f), trashRows('classroom_homework_status', f),
     trashRows('classroom_task_students', f), trashRows('classroom_tool_marks', f), trashRowsRubric('classroom_rubric_marks', f), trashRowsRubric('classroom_rubric_notes', f),
     trashRowsRubric('classroom_improvement_scores', f),
     trashRowsRubric('classroom_grade_extra', f), trashRowsRubric('classroom_grade_extra_moves', f),
-    trashRowsRubric('student_portal_messages', f) /* رسائله مع معلمه (app-60): تُسترجع معه */
+    trashRowsRubric('student_portal_messages', f), /* رسائله مع معلمه (app-60): تُسترجع معه */
+    trashRowsRubric('student_portal_self_assessments', f) /* تقييمه لنفسه (app-60) */
   ]);
   const actions = followups.length ? await trashRows('classroom_followup_actions', [['eq', 'teacher_id', ownerId], ['in', 'followup_id', trashIds(followups)]]) : [];
   return {
@@ -113,7 +114,7 @@ async function trashCaptureStudent(studentId, ownerId){
       { t: 'classroom_rubric_marks', rows: rubricMarks }, { t: 'classroom_rubric_notes', rows: rubricNotes },
       { t: 'classroom_improvement_scores', rows: improveScores },
       { t: 'classroom_grade_extra', rows: extras }, { t: 'classroom_grade_extra_moves', rows: extraMoves },
-      { t: 'student_portal_messages', rows: portalMsgs }
+      { t: 'student_portal_messages', rows: portalMsgs }, { t: 'student_portal_self_assessments', rows: portalSelf }
     ]
   };
 }

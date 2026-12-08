@@ -255,6 +255,7 @@ const CSS = ":root{--ink:#15445a;--muted:#51636d;--line:#dfe6ea;--soft:#f3f6f8;-
   + ".bub.s{align-self:flex-start;background:var(--ink);color:#fff;border-end-start-radius:4px}.bub.t{align-self:flex-end;background:var(--soft);border:1px solid var(--line);border-end-end-radius:4px}"
   + ".bub small{display:block;font-size:.7rem;opacity:.75;margin-top:2px}"
   + ".opt{display:flex;align-items:flex-start;gap:8px;border:1px solid var(--line);border-radius:12px;padding:9px 10px;margin-top:6px;font-size:.9rem;cursor:pointer}.opt input{margin-top:5px;flex:none}.opt:has(input:checked){border-color:var(--ink);background:var(--soft)}"
+  + "fieldset.sa{border:0;padding:0;margin:10px 0 0}fieldset.sa legend{font-size:.9rem;padding:0;margin-bottom:4px}.sa-o{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}.sa-o label{display:block;margin:0;cursor:pointer}.sa-o input{position:absolute;opacity:0;width:1px;height:1px}.sa-o span{display:block;text-align:center;border:1px solid var(--line);border-radius:10px;padding:7px 2px;font-size:.8rem}.sa-o input:checked+span{border-color:var(--ink);background:var(--soft);font-weight:700}.sa-o input:focus-visible+span{outline:2px solid var(--ink)}"
   + "textarea{width:100%;font:inherit;font-size:16px;border:1.5px solid #c2c1c1;border-radius:12px;padding:10px 12px;background:#fff;color:var(--ink);min-height:84px;resize:vertical}"
   + BAR_CSS + ".lift{margin-top:-30px;position:relative}"
   + "@media print{body{background:#fff}.nav,.acc,button{display:none!important}.sec{break-inside:avoid}.top,.chip,.bar i,th{-webkit-print-color-adjust:exact;print-color-adjust:exact}}";
@@ -325,7 +326,10 @@ function normalizeInbox(r){
       review: dateOnly(x.review_date),
       agreement: ag && (ag.status === 'agreed' || ag.status === 'wants_talk') ? { status: ag.status, commitment: typeof ag.commitment === 'string' ? ag.commitment : '', support: typeof ag.support === 'string' ? ag.support : '' } : null };
   }) : [];
-  return { allowed: f.messages === true, list, followups };
+  const sv = obj(o.self), sa = sv && obj(sv.answers);
+  const self = f.self_assess === true && sa ? { answers: Object.fromEntries(SA_ITEMS.map(it => [it.key, [1, 2, 3, 4].includes(sa[it.key]) ? sa[it.key] : 0])),
+    note: typeof sv.note === 'string' ? sv.note.slice(0, 300) : '', at: msgTime(sv.at) } : null;
+  return { allowed: f.messages === true, list, followups, selfAllowed: f.self_assess === true, self };
 }
 
 /* قسم «اتفاق المتابعة»: لكل متابعة مفتوحة نموذج بخيارين واختيار «أوافق» أو «أريد أن أتحدث أولًا» (بلا سكربت) */
@@ -378,6 +382,51 @@ function agreeHtml(inbox, note, noteFor, which){
   }).join('');
 }
 
+/* التقييم الذاتي (المرحلة 2-ب): مرآة حرفية لـSA_ITEMS في app-60 ومفاتيح portal_self_assess (اختبار يقارن). */
+const SA_SCALES = {
+  c: ['نادرًا', 'أحيانًا', 'غالبًا', 'دائمًا'],
+  u: ['لم أفهم', 'فهمت قليلًا', 'فهمت أغلبه', 'فهمت كله']
+};
+const SA_ITEMS = [
+  { key: 'c_attend', part: 'c', text: 'أحضر الحصة في موعدها' },
+  { key: 'c_hw', part: 'c', text: 'أسلّم واجباتي في وقتها' },
+  { key: 'c_part', part: 'c', text: 'أشارك وأسأل في الحصة' },
+  { key: 'c_rules', part: 'c', text: 'ألتزم بقواعد الصف' },
+  { key: 'u_lessons', part: 'u', text: 'فهمي لدروس هذا الأسبوع' },
+  { key: 'u_alone', part: 'u', text: 'أحل التمارين وحدي' },
+  { key: 'u_test', part: 'u', text: 'جاهزيتي للاختبار القادم' }
+];
+
+/* قيم النموذج ← { answers, note } أو null إن نقص بند (لا يُقبل إلا 1..4 لكل بند معروف) */
+function readSelfForm(f){
+  const answers = {};
+  for(const it of SA_ITEMS){
+    const v = f[it.key];
+    if(typeof v !== 'string' || !/^[1-4]$/.test(v)) return null;
+    answers[it.key] = Number(v);
+  }
+  const note = typeof f.n === 'string' ? f.n.replace(/\r\n?/g, '\n').replace(BIDI_RE, '').trim().slice(0, 300) : '';
+  return { answers, note };
+}
+
+/* قسم «قيّم نفسك هذا الأسبوع»: بنود بأربع درجات (بلا سكربت؛ required في كل بند)، ممتلئ بتقييمه السابق ليعدّله */
+function selfHtml(inbox, note, draft){
+  if(!inbox || !inbox.selfAllowed) return '';
+  const cur = draft || inbox.self || null;
+  const group = part => SA_ITEMS.filter(it => it.part === part).map(it => {
+    const v = cur && cur.answers ? cur.answers[it.key] : 0;
+    return `<fieldset class="sa"><legend>${escapeHtml(it.text)}</legend><div class="sa-o">${SA_SCALES[part].map((l, i) =>
+      `<label><input type="radio" name="${it.key}" value="${i + 1}"${i === 0 ? ' required' : ''}${v === i + 1 ? ' checked' : ''}><span>${escapeHtml(l)}</span></label>`).join('')}</div></fieldset>`;
+  }).join('');
+  return msgBox(note)
+    + (inbox.self && !draft ? `<div class="ev">قيّمت نفسك هذا الأسبوع${inbox.self.at ? ' (' + ltr(escapeHtml(inbox.self.at)) + ')' : ''}. تقدر تعدّل تقييمك حتى نهاية الأسبوع.</div>` : '')
+    + `<form method="post" action="/m"><input type="hidden" name="a" value="self">`
+    + `<p class="sub">التزامي</p>${group('c')}<p class="sub">فهمي للمادة</p>${group('u')}`
+    + `<label for="sn">ما الذي تريد أن يعيد معلمك شرحه؟ (اختياري)</label><textarea id="sn" name="n" maxlength="300">${escapeHtml(cur && cur.note ? cur.note : '')}</textarea>`
+    + `<button type="submit">${inbox.self ? 'حفظ التعديل' : 'إرسال تقييمي'}</button></form>`
+    + '<div class="fn">تقييمك يصل لمعلمك ليساعدك، وليس عليه درجة. كن صريحًا.</div>';
+}
+
 /* قسم «رسائلي مع المعلم»: يظهر إن سمح المعلم بالرسائل أو بينهما رسائل سابقة.
    الأحدث أسفل والقائمة تبدأ من أسفلها (column-reverse، بلا سكربت). */
 function chatHtml(inbox, draft, note){
@@ -410,6 +459,10 @@ function buildStudentPage(data, nonce, meta){
   if(agree) add('agree', 'اتفاق المتابعة', agree);
   const agreed = agreeHtml(meta.inbox, agree ? null : meta.agreeMsg, meta.agreeFor, 'done');
   if(chatFirst) add('chat', 'رسائلي مع المعلم', chat);
+  /* التقييم الذاتي: أعلى الصفحة ما لم يقيّم نفسه هذا الأسبوع، وبعد تقييمه آخرها (ليعدّله) */
+  const selfSec = selfHtml(meta.inbox, meta.selfMsg, meta.selfDraft);
+  const selfFirst = !!(selfSec && !meta.inbox.self);
+  if(selfFirst) add('self', 'قيّم نفسك هذا الأسبوع', selfSec);
 
   const perf = d.items.filter(i => i.category === 'performance'), tests = d.items.filter(i => i.category === 'tests');
   if(d.items.length){
@@ -484,6 +537,7 @@ function buildStudentPage(data, nonce, meta){
   }
 
   if(chat && !chatFirst) add('chat', 'رسائلي مع المعلم', chat);
+  if(selfSec && !selfFirst) add('self', 'تقييمي لنفسي هذا الأسبوع', selfSec);
   /* المتفق عليه: آخر الصفحة (يبقى للتذكير). بلا اتفاق معلّق يأخذ رابط #agree فتصل إليه إعادة التوجيه بعد «أوافق» */
   if(agreed) add(agree ? 'agreed' : 'agree', 'اتفاقي مع معلمي', agreed);
   if(meta.unpublished) body = '<div class="msg e">لم ينشر معلمك درجاتك بعد. ستظهر هنا حين ينشرها.</div>' + body;
@@ -552,7 +606,7 @@ function sendPage(res, status, html, nonce, cookie){
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(html);
 }
-const REDIRECTS = ['/m?ok=sent#chat', '/m?ok=agreed#agree', '/m?ok=talk#agree'];
+const REDIRECTS = ['/m?ok=sent#chat', '/m?ok=agreed#agree', '/m?ok=talk#agree', '/m?ok=self#self'];
 function redirect(res, cookie, location){
   res.status(303);
   res.setHeader('Cache-Control', 'no-store, max-age=0');
@@ -575,6 +629,9 @@ const MSG = {
   sent: { ok: true, text: 'وصلت رسالتك لمعلمك.' },
   agreed: { ok: true, text: 'تم اتفاقكما، ووصل اختيارك لمعلمك. بالتوفيق!' },
   talk: { ok: true, text: 'وصل لمعلمك أنك تريد أن تتحدث معه أولًا.' },
+  self: { ok: true, text: 'وصل تقييمك لمعلمك. شكرًا على صراحتك!' },
+  selfBad: { text: 'اختر إجابة لكل بند، ثم أرسل.' },
+  selfOff: { text: 'التقييم الذاتي مغلق حاليًا من معلمك.' },
   agreeBad: { text: 'اختر خطوة تلتزم بها وما تحتاجه من معلمك، ثم «أوافق».' },
   agreeDone: { text: 'هذه المتابعة متفق عليها مسبقًا. لتغييرها كلّم معلمك.' },
   agreeGone: { text: 'هذه المتابعة لم تعد مفتوحة للاتفاق.' },
@@ -652,7 +709,7 @@ function queryOk(req){
   if(v === undefined){
     try { v = new URL(String(req.url || ''), 'http://x').searchParams.get('ok'); } catch(e){ v = null; }
   }
-  return v === 'sent' || v === 'agreed' || v === 'talk' ? v : '';
+  return v === 'sent' || v === 'agreed' || v === 'talk' || v === 'self' ? v : '';
 }
 
 /* رقم الدخول من رابط البطاقة (?u=) — يُقبل بشكله الصارم فقط، وإلا يُهمل بصمت */
@@ -690,7 +747,7 @@ function createHandler(opts){
 
     /* cardLogin: رقم دخول من رابط بطاقة QR (GET /m?u=…) — يملأ نموذج الدخول فقط، ولا يدخل به أحدًا */
     /* chatMsg: نتيجة إرسال رسالة — تُعرض داخل قسم الرسائل لا أعلى الصفحة */
-    const showStudent = async (msg, cookie, cardLogin, draft, chatMsg, agreeMsg, agreeFor) => {
+    const showStudent = async (msg, cookie, cardLogin, draft, chatMsg, agreeMsg, agreeFor, selfMsg, selfDraft) => {
       let r;
       try { r = await loadSession(supabase, sess); } catch(e){ return sendPage(res, 503, buildLoginPage(nonce, MSG.down, cardLogin), nonce); }
       if(!r.ok) return sendPage(res, 200, buildLoginPage(nonce, r.why === 'stopped' ? MSG.stopped : null, cardLogin), nonce, clear);
@@ -702,20 +759,20 @@ function createHandler(opts){
         const ib = await supabase.rpc('portal_student_inbox', { p_account: sess.account, p_sv: sess.sv });
         inbox = ib && !ib.error ? normalizeInbox(ib.data) : null;
       } catch(e){ inbox = null; }
-      const shown = inbox && (inbox.allowed || inbox.list.length || inbox.followups.length);
+      const shown = inbox && (inbox.allowed || inbox.list.length || inbox.followups.length || inbox.selfAllowed);
       if(!r.data && !shown){
-        const m = chatMsg || agreeMsg || msg;
+        const m = chatMsg || agreeMsg || selfMsg || msg;
         return sendPage(res, 200, buildMessagePage('صفحتك جاهزة', (m && !m.ok ? m.text + ' ' : '') + 'لم ينشر معلمك درجاتك بعد. عُد لاحقًا.', nonce), nonce, cookie);
       }
       const data = r.data || normalizePayload({ v: 1 });
-      return sendPage(res, 200, buildStudentPage(data, nonce, { publishedAt: r.publishedAt, msg, inbox, draft, chatMsg, agreeMsg, agreeFor, unpublished: !r.data }), nonce, cookie);
+      return sendPage(res, 200, buildStudentPage(data, nonce, { publishedAt: r.publishedAt, msg, inbox, draft, chatMsg, agreeMsg, agreeFor, selfMsg, selfDraft, unpublished: !r.data }), nonce, cookie);
     };
 
     if(method !== 'POST'){
       const cardLogin = queryLogin(req);
       if(!sess) return sendPage(res, 200, buildLoginPage(nonce, cardLogin ? MSG.card : null, cardLogin), nonce, readCookie(req, COOKIE) ? clear : null);
       const ok = queryOk(req);
-      return showStudent(null, null, cardLogin, '', ok === 'sent' ? MSG.sent : null, ok === 'agreed' ? MSG.agreed : (ok === 'talk' ? MSG.talk : null));
+      return showStudent(null, null, cardLogin, '', ok === 'sent' ? MSG.sent : null, ok === 'agreed' ? MSG.agreed : (ok === 'talk' ? MSG.talk : null), null, ok === 'self' ? MSG.self : null);
     }
 
     let f;
@@ -723,7 +780,7 @@ function createHandler(opts){
     catch(e){ return sendPage(res, e instanceof BodyError ? e.status : 400, buildLoginPage(nonce, MSG.bad), nonce); }
     const act = f.a;
     /* دفاع إضافي فوق SameSite=Lax: أوامر الجلسة لا تُقبل من موقع آخر */
-    if((act === 'msg' || act === 'agree' || act === 'password' || act === 'logout') && crossSite(req)){
+    if((act === 'msg' || act === 'agree' || act === 'self' || act === 'password' || act === 'logout') && crossSite(req)){
       return sendPage(res, 403, buildMessagePage('غير مسموح', 'أرسل من صفحتك نفسها.', nonce), nonce);
     }
 
@@ -770,6 +827,24 @@ function createHandler(opts){
       if(st === 'done') return showStudent(null, null, '', '', null, MSG.agreeDone, fid);
       if(st === 'closed' || st === 'off') return showStudent(null, null, '', '', null, MSG.agreeGone, fid);
       return showStudent(null, null, '', '', null, MSG.agreeBad, fid);
+    }
+
+    if(act === 'self'){
+      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      const sf = readSelfForm(f);
+      /* نقص بند: يُعاد النموذج بما اختاره (لا يضيع) */
+      if(!sf){
+        const part = { answers: Object.fromEntries(SA_ITEMS.map(it => [it.key, /^[1-4]$/.test(String(f[it.key] || '')) ? Number(f[it.key]) : 0])), note: typeof f.n === 'string' ? f.n.slice(0, 300) : '' };
+        return showStudent(null, null, '', '', null, null, null, MSG.selfBad, part);
+      }
+      let r;
+      try { r = await supabase.rpc('portal_self_assess', { p_account: sess.account, p_sv: sess.sv, p_answers: sf.answers, p_note: sf.note }); } catch(e){ r = { error: e }; }
+      if(r.error || !r.data) return showStudent(null, null, '', '', null, null, null, MSG.down, sf);
+      const st = r.data.status;
+      if(st === 'ok') return redirect(res, null, '/m?ok=self#self');
+      if(st === 'gone') return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      if(st === 'off') return showStudent(null, null, '', '', null, null, null, MSG.selfOff);
+      return showStudent(null, null, '', '', null, null, null, MSG.selfBad, sf);
     }
 
     if(act === 'password'){
@@ -858,4 +933,8 @@ module.exports.chatHtml = chatHtml;
 module.exports.crossSite = crossSite;
 module.exports.FA_LIBRARY = FA_LIBRARY;
 module.exports.FA_NO_SUPPORT = FA_NO_SUPPORT;
+module.exports.SA_ITEMS = SA_ITEMS;
+module.exports.SA_SCALES = SA_SCALES;
+module.exports.selfHtml = selfHtml;
+module.exports.readSelfForm = readSelfForm;
 module.exports.agreeHtml = agreeHtml;
