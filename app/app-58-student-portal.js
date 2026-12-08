@@ -275,6 +275,7 @@ function spRender(){
   const lastPub = [...st.snaps.values()].sort().pop() || '';
   const needCodes = students.filter(s => { const k = portalStatusOf(st.accounts.get(s.id), nowMs).key; return k === 'none' || k === 'expired'; });
   const issued = students.filter(s => st.issued.has(s.id));
+  const withAcc = students.filter(s => spCardable(st, s.id, true)).length;
   const dis = st.busy || st.publishing ? 'disabled' : '';
   const prefs = gradeReportPrefsNow();
   const subject = gradeReportSubject(prefs);
@@ -284,7 +285,7 @@ function spRender(){
     const iss = st.issued.get(s.id);
     const sid = escapeHtml(s.id);
     const sub = [acc ? 'رقم الدخول ' + portalLoginText(acc.login_id) : '', acc && acc.last_login_at ? 'آخر دخول ' + spDate(acc.last_login_at) : '', st.snaps.has(s.id) ? '' : 'لم تُنشر صفحته بعد'].filter(Boolean).join(' · ');
-    const wa = iss ? waChatUrl(s.student_phone, portalWaText({ name: String(s.full_name || '').split(' ')[0], subject, url: portalUrl(), login: iss.login, code: iss.code })) : '';
+    const wa = iss ? waChatUrl(s.student_phone, portalWaText({ name: String(s.full_name || '').split(' ')[0], subject, url: portalCardUrl(iss.login), login: iss.login, code: iss.code })) : '';
     return `<div class="tlx-ans">
       <div class="tlx-ans-top"><span>${escapeHtml(s.full_name)}</span><span class="tlx-pill ${ps.cls}">${escapeHtml(ps.label)}</span></div>
       ${sub ? `<small>${escapeHtml(sub)}</small>` : ''}
@@ -307,8 +308,10 @@ function spRender(){
     <div class="tlx-sec">رموز الدخول</div>
     ${needCodes.length || issued.length ? `<div class="tlx-btns">
       ${needCodes.length ? `<button type="button" class="tlx-btn is-ghost" ${dis} onclick="spIssueMissing()">رموز لمن لا حساب له (${needCodes.length})</button>` : ''}
-      ${issued.length ? `<button type="button" class="tlx-btn is-ghost" ${dis} onclick="spPrintCards()">طباعة البطاقات (${issued.length})</button>` : ''}
+      ${issued.length ? `<button type="button" class="tlx-btn is-ghost" ${dis} onclick="spPrintCards(false)">طباعة بطاقات الرموز الجديدة (${issued.length})</button>` : ''}
     </div>` : '<p class="sp-txt">لكل طلاب الشعبة حسابات. من نسي كلمة مروره: «رمز جديد» بجانب اسمه.</p>'}
+    ${withAcc ? `<div class="tlx-btns"><button type="button" class="tlx-btn is-ghost" ${dis} onclick="spPrintCards(true)">طباعة بطاقات QR للجميع (${withAcc})</button></div>
+    <p class="sp-txt">يمسح الطالب الرمز بكاميرا جواله فتفتح صفحته. بطاقة من فعّل حسابه تُطبع بلا رمز: يدخل بكلمة مروره مرة، ثم تفتح مباشرة 30 يومًا.</p>` : ''}
     ${issued.length ? '<p class="tlx-note sp-gap">الرموز الجديدة تظهر هنا مرة واحدة فقط: اطبعها أو أرسلها قبل إغلاق النافذة.</p>' : ''}
     <div class="tlx-sec">الطلاب (${students.length})</div>
     <div class="tlx-box">${rows || '<div class="tlx-ans"><small>لا طلاب في هذه الشعبة.</small></div>'}</div>`;
@@ -403,29 +406,71 @@ async function spToggle(studentId, disable){
 
 /* ============ البطاقات المطبوعة ============ */
 
-/* دالة صرفة: بطاقات A4 (8 بالصفحة) — أصناف spc- فريدة لا تتعارض مع style.css */
+/* رابط البطاقة: /m?u=رقم الدخول — يفتح صفحة الدخول برقمه جاهزًا. الرمز الأول لا يدخل الرابط أبدًا
+   (الروابط تبقى في سجلات الخادم وتاريخ المتصفح، والرمز سرّ)؛ والجلسة المحفوظة على جوال الطالب تفتح صفحته مباشرة. */
+function portalCardUrl(login){
+  return portalUrl() + '?u=' + encodeURIComponent(String(login || ''));
+}
+
+/* دالة صرفة: رمز QR بصيغة SVG (qrcode-generator من vendor/، يُحمَّل بـensureQrLib). مسار واحد من أرقام فقط —
+   لا نص من المستخدم داخله. يعيد '' إن لم تُحمَّل المكتبة (البطاقة تبقى صالحة بالرابط المكتوب). */
+function portalQrSvg(text){
+  if(typeof qrcode !== 'function') return '';
+  const q = qrcode(0, 'M');
+  q.addData(String(text));
+  q.make();
+  const n = q.getModuleCount();
+  let d = '';
+  for(let r = 0; r < n; r++) for(let c = 0; c < n; c++) if(q.isDark(r, c)) d += `M${c} ${r}h1v1h-1z`;
+  const w = n + 8; /* منطقة هادئة 4 وحدات حول الرمز (معيار QR) */
+  return `<svg class="spc-q" xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 ${w} ${w}" shape-rendering="crispEdges" role="img" aria-label="رمز الدخول السريع">`
+    + `<rect x="-4" y="-4" width="${w}" height="${w}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
+}
+
+/* دالة صرفة: بطاقات A4 (8 بالصفحة) — أصناف spc- فريدة لا تتعارض مع style.css.
+   x.code اختياري: بطاقة من صدر رمزه الآن فيها الرمز الأول؛ وبطاقة من فعّل حسابه بلا رمز («ادخل بكلمة مرورك»). */
 function portalCardsHtml(list, o){
   const e = escapeHtml;
   const css = '.spc{direction:rtl;font-family:\'Helvetica Neue W23 for SKY\',\'Cairo\',sans-serif;color:#15445a;display:grid;grid-template-columns:1fr 1fr;gap:6mm}'
     + '.spc-c{border:1.5px dashed #c2c1c1;border-radius:4mm;padding:4mm 5mm;break-inside:avoid;page-break-inside:avoid;font-size:11px;line-height:1.7}'
     + '.spc-c h4{margin:0 0 1mm;font-size:13px}.spc-c .spc-s{color:#51636d;font-size:10px}.spc-c .spc-k{display:flex;justify-content:space-between;border-top:1px solid #dfe6ea;margin-top:2mm;padding-top:2mm}'
-    + '.spc-c b{font-size:14px;letter-spacing:1px}.spc-c .spc-u{font-size:11px}.spc-c .spc-w{color:#7258a4;font-size:9.5px;margin-top:1mm}';
-  return `<style>${css}</style><div class="spc">${list.map(x => `<div class="spc-c"><h4>صفحتي — ${e(o.subject || 'المادة')}</h4>
+    + '.spc-c b{font-size:14px;letter-spacing:1px}.spc-c .spc-u{font-size:11px}.spc-c .spc-w{color:#7258a4;font-size:9.5px;margin-top:1mm}'
+    + '.spc-h{display:flex;gap:3mm;align-items:flex-start}.spc-h>div{flex:1;min-width:0}.spc-q{width:24mm;height:24mm;flex:none}.spc-c .spc-u bdi{font-size:9.5px;white-space:nowrap}';
+  return `<style>${css}</style><div class="spc">${list.map(x => {
+    const qr = portalQrSvg(portalCardUrl(x.login));
+    return `<div class="spc-c"><div class="spc-h"><div><h4>صفحتي — ${e(o.subject || 'المادة')}</h4>
     <div>${e(x.name)}</div><div class="spc-s">${e(o.section || '')}</div>
-    <div class="spc-u">الرابط: <bdi dir="ltr">${e(o.url)}</bdi></div>
-    <div class="spc-k"><span>رقم الدخول<br><b dir="ltr">${e(portalLoginText(x.login))}</b></span><span>الرمز لأول مرة<br><b dir="ltr">${e(x.code)}</b></span></div>
-    <div class="spc-w">بعد أول دخول تختار كلمة مرور خاصة بك. لا تعطِ رمزك لأحد.</div></div>`).join('')}</div>`;
+    ${qr ? '<div class="spc-s">امسح الرمز بكاميرا الجوال</div>' : ''}
+    <div class="spc-u">أو ادخل: <bdi dir="ltr">${e(o.url)}</bdi></div></div>${qr}</div>
+    <div class="spc-k"><span>رقم الدخول<br><b dir="ltr">${e(portalLoginText(x.login))}</b></span>${x.code ? `<span>الرمز لأول مرة<br><b dir="ltr">${e(x.code)}</b></span>` : '<span>كلمة المرور<br>التي اخترتها أنت</span>'}</div>
+    <div class="spc-w">${x.code ? 'بعد أول دخول تختار كلمة مرور خاصة بك. لا تعطِ رمزك لأحد.' : 'نسيت كلمة المرور؟ اطلب من معلمك رمزًا جديدًا.'}</div></div>`;
+  }).join('')}</div>`;
 }
 
-function spPrintCards(){
+/* من تُطبع بطاقته: من صدر رمزه الآن (بالرمز)؛ ومع all أيضًا من فعّل حسابه وليس موقوفًا (بلا رمز: يدخل بكلمة مروره).
+   حساب لم يُفعَّل ولا رمز له الآن لا بطاقة له: رمزه القديم لا يُستعاد، فيحتاج «رمز جديد». */
+function spCardable(st, studentId, all){
+  if(st.issued.has(studentId)) return true;
+  const acc = all && st.accounts.get(studentId);
+  return !!(acc && acc.activated_at && !acc.disabled);
+}
+
+async function spPrintCards(all){
   const st = spState;
   const area = document.getElementById('printArea');
-  if(!st || !area) return;
-  const students = crmStudentsOfSection(st.sectionId).filter(s => st.issued.has(s.id));
+  if(!st || !area || st.printing) return;
+  const students = crmStudentsOfSection(st.sectionId).filter(s => spCardable(st, s.id, all));
   if(!students.length) return;
+  st.printing = true;
+  try{ await ensureQrLib(); }
+  catch(e){ showToast('تعذّر تحميل رمز QR — ستُطبع البطاقات بالرابط المكتوب', 'error'); }
+  finally{ st.printing = false; }
+  if(spState !== st || !spOpen()) return;
   const prefs = gradeReportPrefsNow();
-  const html = portalCardsHtml(students.map(s => Object.assign({ name: s.full_name }, st.issued.get(s.id))),
-    { subject: gradeReportSubject(prefs), section: crmSectionLabel(st.sectionId), url: portalUrl() });
+  const html = portalCardsHtml(students.map(s => {
+    const iss = st.issued.get(s.id);
+    return iss ? { name: s.full_name, login: iss.login, code: iss.code } : { name: s.full_name, login: st.accounts.get(s.id).login_id };
+  }), { subject: gradeReportSubject(prefs), section: crmSectionLabel(st.sectionId), url: portalUrl() });
   printCleanupNow();
   area.innerHTML = html;
   /* الرموز لا تبقى في الصفحة بعد الطباعة */

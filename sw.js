@@ -26,7 +26,7 @@
      HTTPS/localhost، وهذا سلوك طبيعي متوقّع.
 */
 
-const APP_VERSION_SW = '4.05';
+const APP_VERSION_SW = '4.06';
 const CACHE_NAME = 'shahid-shell-v' + APP_VERSION_SW;
 /* الخطوط (خارجية): نخدمها من الكاش فورًا ونحدّثها بالخلفية.
    كاش منفصل لا يُحذف بتغيّر الإصدار. */
@@ -45,6 +45,7 @@ const APP_SHELL = [
   './vendor/xlsx.full.min.js',
   './vendor/html2canvas.min.js',
   './vendor/jspdf.umd.min.js',
+  './vendor/qrcode.js',
   './app/app-01-core.js',
   './app/app-02-templates-data.js',
   './app/app-03-auth-home-risk.js',

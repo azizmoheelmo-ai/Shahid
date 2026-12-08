@@ -411,7 +411,7 @@ function dateOnly(iso){
 
 /* حساب الجلسة من القاعدة. { ok, data, publishedAt } أو { ok:false, why: 'gone'|'stopped' } ؛ يرمي عند فشل القاعدة */
 async function loadSession(supabase, sess){
-  const a = await supabase.from('student_portal_accounts').select('id, teacher_id, student_id, session_version, disabled').eq('id', sess.account).maybeSingle();
+  const a = await supabase.from('student_portal_accounts').select('id, login_id, teacher_id, student_id, session_version, disabled').eq('id', sess.account).maybeSingle();
   if(a.error) throw a.error;
   const acc = a.data;
   if(!acc || acc.id !== sess.account || Number(acc.session_version) !== sess.sv) return { ok: false, why: 'gone' };
@@ -461,8 +461,21 @@ const MSG = {
   out: { ok: true, text: 'خرجت من هذا الجهاز.' },
   changed: { ok: true, text: 'تغيّرت كلمة المرور، وخرجت أجهزتك الأخرى.' },
   oldBad: { text: 'كلمة المرور الحالية غير صحيحة.' },
-  down: { text: 'الخدمة غير متاحة الآن. حاول لاحقًا.' }
+  down: { text: 'الخدمة غير متاحة الآن. حاول لاحقًا.' },
+  card: { ok: true, text: 'رقم دخولك جاهز. اكتب الرمز الذي على بطاقتك أول مرة، أو كلمة مرورك.' },
+  other: { text: 'هذا الجوال داخل بحساب طالب آخر. ادخل بحساب البطاقة، أو افتح الصفحة من جوالك.' }
 };
+
+/* رقم الدخول من رابط البطاقة (?u=) — يُقبل بشكله الصارم فقط، وإلا يُهمل بصمت */
+function queryLogin(req){
+  let v = req.query && req.query.u;
+  if(v === undefined){
+    try { v = new URL(String(req.url || ''), 'http://x').searchParams.get('u'); } catch(e){ v = null; }
+  }
+  if(Array.isArray(v)) v = v[0];
+  const login = normLogin(typeof v === 'string' ? v : '');
+  return LOGIN_RE.test(login) ? login : '';
+}
 
 /* opts: { createClient, url, key, limiter, now } للاختبار؛ الافتراضي: متغيرات البيئة والحزمة تُحمَّل عند الطلب فقط. */
 function createHandler(opts){
@@ -486,17 +499,21 @@ function createHandler(opts){
     const sess = verifySession(skey, readCookie(req, COOKIE), now);
     const ip = clientIp(req);
 
-    const showStudent = async (msg, cookie) => {
+    /* cardLogin: رقم دخول من رابط بطاقة QR (GET /m?u=…) — يملأ نموذج الدخول فقط، ولا يدخل به أحدًا */
+    const showStudent = async (msg, cookie, cardLogin) => {
       let r;
-      try { r = await loadSession(supabase, sess); } catch(e){ return sendPage(res, 503, buildLoginPage(nonce, MSG.down), nonce); }
-      if(!r.ok) return sendPage(res, 200, buildLoginPage(nonce, r.why === 'stopped' ? MSG.stopped : null), nonce, clear);
+      try { r = await loadSession(supabase, sess); } catch(e){ return sendPage(res, 503, buildLoginPage(nonce, MSG.down, cardLogin), nonce); }
+      if(!r.ok) return sendPage(res, 200, buildLoginPage(nonce, r.why === 'stopped' ? MSG.stopped : null, cardLogin), nonce, clear);
+      /* بطاقة طالب آخر على جوال داخل بحساب (أخوان بجوال واحد): نموذج دخول برقم البطاقة بدل صفحة صاحب الجلسة */
+      if(cardLogin && r.account.login_id !== cardLogin) return sendPage(res, 200, buildLoginPage(nonce, MSG.other, cardLogin), nonce);
       if(!r.data) return sendPage(res, 200, buildMessagePage('صفحتك جاهزة', 'لم ينشر معلمك درجاتك بعد. عُد لاحقًا.', nonce), nonce, cookie);
       return sendPage(res, 200, buildStudentPage(r.data, nonce, { publishedAt: r.publishedAt, msg }), nonce, cookie);
     };
 
     if(method !== 'POST'){
-      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, readCookie(req, COOKIE) ? clear : null);
-      return showStudent(null, null);
+      const cardLogin = queryLogin(req);
+      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, cardLogin ? MSG.card : null, cardLogin), nonce, readCookie(req, COOKIE) ? clear : null);
+      return showStudent(null, null, cardLogin);
     }
 
     let f;
@@ -586,3 +603,4 @@ module.exports.normLogin = normLogin;
 module.exports.normSecret = normSecret;
 module.exports.loadSession = loadSession;
 module.exports.LOGIN_RE = LOGIN_RE;
+module.exports.queryLogin = queryLogin;

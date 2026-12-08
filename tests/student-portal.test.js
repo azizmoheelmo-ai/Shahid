@@ -395,3 +395,63 @@ test('التفعيل بنقرة مزدوجة: الثانية تجد الرمز �
   res = await run({ sb }, form({ a: 'activate', u: 'K7Q2X9M4', c: '482917', n1: 'zzz999', n2: 'zzz999' }));
   assert.match(res.body, /غير صحيحة/);
 });
+
+/* ===== بطاقات QR (الإصدار 4.06) ===== */
+test('رابط بطاقة QR (/m?u=): يملأ رقم الدخول فقط بلا أي طلب للقاعدة، والقيمة الغريبة تُهمل', async () => {
+  assert.equal(M.queryLogin({ query: { u: 'k7q2-x9m4' } }), 'K7Q2X9M4');
+  assert.equal(M.queryLogin({ url: '/m?u=K7Q2X9M4' }), 'K7Q2X9M4', 'بلا req.query');
+  assert.equal(M.queryLogin({ query: { u: ['K7Q2X9M4', 'x'] } }), 'K7Q2X9M4');
+  ['"><script>', 'K7Q2X9M', 'K7Q2X9M41', '', 'I0O1L000'].forEach(v => assert.equal(M.queryLogin({ query: { u: v } }), '', v));
+  assert.equal(M.queryLogin({ query: {} }), '');
+
+  let sb = fakeSb();
+  let res = await run({ sb }, { query: { u: 'k7q2-x9m4' } });
+  assert.equal(res.statusCode, 200);
+  assert.match(res.body, /value="K7Q2X9M4"/);
+  assert.match(res.body, /رقم دخولك جاهز/);
+  assert.equal(sb.log.length, 0, 'GET لا يدخل أحدًا ولا يمسّ عدّاد الأخطاء');
+  res = await run({ sb }, { query: { u: '"><script>alert(1)</script>' } });
+  assert.doesNotMatch(res.body, /<script|رقم دخولك جاهز/);
+});
+
+test('رابط بطاقة QR بجلسة: نفس الحساب = صفحته مباشرة؛ بطاقة طالب آخر = نموذج دخول ولا تُعرض صفحة صاحب الجلسة', async () => {
+  const now = Date.now();
+  const tables = { student_portal_accounts: Object.assign({ login_id: 'K7Q2X9M4' }, ACCOUNT), profiles: { disabled: false },
+    student_portal_snapshots: { teacher_id: T1, student_id: S1, payload: PAYLOAD, published_at: '2026-11-30T08:00:00Z' } };
+  const headers = { host: 'shahid.example', cookie: cookieFor(3, now) };
+  let res = await run({ sb: fakeSb({ tables }) }, { headers, query: { u: 'K7Q2-X9M4' } });
+  assert.match(res.body, /درجاتي بالبنود/);
+  res = await run({ sb: fakeSb({ tables }) }, { headers, query: { u: 'ABCD2345' } });
+  assert.doesNotMatch(res.body, /درجاتي بالبنود|فهد/);
+  assert.match(res.body, /حساب طالب آخر/);
+  assert.match(res.body, /value="ABCD2345"/);
+  assert.equal(res.headers['set-cookie'], undefined, 'لا يُخرج صاحب الجلسة');
+  res = await run({ sb: fakeSb({ tables }) }, { headers });
+  assert.match(res.body, /درجاتي بالبنود/, 'بلا ?u كما كان');
+});
+
+test('بطاقات QR: الرمز يحمل رابط رقم الدخول وحده (لا الرمز السري)، وبطاقة المفعَّل بلا رمز', () => {
+  const app = loadApp({ location: { origin: 'https://s.example', protocol: 'https:' } });
+  const fs = require('fs'), path = require('path');
+  runInAppContext(app, fs.readFileSync(path.join(__dirname, '..', 'vendor', 'qrcode.js'), 'utf8'));
+  assert.equal(app.portalCardUrl('K7Q2X9M4'), 'https://s.example/m?u=K7Q2X9M4');
+  const h = app.portalCardsHtml([{ name: 'فهد', login: 'K7Q2X9M4', code: '482917' }, { name: 'سعد', login: 'ABCD2345' }], { subject: 'ر', section: 'ش', url: 'https://s.example/m' });
+  assert.equal((h.match(/<svg class="spc-q"/g) || []).length, 2);
+  assert.ok(h.includes(app.portalQrSvg('https://s.example/m?u=K7Q2X9M4')), 'QR الأول = رابط رقم دخوله');
+  assert.ok(!h.includes(app.portalQrSvg('https://s.example/m?u=K7Q2X9M4&c=482917')), 'الرمز السري ليس في QR');
+  assert.ok(h.includes(app.portalQrSvg('https://s.example/m?u=ABCD2345')));
+  assert.match(h, /482917/);
+  assert.match(h, /التي اخترتها أنت/, 'بطاقة بلا رمز');
+  /* بلا مكتبة: البطاقة تبقى بالرابط المكتوب */
+  const bare = loadApp({ location: { origin: 'https://s.example', protocol: 'https:' } });
+  assert.equal(bare.portalQrSvg('x'), '');
+  assert.match(bare.portalCardsHtml([{ name: 'فهد', login: 'K7Q2X9M4', code: '1' }], { url: 'u' }), /K7Q2-X9M4/);
+});
+
+test('من تُطبع بطاقته: من صدر رمزه الآن؛ ومع «للجميع» المفعَّل غير الموقوف فقط', () => {
+  const app = loadApp({});
+  const st = { issued: new Map([['a', {}]]), accounts: new Map([
+    ['b', { activated_at: 'x', disabled: false }], ['c', { activated_at: 'x', disabled: true }], ['d', { activated_at: null }]]) };
+  assert.deepEqual(['a', 'b', 'c', 'd', 'e'].filter(id => app.spCardable(st, id, false)), ['a']);
+  assert.deepEqual(['a', 'b', 'c', 'd', 'e'].filter(id => app.spCardable(st, id, true)), ['a', 'b']);
+});

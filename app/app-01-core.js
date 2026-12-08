@@ -72,6 +72,9 @@ async function ensureZipLib(){
 async function ensureXlsxLib(){
   await loadScriptOnce('vendor/xlsx.full.min.js');
 }
+async function ensureQrLib(){
+  await loadScriptOnce('vendor/qrcode.js');
+}
 async function ensurePdfLibs(){
   await loadScriptOnce('vendor/html2canvas.min.js');
   await loadScriptOnce('vendor/jspdf.umd.min.js');
