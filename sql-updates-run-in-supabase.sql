@@ -2204,7 +2204,7 @@ grant execute on function public.portal_session_account(uuid, integer) to servic
 -- الخادم فقط: صندوق الطالب — إذنه وآخر 50 رسالة بينه وبين معلمه، ويعلّم رسائل المعلم مقروءة.
 create or replace function public.portal_student_inbox(p_account uuid, p_sv integer)
 returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
-declare a public.student_portal_accounts; v_msgs jsonb; v_ids uuid[];
+declare a public.student_portal_accounts; v_msgs jsonb; v_ids uuid[]; v_flags jsonb; v_fu jsonb := '[]'::jsonb;
 begin
   a := public.portal_session_account(p_account, p_sv);
   if a.id is null then return jsonb_build_object('status', 'gone'); end if;
@@ -2218,7 +2218,17 @@ begin
     update public.student_portal_messages x set read_at = now()
       where x.id = any(v_ids) and x.teacher_id = a.teacher_id and x.student_id = a.student_id;
   end if;
-  return jsonb_build_object('status', 'ok', 'features', public.portal_feature_flags(a.teacher_id, a.student_id), 'messages', v_msgs);
+  v_flags := public.portal_feature_flags(a.teacher_id, a.student_id);
+  -- اتفاق المتابعة (المرحلة 2-ب): متابعاته الفردية المفتوحة، إن سمح المعلم. نص السبب (reason_text) ملاحظة المعلم
+  -- الخاصة فلا يُرسل؛ الطالب يرى عنوانًا عامًا من نوعها، كشاشة الاتفاق وجهًا لوجه.
+  if coalesce((v_flags->>'followup')::boolean, false) then
+    select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'reason_type', f.reason_type,
+        'focus', f.baseline->>'focus', 'review_date', f.review_date, 'agreement', f.agreement) order by f.created_at), '[]'::jsonb)
+      into v_fu
+      from public.classroom_followups f
+      where f.teacher_id = a.teacher_id and f.student_id = a.student_id and f.status = 'open' and f.group_id is null;
+  end if;
+  return jsonb_build_object('status', 'ok', 'features', v_flags, 'messages', v_msgs, 'followups', v_fu);
 end $b$;
 revoke execute on function public.portal_student_inbox(uuid, integer) from public, anon, authenticated;
 grant execute on function public.portal_student_inbox(uuid, integer) to service_role;
@@ -2254,6 +2264,36 @@ begin
 end $b$;
 revoke execute on function public.portal_send_message(uuid, integer, text) from public, anon, authenticated;
 grant execute on function public.portal_send_message(uuid, integer, text) to service_role;
+
+-- الخادم فقط: الطالب يتفق على متابعته المفتوحة من صفحته (FOLLOWUP-AGREEMENT.md، mode='portal').
+-- بجلسته وإذن «اتفاق المتابعة»؛ متابعته الفردية المفتوحة وحدها؛ ولا يكتب فوق اتفاق «اتفقنا» قائم (وجهًا لوجه أو سابق).
+-- نص الخيارين يتحقق منه api/m.js من مكتبة app-48 نفسها (مرآة باختبار)؛ هنا الشكل والطول فقط.
+create or replace function public.portal_followup_agree(p_account uuid, p_sv integer, p_followup uuid, p_status text, p_commitment text, p_support text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare a public.student_portal_accounts; f public.classroom_followups;
+begin
+  a := public.portal_session_account(p_account, p_sv);
+  if a.id is null then return jsonb_build_object('status', 'gone'); end if;
+  if not coalesce((public.portal_feature_flags(a.teacher_id, a.student_id)->>'followup')::boolean, false) then
+    return jsonb_build_object('status', 'off');
+  end if;
+  if p_status is null or p_status not in ('agreed', 'wants_talk')
+     or char_length(coalesce(p_commitment, '')) > 200 or char_length(coalesce(p_support, '')) > 200
+     or (p_status = 'agreed' and (coalesce(p_commitment, '') = '' or coalesce(p_support, '') = '')) then
+    return jsonb_build_object('status', 'bad');
+  end if;
+  select * into f from public.classroom_followups x
+    where x.id = p_followup and x.teacher_id = a.teacher_id and x.student_id = a.student_id and x.status = 'open' and x.group_id is null
+    for update;
+  if f.id is null then return jsonb_build_object('status', 'closed'); end if;
+  if f.agreement is not null and f.agreement->>'status' = 'agreed' then return jsonb_build_object('status', 'done'); end if;
+  update public.classroom_followups x set agreement = jsonb_build_object('v', 1, 'mode', 'portal', 'status', p_status,
+      'commitment', nullif(p_commitment, ''), 'support', nullif(p_support, ''), 'agreed_on', to_char(now() at time zone 'Asia/Riyadh', 'YYYY-MM-DD'))
+    where x.id = f.id and x.teacher_id = a.teacher_id;
+  return jsonb_build_object('status', 'ok');
+end $b$;
+revoke execute on function public.portal_followup_agree(uuid, integer, uuid, text, text, text) from public, anon, authenticated;
+grant execute on function public.portal_followup_agree(uuid, integer, uuid, text, text, text) to service_role;
 
 -- ============================================================
 -- النسخة الاحتياطية الشاملة للمسؤول (app-07: exportFullBackup)

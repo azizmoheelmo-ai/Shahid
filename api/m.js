@@ -254,6 +254,7 @@ const CSS = ":root{--ink:#15445a;--muted:#51636d;--line:#dfe6ea;--soft:#f3f6f8;-
   + ".chat{display:flex;flex-direction:column-reverse;gap:6px;max-height:60vh;overflow-y:auto;padding:2px}.bub{max-width:85%;border-radius:14px;padding:7px 11px;font-size:.9rem;white-space:pre-wrap;overflow-wrap:anywhere}"
   + ".bub.s{align-self:flex-start;background:var(--ink);color:#fff;border-end-start-radius:4px}.bub.t{align-self:flex-end;background:var(--soft);border:1px solid var(--line);border-end-end-radius:4px}"
   + ".bub small{display:block;font-size:.7rem;opacity:.75;margin-top:2px}"
+  + ".opt{display:flex;align-items:flex-start;gap:8px;border:1px solid var(--line);border-radius:12px;padding:9px 10px;margin-top:6px;font-size:.9rem;cursor:pointer}.opt input{margin-top:5px;flex:none}"
   + "textarea{width:100%;font:inherit;font-size:16px;border:1.5px solid #c2c1c1;border-radius:12px;padding:10px 12px;background:#fff;color:var(--ink);min-height:84px;resize:vertical}"
   + BAR_CSS + ".lift{margin-top:-30px;position:relative}"
   + "@media print{body{background:#fff}.nav,.acc,button{display:none!important}.sec{break-inside:avoid}.top,.chip,.bar i,th{-webkit-print-color-adjust:exact;print-color-adjust:exact}}";
@@ -318,7 +319,37 @@ function normalizeInbox(r){
   const f = obj(o.features) || {};
   const list = (Array.isArray(o.messages) ? o.messages : []).map(m => obj(m)).filter(m => m && (m.sender === 'student' || m.sender === 'teacher') && typeof m.body === 'string')
     .slice(-50).map(m => ({ mine: m.sender === 'student', body: m.body.slice(0, 2000), at: msgTime(m.at) }));
-  return { allowed: f.messages === true, list };
+  const followups = f.followup === true ? (Array.isArray(o.followups) ? o.followups : []).map(x => obj(x)).filter(x => x && UUID_RE.test(String(x.id))).slice(0, 10).map(x => {
+    const ag = obj(x.agreement);
+    return { id: String(x.id), reasonType: typeof x.reason_type === 'string' ? x.reason_type : 'other', focus: typeof x.focus === 'string' ? x.focus : null,
+      review: dateOnly(x.review_date),
+      agreement: ag && (ag.status === 'agreed' || ag.status === 'wants_talk') ? { status: ag.status, commitment: typeof ag.commitment === 'string' ? ag.commitment : '', support: typeof ag.support === 'string' ? ag.support : '' } : null };
+  }) : [];
+  return { allowed: f.messages === true, list, followups };
+}
+
+/* قسم «اتفاق المتابعة»: لكل متابعة مفتوحة نموذج بخيارين واختيار «أوافق» أو «أريد أن أتحدث أولًا» (بلا سكربت) */
+/* عنوان عام من نوع المتابعة — نص سببها ملاحظة المعلم الخاصة ولا يصل للصفحة أصلًا */
+const FA_TITLES = { grades: 'متابعة مستواك في المادة', absence: 'متابعة الحضور', lateness: 'متابعة الوصول في الموعد',
+  exits: 'متابعة الخروج من الحصة', behavior: 'متابعة السلوك في الحصة', other: 'متابعة مع معلمك' };
+
+function agreeHtml(inbox, note){
+  if(!inbox || !inbox.followups || !inbox.followups.length) return '';
+  return msgBox(note) + inbox.followups.map(fu => {
+    const head = `<div class="it-h"><b>${escapeHtml(FA_TITLES[fu.reasonType] || FA_TITLES.other)}</b>${fu.review ? `<span class="ev">المراجعة ${ltr(escapeHtml(fu.review))}</span>` : ''}</div>`;
+    if(fu.agreement && fu.agreement.status === 'agreed'){
+      return `<div class="card">${head}<div class="ag">اتفقنا: ${escapeHtml(fu.agreement.commitment)}${fu.agreement.support && fu.agreement.support !== FA_NO_SUPPORT ? '<br>وما تحتاجه من معلمك: ' + escapeHtml(fu.agreement.support) : ''}</div></div>`;
+    }
+    const lib = faLibraryFor(fu.reasonType, fu.focus);
+    const opts = (name, list) => list.map((t, i) => `<label class="opt"><input type="radio" name="${name}" value="${i}"><span>${escapeHtml(t)}</span></label>`).join('');
+    return `<div class="card">${head}`
+      + (fu.agreement && fu.agreement.status === 'wants_talk' ? '<div class="ag">طلبت أن تتحدث مع معلمك أولًا. تقدر تختار الآن إن أردت.</div>' : '')
+      + `<form method="post" action="/m"><input type="hidden" name="a" value="agree"><input type="hidden" name="f" value="${escapeHtml(fu.id)}">`
+      + `<p class="sub">ما الخطوة التي ستلتزم بها؟</p>${opts('c', lib.commitments)}`
+      + `<p class="sub">ما الذي تحتاجه من معلمك؟</p>${opts('s', lib.supports)}`
+      + '<button type="submit" name="st" value="agreed">أوافق</button><button type="submit" name="st" value="wants_talk" class="lite">أريد أن أتحدث مع معلمي أولًا</button></form>'
+      + '<div class="fn">اختيارك يصل لمعلمك، وليس عليه درجة.</div></div>';
+  }).join('');
 }
 
 /* قسم «رسائلي مع المعلم»: يظهر إن سمح المعلم بالرسائل أو بينهما رسائل سابقة.
@@ -348,6 +379,9 @@ function buildStudentPage(data, nonce, meta){
   const chat = chatHtml(meta.inbox, meta.draft, meta.chatMsg);
   const last = meta.inbox && meta.inbox.list[meta.inbox.list.length - 1];
   const chatFirst = !!(chat && last && !last.mine);
+  /* اتفاق ينتظر اختياره: أول الصفحة */
+  const agree = agreeHtml(meta.inbox, meta.agreeMsg);
+  if(agree) add('agree', 'اتفاق المتابعة', agree);
   if(chatFirst) add('chat', 'رسائلي مع المعلم', chat);
 
   const perf = d.items.filter(i => i.category === 'performance'), tests = d.items.filter(i => i.category === 'tests');
@@ -489,11 +523,12 @@ function sendPage(res, status, html, nonce, cookie){
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(html);
 }
+const REDIRECTS = ['/m?ok=sent#chat', '/m?ok=agreed#agree', '/m?ok=talk#agree'];
 function redirect(res, cookie, location){
   res.status(303);
   res.setHeader('Cache-Control', 'no-store, max-age=0');
   if(cookie) res.setHeader('Set-Cookie', cookie);
-  res.setHeader('Location', location === '/m?ok=sent#chat' ? location : '/m');
+  res.setHeader('Location', REDIRECTS.includes(location) ? location : '/m');
   res.send('');
 }
 
@@ -509,12 +544,64 @@ const MSG = {
   oldBad: { text: 'كلمة المرور الحالية غير صحيحة.' },
   down: { text: 'الخدمة غير متاحة الآن. حاول لاحقًا.' },
   sent: { ok: true, text: 'وصلت رسالتك لمعلمك.' },
+  agreed: { ok: true, text: 'تم اتفاقكما، ووصل اختيارك لمعلمك. بالتوفيق!' },
+  talk: { ok: true, text: 'وصل لمعلمك أنك تريد أن تتحدث معه أولًا.' },
+  agreeBad: { text: 'اختر خطوة تلتزم بها وما تحتاجه من معلمك، ثم «أوافق».' },
+  agreeDone: { text: 'هذه المتابعة متفق عليها مسبقًا. لتغييرها كلّم معلمك.' },
+  agreeGone: { text: 'هذه المتابعة لم تعد مفتوحة للاتفاق.' },
   msgBad: { text: 'اكتب رسالتك (حتى 2000 حرف).' },
   msgOff: { text: 'الإرسال مغلق حاليًا من معلمك.' },
   msgLimit: { text: 'أرسلت رسائل كثيرة. انتظر قليلًا ثم أرسل.' },
   card: { ok: true, text: 'رقم دخولك جاهز. اكتب الرمز الذي على بطاقتك أول مرة، أو كلمة مرورك.' },
   other: { text: 'هذا الجوال داخل بحساب طالب آخر. ادخل بحساب البطاقة، أو افتح الصفحة من جوالك.' }
 };
+
+/* ---------- اتفاق المتابعة من صفحة الطالب (المرحلة 2-ب) ----------
+   مرآة حرفية لمكتبة app-48 (FA_LIBRARY) — اختبار يقارنهما. الطالب يرسل رقم الخيار، والنص يُؤخذ من هنا لا من الطلب. */
+const FA_NO_SUPPORT = 'لا أحتاج شيئًا الآن';
+const FA_LIBRARY = {
+  grades: {
+    commitments: ['أسلّم الواجبات في موعدها', 'أراجع الدرس عشر دقائق كل يوم', 'أسأل عمّا لا أفهمه أثناء الحصة'],
+    supports: ['أن تعيد لي الشرح', 'أن تذكّرني قبل موعد التسليم', FA_NO_SUPPORT]
+  },
+  absence: {
+    commitments: ['أحضر كل الحصص', 'أخبرك مسبقًا إن تعذّر حضوري', 'أحضر قبل بدء الحصة'],
+    supports: ['أن نتحدث عن سبب الغياب', 'أن تذكّرني بلطف', FA_NO_SUPPORT]
+  },
+  lateness: {
+    commitments: ['أصل قبل بدء الحصة', 'أنظّم وقتي لأصل في موعدي', 'أخبرك إن تأخرت لسبب'],
+    supports: ['أن نتحدث عن سبب التأخر', 'أن تذكّرني بلطف', FA_NO_SUPPORT]
+  },
+  exits: {
+    commitments: ['أجهّز أغراضي قبل الحصة', 'أستأذن مرة واحدة فقط في الحصة', 'أبقى في مكاني أثناء الشرح'],
+    supports: ['أن نتحدث عن سبب خروجي', 'أن تذكّرني بلطف', FA_NO_SUPPORT]
+  },
+  behavior: {
+    commitments: ['أنتبه لطريقة كلامي في الحصة', 'أستأذن قبل الكلام', 'أبقى في مكاني أثناء الشرح'],
+    supports: ['أن تغيّر مكان جلوسي', 'أن تنبّهني بإشارة هادئة', FA_NO_SUPPORT]
+  },
+  /* متابعات التحصيل المقترحة من الدرجات (app-49): مكتبة بحسب نوع الضعف (baseline.focus) */
+  grades_homework: {
+    commitments: ['أسلّم كل واجب في موعده', 'أكتب مواعيد الواجبات في دفتري', 'أسألك قبل الموعد إن لم أفهم الواجب'],
+    supports: ['أن تذكّرني قبل موعد التسليم', 'أن تشرح لي الواجب إن صعب عليّ', FA_NO_SUPPORT]
+  },
+  grades_tahsili: {
+    commitments: ['أراجع الدرس عشر دقائق كل يوم', 'أحلّ التدريبات التي تعطيني إياها', 'أسأل عمّا لا أفهمه أثناء الحصة'],
+    supports: ['أن تعيد لي شرح ما فاتني', 'أن تعطيني تدريبات قبل الاختبار', FA_NO_SUPPORT]
+  },
+  grades_participation: {
+    commitments: ['أشارك في الحصة مرة على الأقل', 'أرفع يدي حين أعرف الإجابة', 'أجهّز سؤالًا عن الدرس كل حصة'],
+    supports: ['أن تسألني سؤالًا سهلًا لأبدأ', 'أن تشجّعني حين أشارك', FA_NO_SUPPORT]
+  },
+  other: {
+    commitments: ['أحافظ على هدوئي وانتباهي في الحصة', 'أشارك في الحصة مرة على الأقل', 'أتواصل معك إن واجهتني صعوبة'],
+    supports: ['أن نتحدث على انفراد', 'أن تتابعني بلطف', FA_NO_SUPPORT]
+  }
+};
+function faLibraryFor(reasonType, focus){
+  if(reasonType === 'grades' && focus && FA_LIBRARY['grades_' + focus]) return FA_LIBRARY['grades_' + focus];
+  return FA_LIBRARY[reasonType] || FA_LIBRARY.other;
+}
 
 /* محارف الاتجاه الخفية (تقلب ترتيب النص المعروض) — تُزال من رسالة الطالب هنا وفي القاعدة */
 const BIDI_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g;
@@ -529,13 +616,13 @@ function crossSite(req){
   try { return new URL(origin).host !== String(h.host || ''); } catch(e){ return true; }
 }
 
-/* ?ok=sent بعد إرسال رسالة (إعادة توجيه بعد POST، فلا يُعاد الإرسال بتحديث الصفحة) */
-function querySent(req){
+/* ?ok=sent|agreed|talk بعد إرسال رسالة أو اتفاق (إعادة توجيه بعد POST، فلا يُعاد الإرسال بتحديث الصفحة) */
+function queryOk(req){
   let v = req.query && req.query.ok;
   if(v === undefined){
     try { v = new URL(String(req.url || ''), 'http://x').searchParams.get('ok'); } catch(e){ v = null; }
   }
-  return v === 'sent';
+  return v === 'sent' || v === 'agreed' || v === 'talk' ? v : '';
 }
 
 /* رقم الدخول من رابط البطاقة (?u=) — يُقبل بشكله الصارم فقط، وإلا يُهمل بصمت */
@@ -573,7 +660,7 @@ function createHandler(opts){
 
     /* cardLogin: رقم دخول من رابط بطاقة QR (GET /m?u=…) — يملأ نموذج الدخول فقط، ولا يدخل به أحدًا */
     /* chatMsg: نتيجة إرسال رسالة — تُعرض داخل قسم الرسائل لا أعلى الصفحة */
-    const showStudent = async (msg, cookie, cardLogin, draft, chatMsg) => {
+    const showStudent = async (msg, cookie, cardLogin, draft, chatMsg, agreeMsg) => {
       let r;
       try { r = await loadSession(supabase, sess); } catch(e){ return sendPage(res, 503, buildLoginPage(nonce, MSG.down, cardLogin), nonce); }
       if(!r.ok) return sendPage(res, 200, buildLoginPage(nonce, r.why === 'stopped' ? MSG.stopped : null, cardLogin), nonce, clear);
@@ -585,19 +672,20 @@ function createHandler(opts){
         const ib = await supabase.rpc('portal_student_inbox', { p_account: sess.account, p_sv: sess.sv });
         inbox = ib && !ib.error ? normalizeInbox(ib.data) : null;
       } catch(e){ inbox = null; }
-      const shown = inbox && (inbox.allowed || inbox.list.length);
+      const shown = inbox && (inbox.allowed || inbox.list.length || inbox.followups.length);
       if(!r.data && !shown){
-        const m = chatMsg || msg;
+        const m = chatMsg || agreeMsg || msg;
         return sendPage(res, 200, buildMessagePage('صفحتك جاهزة', (m && !m.ok ? m.text + ' ' : '') + 'لم ينشر معلمك درجاتك بعد. عُد لاحقًا.', nonce), nonce, cookie);
       }
       const data = r.data || normalizePayload({ v: 1 });
-      return sendPage(res, 200, buildStudentPage(data, nonce, { publishedAt: r.publishedAt, msg, inbox, draft, chatMsg, unpublished: !r.data }), nonce, cookie);
+      return sendPage(res, 200, buildStudentPage(data, nonce, { publishedAt: r.publishedAt, msg, inbox, draft, chatMsg, agreeMsg, unpublished: !r.data }), nonce, cookie);
     };
 
     if(method !== 'POST'){
       const cardLogin = queryLogin(req);
       if(!sess) return sendPage(res, 200, buildLoginPage(nonce, cardLogin ? MSG.card : null, cardLogin), nonce, readCookie(req, COOKIE) ? clear : null);
-      return showStudent(null, null, cardLogin, '', querySent(req) ? MSG.sent : null);
+      const ok = queryOk(req);
+      return showStudent(null, null, cardLogin, '', ok === 'sent' ? MSG.sent : null, ok === 'agreed' ? MSG.agreed : (ok === 'talk' ? MSG.talk : null));
     }
 
     let f;
@@ -605,7 +693,7 @@ function createHandler(opts){
     catch(e){ return sendPage(res, e instanceof BodyError ? e.status : 400, buildLoginPage(nonce, MSG.bad), nonce); }
     const act = f.a;
     /* دفاع إضافي فوق SameSite=Lax: أوامر الجلسة لا تُقبل من موقع آخر */
-    if((act === 'msg' || act === 'password' || act === 'logout') && crossSite(req)){
+    if((act === 'msg' || act === 'agree' || act === 'password' || act === 'logout') && crossSite(req)){
       return sendPage(res, 403, buildMessagePage('غير مسموح', 'أرسل من صفحتك نفسها.', nonce), nonce);
     }
 
@@ -624,6 +712,32 @@ function createHandler(opts){
       if(st === 'off') return showStudent(null, null, '', text, MSG.msgOff);
       if(st === 'limit') return showStudent(null, null, '', text, MSG.msgLimit);
       return showStudent(null, null, '', text, MSG.msgBad);
+    }
+
+    if(act === 'agree'){
+      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      const fid = String(f.f || ''), status = f.st === 'wants_talk' ? 'wants_talk' : (f.st === 'agreed' ? 'agreed' : '');
+      if(!UUID_RE.test(fid) || !status) return showStudent(null, null, '', '', null, MSG.agreeBad);
+      /* الخيارات من مكتبة نوع هذه المتابعة نفسها (تُقرأ من القاعدة بجلسته) — النص لا يأتي من الطلب */
+      let ib;
+      try { ib = await supabase.rpc('portal_student_inbox', { p_account: sess.account, p_sv: sess.sv }); } catch(e){ ib = { error: e }; }
+      const box = ib && !ib.error ? normalizeInbox(ib.data) : null;
+      if(!box) return showStudent(null, null, '', '', null, MSG.down);
+      const fu = box.followups.find(x => x.id === fid);
+      if(!fu) return showStudent(null, null, '', '', null, MSG.agreeGone);
+      const lib = faLibraryFor(fu.reasonType, fu.focus);
+      const pick = (list, v) => (typeof v === 'string' && /^\d$/.test(v) && Number(v) < list.length) ? list[Number(v)] : '';
+      const commitment = pick(lib.commitments, f.c), support = pick(lib.supports, f.s);
+      if(status === 'agreed' && (!commitment || !support)) return showStudent(null, null, '', '', null, MSG.agreeBad);
+      let r;
+      try { r = await supabase.rpc('portal_followup_agree', { p_account: sess.account, p_sv: sess.sv, p_followup: fid, p_status: status, p_commitment: commitment, p_support: support }); } catch(e){ r = { error: e }; }
+      if(r.error || !r.data) return showStudent(null, null, '', '', null, MSG.down);
+      const st = r.data.status;
+      if(st === 'ok') return redirect(res, null, status === 'agreed' ? '/m?ok=agreed#agree' : '/m?ok=talk#agree');
+      if(st === 'gone') return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      if(st === 'done') return showStudent(null, null, '', '', null, MSG.agreeDone);
+      if(st === 'closed' || st === 'off') return showStudent(null, null, '', '', null, MSG.agreeGone);
+      return showStudent(null, null, '', '', null, MSG.agreeBad);
     }
 
     if(act === 'password'){
@@ -710,3 +824,6 @@ module.exports.queryLogin = queryLogin;
 module.exports.normalizeInbox = normalizeInbox;
 module.exports.chatHtml = chatHtml;
 module.exports.crossSite = crossSite;
+module.exports.FA_LIBRARY = FA_LIBRARY;
+module.exports.FA_NO_SUPPORT = FA_NO_SUPPORT;
+module.exports.agreeHtml = agreeHtml;

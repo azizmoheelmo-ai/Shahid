@@ -109,18 +109,22 @@ function piCtx(uid, s){
 }
 
 /* قيمة المستوى الأعلى الفعلية (لوصف «مثل …») — نفس الحساب بعد إسقاط هذا المستوى وما دونه */
-function piParentValue(perms, uid, scope, ctx){
+function piParentValue(perms, uid, scope, ctx, feature){
   const rank = PI_RANK[scope];
-  return portalResolveFlags((perms || []).filter(p => PI_RANK[p.scope] < rank), ctx).messages;
+  return portalResolveFlags((perms || []).filter(p => PI_RANK[p.scope] < rank), ctx)[feature || 'messages'];
 }
 
+/* الميزات التي يتحكم فيها المعلم الآن من الواجهة (تُضاف البقية مع مراحلها) */
+const PI_UI_FEATURES = [['messages', 'مراسلتك'], ['followup', 'الموافقة على اتفاق المتابعة']];
+
 /* شريط ثلاثي: مسموح / ممنوع / مثل الأعلى (بقيمته الحالية) */
-function piSeg(scope, scopeId, value, inheritLabel, disabled){
+function piSeg(scope, scopeId, value, inheritLabel, disabled, feature){
   const id = scope === 'all' ? 'all' : piId(scopeId);
-  if(!id) return '';
+  const f = feature || 'messages';
+  if(!id || PI_FEATURES.indexOf(f) < 0) return '';
   const opts = [[true, 'مسموح'], [false, 'ممنوع']].concat(inheritLabel ? [[null, inheritLabel]] : []);
   return `<div class="tlx-seg sp-seg">${opts.map(([v, l]) => `<button type="button" class="${v === value ? 'is-on' : ''}" ${disabled ? 'disabled' : ''}
-    onclick="portalSetPerm('${scope}', '${id}', 'messages', ${v === null ? 'null' : v})">${escapeHtml(l)}</button>`).join('')}</div>`;
+    onclick="portalSetPerm('${scope}', '${id}', '${f}', ${v === null ? 'null' : v})">${escapeHtml(l)}</button>`).join('')}</div>`;
 }
 const piOnOff = v => v ? 'مسموح' : 'ممنوع';
 
@@ -135,14 +139,17 @@ function portalInteractHtml(st){
   const grade = gradeId ? crmGradeLevels.find(g => g.id === gradeId) : null;
   const ctx = { teacherId: uid, studentId: '', sectionId: st.sectionId, gradeId };
   const dis = st.busy || st.publishing || st.permBusy;
-  const allV = portalPermAt(it.perms, uid, 'all', uid, 'messages');
-  return `<div class="tlx-sec">رسائل الطلاب</div>
-    <p class="sp-txt">اختر لكل طلابك، ثم استثنِ مرحلة أو شعبة أو طالبًا إن احتجت؛ الاستثناء الأقرب للطالب هو الذي يُطبَّق، وتستثني طالبًا واحدًا من محادثته.</p>
-    <div class="tlx-box">
-      <div class="tlx-ans"><div class="tlx-ans-top"><span>كل طلابي</span></div>${piSeg('all', uid, allV === null ? false : allV, '', dis)}</div>
-      ${grade ? `<div class="tlx-ans"><div class="tlx-ans-top"><span>المرحلة: ${escapeHtml(grade.name)}</span></div>${piSeg('grade', gradeId, portalPermAt(it.perms, uid, 'grade', gradeId, 'messages'), 'مثل كل طلابي (' + piOnOff(piParentValue(it.perms, uid, 'grade', ctx)) + ')', dis)}</div>` : ''}
-      <div class="tlx-ans"><div class="tlx-ans-top"><span>هذه الشعبة</span></div>${piSeg('section', st.sectionId, portalPermAt(it.perms, uid, 'section', st.sectionId, 'messages'), 'مثل ' + (grade ? 'المرحلة' : 'كل طلابي') + ' (' + piOnOff(piParentValue(it.perms, uid, 'section', ctx)) + ')', dis)}</div>
+  const box = ([f, label]) => {
+    const allV = portalPermAt(it.perms, uid, 'all', uid, f);
+    return `<div class="tlx-grp is-calm">السماح للطالب بـ${escapeHtml(label)}</div><div class="tlx-box">
+      <div class="tlx-ans"><div class="tlx-ans-top"><span>كل طلابي</span></div>${piSeg('all', uid, allV === null ? false : allV, '', dis, f)}</div>
+      ${grade ? `<div class="tlx-ans"><div class="tlx-ans-top"><span>المرحلة: ${escapeHtml(grade.name)}</span></div>${piSeg('grade', gradeId, portalPermAt(it.perms, uid, 'grade', gradeId, f), 'مثل كل طلابي (' + piOnOff(piParentValue(it.perms, uid, 'grade', ctx, f)) + ')', dis, f)}</div>` : ''}
+      <div class="tlx-ans"><div class="tlx-ans-top"><span>هذه الشعبة</span></div>${piSeg('section', st.sectionId, portalPermAt(it.perms, uid, 'section', st.sectionId, f), 'مثل ' + (grade ? 'المرحلة' : 'كل طلابي') + ' (' + piOnOff(piParentValue(it.perms, uid, 'section', ctx, f)) + ')', dis, f)}</div>
     </div>`;
+  };
+  return `<div class="tlx-sec">تفاعل الطلاب</div>
+    <p class="sp-txt">اختر لكل طلابك، ثم استثنِ مرحلة أو شعبة أو طالبًا إن احتجت؛ الاستثناء الأقرب للطالب هو الذي يُطبَّق، وتستثني طالبًا واحدًا من محادثته. اتفاق المتابعة يظهر للطالب فقط إذا فتحت له متابعة فردية لم تُغلق.</p>
+    ${PI_UI_FEATURES.map(box).join('')}`;
 }
 
 /* أعلى النافذة: ما ينتظر ردك (قاعدة «الأولوية»: أحمر بعدده) */
@@ -163,13 +170,14 @@ function portalStudentInteractHtml(st, s){
   const it = st.interact;
   if(!it || !it.ready) return '';
   const uid = currentUser.id;
-  const eff = portalResolveFlags(it.perms, piCtx(uid, s)).messages;
-  const own = portalPermAt(it.perms, uid, 'student', s.id, 'messages');
+  const flags = portalResolveFlags(it.perms, piCtx(uid, s));
+  const eff = flags.messages;
+  const own = PI_UI_FEATURES.some(([f]) => portalPermAt(it.perms, uid, 'student', s.id, f) !== null) ? true : null;
   const n = it.unread.get(s.id) || 0;
   const hasAcc = !!(st.accounts && st.accounts.get(s.id));
   const blocked = st.busy || st.publishing || st.permBusy || (st.issued && st.issued.size > 0);
   const id = piId(s.id), sec = piId(st.sectionId);
-  return `<div class="sp-int"><small>الرسائل: ${eff ? 'مسموحة' : 'ممنوعة'}${own === null ? '' : ' · استثناء له'}</small>
+  return `<div class="sp-int"><small>الرسائل: ${eff ? 'مسموحة' : 'ممنوعة'} · اتفاق المتابعة: ${flags.followup ? 'مسموح' : 'ممنوع'}${own === null ? '' : ' · استثناء له'}</small>
     ${n ? `<span class="tlx-pill is-new">${piNewText(n)}</span>` : ''}
     ${hasAcc && id ? `<button type="button" class="tlx-crumb sp-chat" ${blocked ? 'disabled' : ''} onclick="openPortalThread('${id}', '${sec}')">المحادثة ‹</button>` : ''}</div>`;
 }
@@ -354,9 +362,7 @@ function piRender(){
     let perm = '';
     if(s && st.loaded && !st.error){
       const ctx = piCtx(uid, s);
-      const own = portalPermAt(st.perms, uid, 'student', s.id, 'messages');
-      const parent = piParentValue(st.perms, uid, 'student', ctx);
-      perm = `<div class="tlx-sec">السماح لهذا الطالب بمراسلتك</div>${piSeg('student', s.id, own, 'مثل الشعبة (' + piOnOff(parent) + ')', st.permBusy || st.sending)}`;
+      perm = PI_UI_FEATURES.map(([f, label]) => `<div class="tlx-sec">السماح لهذا الطالب بـ${escapeHtml(label)}</div>${piSeg('student', s.id, portalPermAt(st.perms, uid, 'student', s.id, f), 'مثل الشعبة (' + piOnOff(piParentValue(st.perms, uid, 'student', ctx, f)) + ')', st.permBusy || st.sending, f)}`).join('');
     }
     const sending = st.sending || st.permBusy;
     box.innerHTML = `<button type="button" class="tlx-crumb" onclick="piLoadList()">› الرسائل</button>
