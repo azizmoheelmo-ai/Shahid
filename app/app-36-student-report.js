@@ -519,7 +519,7 @@ function buildStudentReportHtml2(ctx){
         return `<tr><td>${e(String(f.created_at || '').slice(0, 10))}</td><td>${e(f.reason_text)}${nums}${next}</td><td class="n">${st}</td></tr>`;
       }).join('')}</tbody></table></div>`;
     }
-    if(ctx.portal) body += srPortalHtml(ctx.portal);
+    if(ctx.portal) body += srPortalHtml(ctx.portal, ctx.portalNoNote);
     body += `<div class="sec"><h2>الخطوة التالية المتفق عليها</h2><div class="lines"><div></div><div></div><div></div></div></div>`;
     body += srSignHtml('analytical', ctx.to, prefs, teacher);
     body += '<div class="fn">الأرقام وقائع من الرصد داخل الحصة. التغيّر بعد أي متابعة لا يثبت أنها سببه وحده.</div>';
@@ -633,38 +633,66 @@ const SR_PORTAL_WEEKS = 8;
 /* الجدول غير موجود بعد (لم يُشغَّل SQL المرحلة 2 بعد): كأن لا شيء أُرسل، لا خطأ يُفشل التقرير كله */
 function srPortalMissing(err){ return !!err && ['42P01', 'PGRST205', 'PGRST200'].includes(err.code); }
 
-async function srPortalData(studentId, term, followups){
+/* بداية نافذة التقييم الذاتي: أحد قبل SR_PORTAL_WEEKS أسابيع (بتوقيت الرياض كما يحسبه الخادم) */
+function srPortalSince(today){
+  const x = new Date((today || localIsoDate()) + 'T12:00:00Z');
+  x.setUTCDate(x.getUTCDate() - x.getUTCDay() - 7 * (SR_PORTAL_WEEKS - 1));
+  return x.toISOString().slice(0, 10);
+}
+
+/* تحميل واحد لطالب أو لدفعة كاملة (in) — لا استعلامات لكل طالب في تقارير الشعبة.
+   التقييم الذاتي بلا فصل في جدوله: يُقرأ فقط حين يكون فصل التقرير هو الفصل المعروض حاليًا (آخر أسابيعه) */
+async function srPortalFetch(studentIds, term){
   const uid = currentUser.id;
-  const out = { self: [], hw: [], agree: [] };
-  const sRes = await sb.from('student_portal_self_assessments').select('week_start, answers, note')
-    .eq('teacher_id', uid).eq('student_id', studentId).order('week_start', { ascending: false }).limit(SR_PORTAL_WEEKS);
-  if(sRes.error && !srPortalMissing(sRes.error)) throw sRes.error;
-  out.self = (sRes.data || []).filter(r => r && r.answers && typeof r.answers === 'object');
-  const fRes = await sb.from('student_portal_homework_files').select('homework_id, review_status')
-    .eq('teacher_id', uid).eq('student_id', studentId);
-  if(fRes.error && !srPortalMissing(fRes.error)) throw fRes.error;
-  const files = fRes.data || [];
-  const ids = [...new Set(files.map(f => f.homework_id).filter(Boolean))];
-  let hws = [];
+  const out = { self: [], files: [], hws: [] };
+  const cur = typeof crmCurrentTerm === 'function' ? crmCurrentTerm() : null;
+  const sameTerm = !!(term && cur && String(cur.year) === String(term.year) && String(cur.semester) === String(term.semester));
+  for(const part of chunkArray(studentIds, 100)){
+    if(sameTerm){
+      const sRes = await sb.from('student_portal_self_assessments').select('student_id, week_start, answers, note')
+        .eq('teacher_id', uid).in('student_id', part).gte('week_start', srPortalSince()).order('week_start', { ascending: false });
+      if(sRes.error && !srPortalMissing(sRes.error)) throw sRes.error;
+      out.self = out.self.concat(sRes.data || []);
+    }
+    const fRes = await sb.from('student_portal_homework_files').select('student_id, homework_id, review_status')
+      .eq('teacher_id', uid).in('student_id', part);
+    if(fRes.error && !srPortalMissing(fRes.error)) throw fRes.error;
+    out.files = out.files.concat(fRes.data || []);
+  }
+  const ids = [...new Set(out.files.map(f => f.homework_id).filter(Boolean))];
   if(ids.length && term){
     for(const part of chunkArray(ids, 100)){
       const { data, error } = await sb.from('classroom_homework').select('id, title, due_date')
         .eq('teacher_id', uid).eq('academic_year', term.year).eq('semester', term.semester).in('id', part);
       if(error) throw error;
-      hws = hws.concat(data || []);
+      out.hws = out.hws.concat(data || []);
     }
   }
-  out.hw = hws.map(h => {
+  return out;
+}
+
+/* صرفة: نصيب طالب واحد من التحميل. الاتفاق من متابعاته الفردية التي وافق عليها من صفحته (لا وجهًا لوجه) */
+function srPortalPick(bundle, studentId, followups){
+  const out = { self: [], hw: [], agree: [] };
+  if(!bundle) return out;
+  out.self = bundle.self.filter(r => r && r.student_id === studentId && r.answers && typeof r.answers === 'object')
+    .sort((a, b) => String(b.week_start).localeCompare(String(a.week_start))).slice(0, SR_PORTAL_WEEKS);
+  const files = bundle.files.filter(f => f && f.student_id === studentId);
+  out.hw = bundle.hws.filter(h => files.some(f => f.homework_id === h.id)).map(h => {
     const mine = files.filter(f => f.homework_id === h.id);
     const n = k => mine.filter(f => f.review_status === k).length;
     return { title: h.title || 'واجب', due: h.due_date || '', files: mine.length, accepted: n('accepted'), returned: n('returned'), pending: n('pending') };
   }).sort((a, b) => String(b.due).localeCompare(String(a.due)));
   out.agree = (followups || []).filter(f => f && !f.group_id && f.agreement && f.agreement.mode === 'portal'
     && (f.agreement.status === 'agreed' || f.agreement.status === 'wants_talk'))
-    .map(f => ({ date: f.agreement.agreed_on || String(f.created_at || '').slice(0, 10), reason: f.reason_text || '',
+    .map(f => ({ date: f.agreement.agreed_on || String(f.created_at || '').slice(0, 10),
       line: typeof faSummaryLine === 'function' ? faSummaryLine(Object.assign({}, f.agreement, { mode: '' })) : '' }))
     .filter(x => x.line);
   return out;
+}
+
+async function srPortalData(studentId, term, followups){
+  return srPortalPick(await srPortalFetch([studentId], term), studentId, followups);
 }
 
 /* متوسط جزء من التقييم الذاتي (c = الالتزام، u = الفهم) بلا اعتماد على تحميل app-60 */
@@ -675,14 +703,14 @@ function srSelfAvg(answers, keys){
 const SR_SELF_C = ['c_attend', 'c_hw', 'c_part', 'c_rules'];
 const SR_SELF_U = ['u_lessons', 'u_alone', 'u_test'];
 
-function srPortalHtml(p){
+function srPortalHtml(p, noNote){
   if(!p || (!p.self.length && !p.hw.length && !p.agree.length)) return '';
   const e = escapeHtml;
   const avg = v => v === null ? '—' : srNum(formatScore(v)) + ' من ' + srNum(4);
   let h = '<div class="sec long"><h2>ما أرسله الطالب من صفحته</h2>';
   if(p.self.length){
-    h += `<table><thead><tr><th>أسبوع</th><th class="n">التزامه</th><th class="n">فهمه</th><th>ملاحظته</th></tr></thead><tbody>${p.self.map(r =>
-      `<tr><td>${e(r.week_start || '')}</td><td class="n">${avg(srSelfAvg(r.answers, SR_SELF_C))}</td><td class="n">${avg(srSelfAvg(r.answers, SR_SELF_U))}</td><td>${r.note ? e(r.note) : '<span class="nd">—</span>'}</td></tr>`).join('')}</tbody></table>`;
+    h += `<table><thead><tr><th>تقييمه لنفسه (أسبوع)</th><th class="n">التزامه</th><th class="n">فهمه</th>${noNote ? '' : '<th>ملاحظته</th>'}</tr></thead><tbody>${p.self.map(r =>
+      `<tr><td>${e(r.week_start || '')}</td><td class="n">${avg(srSelfAvg(r.answers, SR_SELF_C))}</td><td class="n">${avg(srSelfAvg(r.answers, SR_SELF_U))}</td>${noNote ? '' : `<td>${r.note ? e(r.note) : '<span class="nd">—</span>'}</td>`}</tr>`).join('')}</tbody></table>`;
   }
   if(p.hw.length){
     const st = x => [x.accepted ? 'قُبل ' + srNum(x.accepted) : '', x.returned ? 'أُعيد للتصحيح ' + srNum(x.returned) : '', x.pending ? 'لم يُراجَع ' + srNum(x.pending) : ''].filter(Boolean).join(' · ');
@@ -691,10 +719,10 @@ function srPortalHtml(p){
   }
   if(p.agree.length){
     h += `<table style="margin-top:4px"><thead><tr><th>التاريخ</th><th>اتفاقه على المتابعة من صفحته</th></tr></thead><tbody>${p.agree.map(a =>
-      `<tr><td>${e(a.date)}</td><td>${e(a.line)}${a.reason ? '<div class="ev">المتابعة: ' + e(a.reason) + '</div>' : ''}</td></tr>`).join('')}</tbody></table>`;
+      `<tr><td>${e(a.date)}</td><td>${e(a.line)}</td></tr>`).join('')}</tbody></table>`;
   }
   const notes = ['ما كتبه الطالب بنفسه في صفحته، كما كتبه، دون حكم، ولا يدخل في تحديد المستوى.'];
-  if(p.self.length) notes.push(`التقييم الذاتي آخر ${srNum(SR_PORTAL_WEEKS)} أسابيع قيّم فيها نفسه (من ${srNum(1)} إلى ${srNum(4)}).`);
+  if(p.self.length) notes.push(`التقييم الذاتي من آخر ${srNum(SR_PORTAL_WEEKS)} أسابيع (من ${srNum(1)} إلى ${srNum(4)}).`);
   return h + `<div class="fn">${notes.join(' ')}</div></div>`;
 }
 
@@ -709,12 +737,12 @@ async function srBuildReport(studentId, version, to, opts){
   const label = studentClassLabel(student, crmGradeLevels, crmSections);
   /* ما أرسله الطالب من صفحته (المرحلة 2-د): للنسخة التحليلية فقط، وبخيار المعلم (الأصل بدونه) */
   const wantPortal = analytic && (opts.portal !== undefined ? !!opts.portal : (typeof reportPortalOn === 'function' && reportPortalOn()));
-  const portal = wantPortal ? await srPortalData(studentId, term, extra.followups) : null;
+  const portal = !wantPortal ? null : opts.portalPre ? srPortalPick(opts.portalPre, studentId, extra.followups) : await srPortalData(studentId, term, extra.followups);
   const html = buildStudentReportHtml2(Object.assign({
     version, student: { name: student.full_name, label: label.grade + ' — الشعبة ' + label.section }, term, date: localIsoDate(), prefs,
     logo: await gradeReportLogoData(), schoolLogo: await gradeReportSchoolLogoData(), to, rows, rules, overall, dx,
     noDx: opts.noDx !== undefined ? !!opts.noDx : !(typeof reportDxOn === 'function' ? reportDxOn() : true)
-  }, extra, { portal }));
+  }, extra, { portal, portalNoNote: !!opts.portalNoNote }));
   return { html, mark: gradeReportMark(prefs, analytic ? 'تقرير أداء الطالب التحليلي' : 'تقرير أداء الطالب', student.full_name) };
 }
 
@@ -787,7 +815,7 @@ function openStudentReportChooser(studentId){
     <label style="font-size:12px;color:var(--muted);">الموجّه إليها (لنسخة الدرجات؛ اسمها تحت خانة توقيعها)</label>
     <select id="srToSel" class="crm-input" style="width:100%;margin-top:4px;">${toOpts}</select>
     <label class="crm-ga-chk"><input type="checkbox" id="srDxChk"${typeof reportDxOn === 'function' && !reportDxOn() ? '' : ' checked'} onchange="setReportDx(this.checked)"> مع التشخيص والتوصيات (في النسخة التحليلية)</label>
-    <label class="crm-ga-chk"><input type="checkbox" id="srPortalChk"${typeof reportPortalOn === 'function' && reportPortalOn() ? ' checked' : ''} onchange="setReportPortal(this.checked)"> مع ما أرسله الطالب من صفحته (تقييمه لنفسه، اتفاقه، حلول واجباته)</label>
+    <label class="crm-ga-chk"><input type="checkbox" id="srPortalChk"${typeof reportPortalOn === 'function' && reportPortalOn() ? ' checked' : ''} onchange="setReportPortal(this.checked)"> مع ما أرسله الطالب من صفحته: تقييمه لنفسه واتفاقه وحلول واجباته (في النسخة التحليلية)</label>
     ${srLinkHintHtml(st)}
   </div>`, '420px');
 }

@@ -12,10 +12,10 @@ const FAKE = `
   window.__q = [];
   window.__data = window.__data || {};
   sb.from = function(t){
-    const q = { t, eqs: [], ins: [], lim: null };
+    const q = { t, eqs: [], ins: [], gtes: [], lim: null };
     window.__q.push(q);
     const api = {
-      select(){ return api; }, order(){ return api; }, gte(){ return api; },
+      select(){ return api; }, order(){ return api; }, gte(c, v){ q.gtes.push([c, v]); return api; },
       eq(c, v){ q.eqs.push([c, v]); return api; },
       in(c, v){ q.ins.push([c, v]); return api; },
       limit(n){ q.lim = n; return api; },
@@ -73,7 +73,7 @@ test('الخيار: الأصل «بدون»، ويُحفظ بالجهاز، وخ
   assert.match(read('app/app-29-grade-analysis.js'), /id="crmGaPopPortal"/);
   const share = read('app/app-43-report-share.js');
   assert.match(share, /id="rsPortal"/);
-  assert.match(share, /\{ noDx, portal \}\)/, 'الإرسال لولي الأمر يمرّر اختيار الخانة صراحةً');
+  assert.match(share, /\{ noDx, portal, portalNoNote: who === 'guardian' \}\)/, 'الإرسال لولي الأمر يمرّر اختيار الخانة صراحةً');
 });
 
 test('الخيار مطفأ: لا قسم ولا استعلام لجداول صفحة الطالب', async () => {
@@ -92,11 +92,11 @@ test('الخيار مفعّل: القسم في التحليلي بفلترة ص�
     const q = app.__q.find(x => x.t === t);
     assert.ok(q, t);
     assert.ok(q.eqs.some(([c, v]) => c === 'teacher_id' && v === 'u1'), t + ': teacher_id صريح');
-    if(t !== 'classroom_homework') assert.ok(q.eqs.some(([c, v]) => c === 'student_id' && v === 's'), t + ': student_id صريح');
+    if(t !== 'classroom_homework') assert.ok(q.ins.some(([c, v]) => c === 'student_id' && JSON.stringify(v) === '["s"]'), t + ': student_id صريح');
   }
   const hq = app.__q.find(x => x.t === 'classroom_homework');
   assert.ok(hq.eqs.some(([c, v]) => c === 'academic_year' && v === '1448') && hq.eqs.some(([c, v]) => c === 'semester' && v === 1), 'فصل التقرير');
-  assert.equal(app.__q.find(x => x.t === 'student_portal_self_assessments').lim, 8);
+  assert.ok(app.__q.find(x => x.t === 'student_portal_self_assessments').gtes.some(([c]) => c === 'week_start'), 'آخر 8 أسابيع فقط');
   /* التقييم: التزام (4+2+3+3)/4 = 3، فهم (1+2+3)/3 = 2 */
   assert.match(h, /<td>2026-11-29<\/td><td class="n"><bdi dir="ltr">3<\/bdi> من <bdi dir="ltr">4<\/bdi><\/td><td class="n"><bdi dir="ltr">2<\/bdi> من <bdi dir="ltr">4<\/bdi><\/td>/);
   assert.doesNotMatch(h, /<img src=x/);
@@ -107,7 +107,7 @@ test('الخيار مفعّل: القسم في التحليلي بفلترة ص�
   assert.doesNotMatch(h, /واجب العام الماضي/, 'واجب فصل آخر لا يظهر');
   /* الاتفاق من صفحته فقط، لا وجهًا لوجه */
   assert.match(h, /اتفقنا: أسلّم في الموعد — ودعمك له: تذكير/);
-  assert.match(h, /المتابعة: تأخر &lt;b&gt;الواجبات&lt;\/b&gt;/);
+  assert.doesNotMatch(h, /المتابعة: تأخر/, 'سبب المتابعة (صياغة المعلم) لا يتكرر في القسم');
   assert.doesNotMatch(h, /التزام حي/);
   assert.match(h, /ما كتبه الطالب بنفسه في صفحته، كما كتبه، دون حكم/);
   assert.doesNotMatch(h, /student_portal_messages|الرسائل/, 'الرسائل لا تدخل');
@@ -140,4 +140,34 @@ test('صفحة الطالب المنشورة (srCollect) لا تقرأ ما أر
   const src = read('app/app-36-student-report.js');
   const collect = src.slice(src.indexOf('async function srCollect('), src.indexOf('/* ============ التصدير والواجهة'));
   assert.doesNotMatch(collect, /srPortalData|student_portal_/);
+});
+
+test('ولي الأمر: بلا ملاحظات الطالب المكتوبة؛ وفصل غير المعروض: بلا التقييم الذاتي (لا فصل في جدوله)', async () => {
+  let app = e2e('', { o: { portal: true, portalNoNote: true } });
+  let h = (await app.__p).html;
+  assert.match(h, /تقييمه لنفسه/);
+  assert.doesNotMatch(h, /ملاحظته|onerror/);
+  assert.match(read('app/app-43-report-share.js'), /portalNoNote: who === 'guardian'/);
+  runInAppContext(app, `crmCurrentTerm = () => ({ year: '1448', semester: 2 }); window.__q = []; window.__b = srPortalFetch(['s'], { year: '1448', semester: 1 });`);
+  const b = JSON.parse(JSON.stringify(await app.__b));
+  assert.equal(b.self.length, 0, 'تقرير فصل غير المعروض: بلا تقييم ذاتي');
+  assert.ok(!app.__q.some(q => q.t === 'student_portal_self_assessments'), 'لا يُقرأ');
+  assert.equal(b.hws.length, 1, 'الواجبات بفصل التقرير باقية');
+});
+
+test('الدفعة: تحميل واحد لكل الطلاب (in) ثم نصيب كل طالب بلا استعلام لجداول الصفحة', async () => {
+  const app = e2e('', { o: { portal: true } });
+  await app.__p;
+  runInAppContext(app, `window.__q = []; window.__b = srPortalFetch(['s', 'z'], { year: '1448', semester: 1 });`);
+  const b = await app.__b;
+  const portalQs = app.__q.filter(q => /^student_portal_/.test(q.t));
+  assert.equal(portalQs.length, 2);
+  assert.ok(portalQs.every(q => q.ins.some(([c, v]) => c === 'student_id' && v.length === 2)));
+  app.__bres = b;
+  runInAppContext(app, `window.__q = []; window.__p2 = srBuildReport('s', 'analytical', null, { portal: true, portalPre: window.__bres });`);
+  const h = (await app.__p2).html;
+  assert.match(h, /ما أرسله الطالب من صفحته/);
+  assert.ok(!app.__q.some(q => /^student_portal_/.test(q.t)));
+  assert.match(read('app/app-34-grade-report.js'), /srPortalFetch\(list\.map\(st => st\.id\)/);
+  assert.equal(JSON.parse(JSON.stringify(app.srPortalPick(b, 'z', []))).self.length, 0, 'طالب آخر لا يأخذ بيانات غيره');
 });

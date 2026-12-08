@@ -83,7 +83,7 @@ function openReportShare(studentId, who){
         <label class="crm-ct-pick"><input type="radio" name="rsVer" value="analytical" onchange="paintReportShareOpts()"><span>النسخة التحليلية (كل ما يخص الطالب)</span></label>
       </div>
       <label id="rsDxWrap" class="crm-ga-chk" style="display:none;"><input type="checkbox" id="rsDx"${dxOn ? ' checked' : ''} onchange="if(typeof setReportDx === 'function') setReportDx(this.checked)"> مع التشخيص والتوصيات</label>
-      <label id="rsPortalWrap" class="crm-ga-chk" style="display:none;"><input type="checkbox" id="rsPortal"${portalOn ? ' checked' : ''} onchange="if(typeof setReportPortal === 'function') setReportPortal(this.checked)"> مع ما أرسله الطالب من صفحته</label>
+      <label id="rsPortalWrap" class="crm-ga-chk" style="display:none;"><input type="checkbox" id="rsPortal"${portalOn ? ' checked' : ''} onchange="if(typeof setReportPortal === 'function') setReportPortal(this.checked)"> مع ما أرسله الطالب من صفحته: تقييمه لنفسه واتفاقه وحلول واجباته${who === 'guardian' ? ' (بلا ملاحظاته المكتوبة)' : ''}</label>
       <label class="crm-field-label" style="margin-top:8px;">ينتهي الرابط بعد</label>
       <select class="goal-input" id="rsDays" style="margin-bottom:8px;">${REPORT_SHARE_DAYS.map(d => `<option value="${d}"${d === REPORT_SHARE_DEFAULT_DAYS ? ' selected' : ''}>${d} أيام</option>`).join('')}</select>
       <p style="font-size:11.5px;color:var(--muted);margin:0 0 10px;line-height:1.7;">يُرفع التقرير مؤقتًا ويصل ولي الأمر رابطًا؛ من يملك الرابط يفتحه حتى ينتهي ثم يُحذف الملف. لا يُرسل شيء حتى تضغط إرسال في واتساب.</p>
@@ -138,7 +138,7 @@ async function buildReportShare(studentId, who, token){
   let path = null, uploaded = false;
   try{
     await reportShareStage(token, 'جارٍ قراءة بيانات الطالب…');
-    const out = await srBuildReport(studentId, version, version === 'grades' && who === 'guardian' ? 'ولي الأمر' : null, { noDx, portal });
+    const out = await srBuildReport(studentId, version, version === 'grades' && who === 'guardian' ? 'ولي الأمر' : null, { noDx, portal, portalNoNote: who === 'guardian' });
     if(!out || !out.html) throw new Error('تعذّر بناء التقرير');
     await reportShareStage(token, 'جارٍ تحويل التقرير إلى PDF…');
     const blob = await reportSharePdfBlob(out.html);

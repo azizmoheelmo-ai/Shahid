@@ -319,7 +319,7 @@ function gaPopHtml(a){
     if(analytic){
       const dxOn = typeof reportDxOn === 'function' ? reportDxOn() : true;
       body = verRow + `<label class="crm-ga-chk crm-ga-pop-dx"><input type="checkbox" id="crmGaPopDx"${dxOn ? ' checked' : ''} onchange="gaSetDx(this.checked)"> مع التشخيص والتوصيات</label>`
-        + `<label class="crm-ga-chk crm-ga-pop-dx"><input type="checkbox" id="crmGaPopPortal"${typeof reportPortalOn === 'function' && reportPortalOn() ? ' checked' : ''} onchange="if(typeof setReportPortal === 'function') setReportPortal(this.checked)"> مع ما أرسله الطالب من صفحته</label>`
+        + `<label class="crm-ga-chk crm-ga-pop-dx"><input type="checkbox" id="crmGaPopPortal"${typeof reportPortalOn === 'function' && reportPortalOn() ? ' checked' : ''} onchange="if(typeof setReportPortal === 'function') setReportPortal(this.checked)"> مع ما أرسله الطالب من صفحته: تقييمه لنفسه واتفاقه وحلول واجباته</label>`
         + `<p class="crm-ga-pop-note">كل ما يخص الطالب: الدرجات مع الحضور والمخالفات والمتابعات والحالات.</p>`
         + row('⤓ تنزيل التقرير التحليلي', "pickCrmGaReportTo('analytical', this)");
     } else {
