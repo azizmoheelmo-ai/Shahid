@@ -77,7 +77,7 @@ function piMissing(e){
 
 /* يُستدعى من spLoad: إذن المعلم كله + غير المقروء لطلاب الشعبة. لا يرمي (الميزة اختيارية قبل تحديث القاعدة). */
 async function portalLoadInteract(uid, ids){
-  const out = { perms: [], unread: new Map(), agreed: new Map(), selfWeek: new Set(), ready: true };
+  const out = { perms: [], unread: new Map(), agreed: new Map(), selfWeek: new Map(), ready: true };
   const week = piWeekStart();
   try{
     const p = await sb.from('student_portal_permissions').select('id, teacher_id, scope, scope_id, messages, self_assess, followup, homework').eq('teacher_id', uid);
@@ -94,8 +94,8 @@ async function portalLoadInteract(uid, ids){
         if(g && g.mode === 'portal' && (g.status === 'agreed' || g.status === 'wants_talk') && out.agreed.get(r.student_id) !== 'wants_talk') out.agreed.set(r.student_id, g.status);
       });
       /* من قيّم نفسه هذا الأسبوع (قبل تحديث القاعدة لا جدول: يُهمل بصمت) */
-      const sa = await sb.from('student_portal_self_assessments').select('student_id').eq('teacher_id', uid).eq('week_start', week).in('student_id', part);
-      if(!sa.error) (sa.data || []).forEach(r => out.selfWeek.add(r.student_id));
+      const sa = await sb.from('student_portal_self_assessments').select('student_id, answers, note').eq('teacher_id', uid).eq('week_start', week).in('student_id', part);
+      if(!sa.error) (sa.data || []).forEach(r => out.selfWeek.set(r.student_id, r));
     }
   } catch(e){
     out.ready = false;
@@ -139,21 +139,32 @@ const SA_ITEMS = [
   { key: 'c_part', part: 'c', text: 'أشارك وأسأل في الحصة' },
   { key: 'c_rules', part: 'c', text: 'ألتزم بقواعد الصف' },
   { key: 'u_lessons', part: 'u', text: 'فهمي لدروس هذا الأسبوع' },
-  { key: 'u_alone', part: 'u', text: 'أحل التمارين وحدي' },
-  { key: 'u_test', part: 'u', text: 'جاهزيتي للاختبار القادم' }
+  { key: 'u_alone', part: 'u', text: 'أحل التمارين وحدي', opts: ['لا أقدر', 'بمساعدة كثيرة', 'بمساعدة قليلة', 'وحدي تمامًا'] },
+  { key: 'u_test', part: 'u', text: 'جاهزيتي للاختبار القادم', opts: ['لست جاهزًا', 'قليلًا', 'غالبًا', 'جاهز تمامًا'] }
 ];
+const saOpts = it => it.opts || SA_SCALES[it.part];
 
 /* بداية أسبوع التقييم (الأحد) بتاريخ الجهاز — كما تحسبه القاعدة بتوقيت الرياض */
 function piWeekStart(d){
-  const x = d ? new Date(d) : new Date();
-  x.setDate(x.getDate() - x.getDay());
-  return localIsoDate(x);
+  const now = d ? new Date(d) : new Date();
+  let iso;
+  try { iso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now); }
+  catch(e){ iso = localIsoDate(now); }
+  const x = new Date(iso + 'T12:00:00Z');
+  x.setUTCDate(x.getUTCDate() - x.getUTCDay());
+  return x.toISOString().slice(0, 10);
 }
 
 /* متوسط جزء (c التزام / u فهم) من 4، بمنزلة عشرية، أو null */
 function saAvg(answers, part){
   const v = SA_ITEMS.filter(it => it.part === part).map(it => answers && answers[it.key]).filter(x => [1, 2, 3, 4].includes(x));
   return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length * 10) / 10 : null;
+}
+
+/* يحتاج انتباهك: متوسط فهمه 2 فأقل أو بند فهم بـ«1» */
+function saStruggling(answers){
+  const u = saAvg(answers, 'u');
+  return (u !== null && u <= 2) || SA_ITEMS.some(it => it.part === 'u' && answers && answers[it.key] === 1);
 }
 
 /* قسم «تقييمه لنفسه» في محادثة الطالب: آخر أسبوع ببنوده، وما قبله سطرًا لكل أسبوع */
@@ -163,12 +174,16 @@ function saHistoryHtml(rows){
   const a = last.answers || {};
   const items = SA_ITEMS.map(it => {
     const v = a[it.key];
-    const label = [1, 2, 3, 4].includes(v) ? SA_SCALES[it.part][v - 1] : '—';
-    return `<div class="tlx-ans"><div class="tlx-ans-top"><span>${escapeHtml(it.text)}</span><span class="tlx-pill ${v <= 2 ? 'is-gold' : 'is-ok'}">${escapeHtml(label)}</span></div></div>`;
+    const ok = [1, 2, 3, 4].includes(v);
+    const label = ok ? saOpts(it)[v - 1] : '—';
+    return `<div class="tlx-ans"><div class="tlx-ans-top"><span>${escapeHtml(it.text)}</span><span class="tlx-pill ${!ok ? '' : (v === 1 ? 'is-red' : (v === 2 ? 'is-gold' : 'is-ok'))}">${escapeHtml(label)}</span></div></div>`;
   }).join('');
   const line = r => `التزام ${saAvg(r.answers, 'c') ?? '—'} من 4 · فهم ${saAvg(r.answers, 'u') ?? '—'} من 4`;
+  /* اتجاه الفهم عن الأسبوع السابق */
+  const u0 = saAvg(a, 'u'), u1 = older.length ? saAvg(older[0].answers, 'u') : null;
+  const trend = u0 !== null && u1 !== null && u0 !== u1 ? (u0 > u1 ? ' · فهمه تحسّن عن الأسبوع الماضي' : ' · فهمه أقل من الأسبوع الماضي') : '';
   return `<div class="tlx-sec">تقييمه لنفسه</div>
-    <p class="sp-txt">أسبوع ${escapeHtml(shortDateAr(last.week_start))} — ${line(last)}</p>
+    <p class="sp-txt">أسبوع ${escapeHtml(shortDateAr(last.week_start))} — ${line(last)}${trend}</p>
     <div class="tlx-box">${items}</div>
     ${last.note ? `<p class="sp-txt">يريد أن تعيد شرح: <bdi>${escapeHtml(last.note)}</bdi></p>` : ''}
     ${older.length ? `<div class="tlx-grp is-calm">الأسابيع السابقة</div>${older.map(r => `<p class="sp-txt">${escapeHtml(shortDateAr(r.week_start))}: ${line(r)}${r.note ? ' · <bdi>' + escapeHtml(r.note) + '</bdi>' : ''}</p>`).join('')}` : ''}`;
@@ -222,6 +237,13 @@ function portalInboxTopHtml(st){
     + (st.issued && st.issued.size > 0 ? '<p class="tlx-note sp-gap">اطبع الرموز الجديدة أو أرسلها أولًا: فتح الرسائل يغلق هذه النافذة فتضيع الرموز.</p>' : '');
 }
 
+/* شارات تقييم الأسبوع في سطر الطالب: من يحتاج انتباهك يظهر بلا فتح محادثته */
+function piSelfPills(r){
+  if(!r) return '';
+  return (saStruggling(r.answers) ? '<span class="tlx-pill is-gold">فهمه ضعيف هذا الأسبوع</span>' : '<span class="tlx-pill is-blue">قيّم نفسه</span>')
+    + (r.note ? '<span class="tlx-pill is-gold">يطلب إعادة شرح</span>' : '');
+}
+
 /* سطر الطالب في النافذة: إذنه الفعلي ومصدره، وغير المقروء، ورابط محادثته */
 function portalStudentInteractHtml(st, s){
   const it = st.interact;
@@ -236,7 +258,7 @@ function portalStudentInteractHtml(st, s){
   const id = piId(s.id), sec = piId(st.sectionId);
   const on = PI_UI_FEATURES.filter(([f]) => flags[f]).map(x => x[2]);
   return `<div class="sp-int"><small>${on.length ? 'مسموح له: ' + on.join('، ') : 'لا تفاعل مسموح'}${own.length ? ' · استثناء: ' + own.join('، ') : ''}</small>
-    ${it.selfWeek && it.selfWeek.has(s.id) ? '<span class="tlx-pill is-blue">قيّم نفسه</span>' : ''}
+    ${piSelfPills(it.selfWeek && it.selfWeek.get(s.id))}
     ${ag ? `<span class="tlx-pill ${ag === 'agreed' ? 'is-ok' : 'is-gold'}">${ag === 'agreed' ? 'اتفق من صفحته' : 'يريد الحديث معك'}</span>` : ''}
     ${n ? `<span class="tlx-pill is-new">${piNewText(n)}</span>` : ''}
     ${hasAcc && id ? `<button type="button" class="tlx-crumb sp-chat" ${blocked ? 'disabled' : ''} onclick="openPortalThread('${id}', '${sec}')">المحادثة ‹</button>` : ''}</div>`;

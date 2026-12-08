@@ -591,3 +591,23 @@ test('قراءة الأذونات في النافذة والمحادثة تجل�
   assert.ok(sels.length >= 4);
   sels.forEach(x => ['messages', 'self_assess', 'followup', 'homework'].forEach(f => assert.ok(x.includes(f), x + ' ← ' + f)));
 });
+
+test('بعد مراجعة التقييم الذاتي: خيارات تناسب كل بند، والبند الناقص يُعلَّم، والمقيَّم يُطوى بملخص؛ والمعلم يرى «فهمه ضعيف» و«يطلب إعادة شرح»', () => {
+  const alone = M.SA_ITEMS.find(i => i.key === 'u_alone');
+  assert.deepEqual(alone.opts, ['لا أقدر', 'بمساعدة كثيرة', 'بمساعدة قليلة', 'وحدي تمامًا']);
+  const box = M.normalizeInbox({ status: 'ok', features: { self_assess: true }, messages: [] });
+  let h = M.selfHtml(box, null, { answers: { c_attend: 2 }, note: '' });
+  assert.match(h, /أحضر الحصة في موعدها<\/legend>/, 'المختار لا يُعلَّم');
+  assert.match(h, /class="sa miss"><legend>أسلّم واجباتي في وقتها — لم تختر/);
+  assert.match(h, /وحدي تمامًا/);
+  const done = M.normalizeInbox({ status: 'ok', features: { self_assess: true }, messages: [], self: { answers: { c_attend: 4, c_hw: 4, c_part: 2, c_rules: 2, u_lessons: 1, u_alone: 2, u_test: 3 }, note: '' } });
+  h = M.selfHtml(done);
+  assert.match(h, /التزامي <bdi dir="ltr">3 من 4<\/bdi> · فهمي <bdi dir="ltr">2 من 4<\/bdi>/);
+  assert.match(h, /<details class="sa-ed"><summary>عدّل تقييمي/);
+  const app = loadApp({});
+  assert.equal(runInAppContext(app, `saStruggling({ u_lessons: 3, u_alone: 1, u_test: 4 })`), true, 'بند فهم بـ1');
+  assert.equal(runInAppContext(app, `saStruggling({ u_lessons: 3, u_alone: 3, u_test: 2 })`), false);
+  assert.match(runInAppContext(app, `piSelfPills({ answers: { u_lessons: 2, u_alone: 2, u_test: 2 }, note: 'الكسور' })`), /فهمه ضعيف هذا الأسبوع[\s\S]*يطلب إعادة شرح/);
+  assert.match(runInAppContext(app, `saHistoryHtml([{ week_start: '2026-12-06', answers: { c_attend: 4 } }])`), /<span class="tlx-pill ">—<\/span>/, 'بند بلا إجابة لا يُلوَّن');
+  assert.equal(runInAppContext(app, `piWeekStart(new Date('2026-12-12T21:30:00Z'))`), '2026-12-13', 'الأحد بتوقيت الرياض ولو كان الجهاز على UTC');
+});

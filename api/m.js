@@ -255,7 +255,7 @@ const CSS = ":root{--ink:#15445a;--muted:#51636d;--line:#dfe6ea;--soft:#f3f6f8;-
   + ".bub.s{align-self:flex-start;background:var(--ink);color:#fff;border-end-start-radius:4px}.bub.t{align-self:flex-end;background:var(--soft);border:1px solid var(--line);border-end-end-radius:4px}"
   + ".bub small{display:block;font-size:.7rem;opacity:.75;margin-top:2px}"
   + ".opt{display:flex;align-items:flex-start;gap:8px;border:1px solid var(--line);border-radius:12px;padding:9px 10px;margin-top:6px;font-size:.9rem;cursor:pointer}.opt input{margin-top:5px;flex:none}.opt:has(input:checked){border-color:var(--ink);background:var(--soft)}"
-  + "fieldset.sa{border:0;padding:0;margin:10px 0 0}fieldset.sa legend{font-size:.9rem;padding:0;margin-bottom:4px}.sa-o{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}.sa-o label{display:block;margin:0;cursor:pointer}.sa-o input{position:absolute;opacity:0;width:1px;height:1px}.sa-o span{display:block;text-align:center;border:1px solid var(--line);border-radius:10px;padding:7px 2px;font-size:.8rem}.sa-o input:checked+span{border-color:var(--ink);background:var(--soft);font-weight:700}.sa-o input:focus-visible+span{outline:2px solid var(--ink)}"
+  + "fieldset.sa{border:0;padding:0;margin:10px 0 0}fieldset.sa legend{font-size:.9rem;padding:0;margin-bottom:4px}.sa-o{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}.sa-o label{display:block;margin:0;cursor:pointer}.sa-o input{position:absolute;opacity:0;width:1px;height:1px}.sa-o span{display:block;text-align:center;border:1px solid var(--line);border-radius:10px;padding:11px 2px;font-size:.8rem;font-weight:400}.sa-o input:checked+span{border-color:var(--ink);background:var(--ink);color:#fff;font-weight:700}fieldset.sa.miss legend{color:var(--warn);font-weight:700}details.sa-ed summary{cursor:pointer;font-weight:700;padding:8px 0}.sa-o input:focus-visible+span{outline:2px solid var(--ink)}"
   + "textarea{width:100%;font:inherit;font-size:16px;border:1.5px solid #c2c1c1;border-radius:12px;padding:10px 12px;background:#fff;color:var(--ink);min-height:84px;resize:vertical}"
   + BAR_CSS + ".lift{margin-top:-30px;position:relative}"
   + "@media print{body{background:#fff}.nav,.acc,button{display:none!important}.sec{break-inside:avoid}.top,.chip,.bar i,th{-webkit-print-color-adjust:exact;print-color-adjust:exact}}";
@@ -393,9 +393,10 @@ const SA_ITEMS = [
   { key: 'c_part', part: 'c', text: 'أشارك وأسأل في الحصة' },
   { key: 'c_rules', part: 'c', text: 'ألتزم بقواعد الصف' },
   { key: 'u_lessons', part: 'u', text: 'فهمي لدروس هذا الأسبوع' },
-  { key: 'u_alone', part: 'u', text: 'أحل التمارين وحدي' },
-  { key: 'u_test', part: 'u', text: 'جاهزيتي للاختبار القادم' }
+  { key: 'u_alone', part: 'u', text: 'أحل التمارين وحدي', opts: ['لا أقدر', 'بمساعدة كثيرة', 'بمساعدة قليلة', 'وحدي تمامًا'] },
+  { key: 'u_test', part: 'u', text: 'جاهزيتي للاختبار القادم', opts: ['لست جاهزًا', 'قليلًا', 'غالبًا', 'جاهز تمامًا'] }
 ];
+const saOpts = it => it.opts || SA_SCALES[it.part];
 
 /* قيم النموذج ← { answers, note } أو null إن نقص بند (لا يُقبل إلا 1..4 لكل بند معروف) */
 function readSelfForm(f){
@@ -415,16 +416,23 @@ function selfHtml(inbox, note, draft){
   const cur = draft || inbox.self || null;
   const group = part => SA_ITEMS.filter(it => it.part === part).map(it => {
     const v = cur && cur.answers ? cur.answers[it.key] : 0;
-    return `<fieldset class="sa"><legend>${escapeHtml(it.text)}</legend><div class="sa-o">${SA_SCALES[part].map((l, i) =>
+    const miss = draft && !v; /* رُفض الإرسال لنقص بند: يُعلَّم البند نفسه */
+    return `<fieldset class="sa${miss ? ' miss' : ''}"><legend>${escapeHtml(it.text)}${miss ? ' — لم تختر' : ''}</legend><div class="sa-o">${saOpts(it).map((l, i) =>
       `<label><input type="radio" name="${it.key}" value="${i + 1}"${i === 0 ? ' required' : ''}${v === i + 1 ? ' checked' : ''}><span>${escapeHtml(l)}</span></label>`).join('')}</div></fieldset>`;
   }).join('');
-  return msgBox(note)
-    + (inbox.self && !draft ? `<div class="ev">قيّمت نفسك هذا الأسبوع${inbox.self.at ? ' (' + ltr(escapeHtml(inbox.self.at)) + ')' : ''}. تقدر تعدّل تقييمك حتى نهاية الأسبوع.</div>` : '')
-    + `<form method="post" action="/m"><input type="hidden" name="a" value="self">`
+  const form = `<form method="post" action="/m"><input type="hidden" name="a" value="self">`
     + `<p class="sub">التزامي</p>${group('c')}<p class="sub">فهمي للمادة</p>${group('u')}`
     + `<label for="sn">ما الذي تريد أن يعيد معلمك شرحه؟ (اختياري)</label><textarea id="sn" name="n" maxlength="300">${escapeHtml(cur && cur.note ? cur.note : '')}</textarea>`
-    + `<button type="submit">${inbox.self ? 'حفظ التعديل' : 'إرسال تقييمي'}</button></form>`
-    + '<div class="fn">تقييمك يصل لمعلمك ليساعدك، وليس عليه درجة. كن صريحًا.</div>';
+    + `<button type="submit">${inbox.self ? 'حفظ التعديل' : 'إرسال تقييمي'}</button></form>`;
+  const foot = '<div class="fn">تقييمك يصل لمعلمك ليساعدك، وليس عليه درجة. كن صريحًا.</div>';
+  /* قيّم نفسه ولا مسودة مرفوضة: ملخص قصير، والنموذج مطويّ تحت «عدّل تقييمي» (بلا سكربت) */
+  if(inbox.self && !draft){
+    const a = inbox.self.answers;
+    const avg = part => { const v = SA_ITEMS.filter(it => it.part === part).map(it => a[it.key]).filter(Boolean); return v.length ? Math.round(v.reduce((x, y) => x + y, 0) / v.length * 10) / 10 : '—'; };
+    return msgBox(note) + `<div class="ev">قيّمت نفسك هذا الأسبوع${inbox.self.at ? ' (' + ltr(escapeHtml(inbox.self.at)) + ')' : ''}: التزامي ${ltr(avg('c') + ' من 4')} · فهمي ${ltr(avg('u') + ' من 4')}</div>`
+      + `<details class="sa-ed"><summary>عدّل تقييمي (حتى نهاية الأسبوع)</summary>${form}</details>` + foot;
+  }
+  return msgBox(note) + form + foot;
 }
 
 /* قسم «رسائلي مع المعلم»: يظهر إن سمح المعلم بالرسائل أو بينهما رسائل سابقة.
