@@ -251,7 +251,7 @@ const CSS = ":root{--ink:#15445a;--muted:#51636d;--line:#dfe6ea;--soft:#f3f6f8;-
   + ".login{max-width:420px;margin:0 auto}.login .sec{padding:16px}.hint{font-size:.8rem;color:var(--muted);margin-top:6px}"
   + "details summary{cursor:pointer;font-weight:700;font-size:.9rem}.foot{text-align:center;font-size:.78rem;color:var(--muted);margin-top:18px}"
   + ".center{text-align:center;padding:12vh 16px 0}"
-  + ".chat{display:flex;flex-direction:column;gap:6px;max-height:60vh;overflow-y:auto;padding:2px}.bub{max-width:85%;border-radius:14px;padding:7px 11px;font-size:.9rem;white-space:pre-wrap;overflow-wrap:anywhere}"
+  + ".chat{display:flex;flex-direction:column-reverse;gap:6px;max-height:60vh;overflow-y:auto;padding:2px}.bub{max-width:85%;border-radius:14px;padding:7px 11px;font-size:.9rem;white-space:pre-wrap;overflow-wrap:anywhere}"
   + ".bub.s{align-self:flex-start;background:var(--ink);color:#fff;border-end-start-radius:4px}.bub.t{align-self:flex-end;background:var(--soft);border:1px solid var(--line);border-end-end-radius:4px}"
   + ".bub small{display:block;font-size:.7rem;opacity:.75;margin-top:2px}"
   + "textarea{width:100%;font:inherit;font-size:16px;border:1.5px solid #c2c1c1;border-radius:12px;padding:10px 12px;background:#fff;color:var(--ink);min-height:84px;resize:vertical}"
@@ -263,7 +263,7 @@ function head(title, nonce){
     + '<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">'
     + `<title>${escapeHtml(title)}</title><style nonce="${escapeHtml(nonce)}">${CSS}</style></head>`;
 }
-const brandTop = (title, sub) => `<header class="top"><div class="brand"><img src="/moe-logo.png" alt="وزارة التعليم"><span>صفحة الطالب<br>للاطلاع فقط</span></div><h1>${escapeHtml(title)}</h1>${sub ? `<p class="who">${escapeHtml(sub)}</p>` : ''}</header>`;
+const brandTop = (title, sub) => `<header class="top"><div class="brand"><img src="/moe-logo.png" alt="وزارة التعليم"><span>صفحة الطالب</span></div><h1>${escapeHtml(title)}</h1>${sub ? `<p class="who">${escapeHtml(sub)}</p>` : ''}</header>`;
 const msgBox = m => m ? `<div class="msg ${m.ok ? 'o' : 'e'}">${escapeHtml(m.text)}</div>` : '';
 
 function buildMessagePage(title, message, nonce){
@@ -278,7 +278,7 @@ function buildLoginPage(nonce, msg, login){
     + `<label for="p">كلمة المرور (أو الرمز من معلمك أول مرة)</label><input type="password" id="p" name="p" dir="ltr" autocomplete="current-password" maxlength="100" required>`
     + `<button type="submit">دخول</button></form>`
     + `<p class="hint">رقم الدخول والرمز الأول على البطاقة التي أعطاك إياها معلمك. نسيت كلمة المرور؟ اطلب من معلمك رمزًا جديدًا.</p></div>`
-    + `<p class="foot">لا تعطِ كلمة مرورك لأحد. هذه الصفحة للاطلاع فقط.</p></div></main></body></html>`;
+    + `<p class="foot">لا تعطِ كلمة مرورك لأحد.</p></div></main></body></html>`;
 }
 
 function buildSetupPage(nonce, msg, login, code){
@@ -321,17 +321,18 @@ function normalizeInbox(r){
   return { allowed: f.messages === true, list };
 }
 
-/* قسم «رسائلي مع المعلم»: يظهر إن سمح المعلم بالرسائل أو بينهما رسائل سابقة */
-function chatHtml(inbox, draft){
+/* قسم «رسائلي مع المعلم»: يظهر إن سمح المعلم بالرسائل أو بينهما رسائل سابقة.
+   الأحدث أسفل والقائمة تبدأ من أسفلها (column-reverse، بلا سكربت). */
+function chatHtml(inbox, draft, note){
   if(!inbox || (!inbox.allowed && !inbox.list.length)) return '';
   const list = inbox.list.length
-    ? `<div class="chat">${inbox.list.map(m => `<div class="bub ${m.mine ? 's' : 't'}">${escapeHtml(m.body)}<small>${m.mine ? 'أنت' : 'المعلم'}${m.at ? ' · ' + ltr(escapeHtml(m.at)) : ''}</small></div>`).join('')}</div>`
+    ? `<div class="chat">${inbox.list.slice().reverse().map(m => `<div class="bub ${m.mine ? 's' : 't'}"><bdi>${escapeHtml(m.body)}</bdi><small>${m.mine ? 'أنت' : 'المعلم'}${m.at ? ' · ' + ltr(escapeHtml(m.at)) : ''}</small></div>`).join('')}</div>`
     : '<p class="ev">لا رسائل بعد. اكتب لمعلمك سؤالك عن المادة أو أي أمر بينك وبينه.</p>';
   const form = inbox.allowed
-    ? `<form method="post" action="/m"><input type="hidden" name="a" value="msg"><label for="t">رسالة لمعلمك</label>`
+    ? msgBox(note) + `<form method="post" action="/m"><input type="hidden" name="a" value="msg"><label for="t">رسالة لمعلمك</label>`
       + `<textarea id="t" name="t" maxlength="2000" required>${escapeHtml(draft || '')}</textarea><button type="submit">إرسال</button></form>`
-      + '<div class="fn">يقرؤها معلمك وحده. اكتب باحترام، ولا ترسل أرقامًا أو كلمات مرور.</div>'
-    : '<div class="fn">الإرسال مغلق حاليًا من معلمك.</div>';
+      + '<div class="fn">تصل لمعلمك، ويظهر رده هنا عند فتح الصفحة من جديد. اكتب باحترام، ولا ترسل رقم جوال أو كلمة مرور.</div>'
+    : msgBox(note) + '<div class="fn">الإرسال مغلق حاليًا من معلمك.</div>';
   return list + form;
 }
 
@@ -343,8 +344,11 @@ function buildStudentPage(data, nonce, meta){
   let body = '';
   const add = (id, title, html) => { nav.push([id, title]); body += sec(id, title, html); };
 
-  const chat = chatHtml(meta.inbox, meta.draft);
-  if(chat) add('chat', 'رسائلي مع المعلم', chat);
+  /* الرسائل: أولًا إن كان آخرها رد المعلم (ينتظر أن يُقرأ)، وإلا بعد الدرجات */
+  const chat = chatHtml(meta.inbox, meta.draft, meta.chatMsg);
+  const last = meta.inbox && meta.inbox.list[meta.inbox.list.length - 1];
+  const chatFirst = !!(chat && last && !last.mine);
+  if(chatFirst) add('chat', 'رسائلي مع المعلم', chat);
 
   const perf = d.items.filter(i => i.category === 'performance'), tests = d.items.filter(i => i.category === 'tests');
   if(d.items.length){
@@ -418,6 +422,9 @@ function buildStudentPage(data, nonce, meta){
       + `<div>${escapeHtml(c.weakness)}</div>${c.plan ? `<div class="ev">الخطة: ${escapeHtml(c.plan)}</div>` : ''}${c.started ? `<div class="ev">بدأت: ${escapeHtml(c.started)}</div>` : ''}${c.letter ? '<div class="ev">صدر خطاب إحالة</div>' : ''}</div>`).join(''));
   }
 
+  if(chat && !chatFirst) add('chat', 'رسائلي مع المعلم', chat);
+  if(meta.unpublished) body = '<div class="msg e">لم ينشر معلمك درجاتك بعد. ستظهر هنا حين ينشرها.</div>' + body;
+
   const o = d.overall;
   const ok = o.judged ? levelOf(o.pct, rules) : null;
   const kp = d.items.length ? `<div class="kp"><div><b>${o.pts === null ? '—' : scoreTxt(o.pts, o.max)}</b><small>${o.incomplete ? 'المرصود حتى الآن' : 'المجموع'}</small></div>`
@@ -426,7 +433,7 @@ function buildStudentPage(data, nonce, meta){
   const sub = [d.student.label, d.subject ? 'مادة ' + d.subject : '', d.teacher ? 'المعلم ' + d.teacher : ''].filter(Boolean).join(' · ');
   const tags = [sem && d.term.year ? escapeHtml(sem) + ' ' + ltr(escapeHtml(d.term.year)) : '',
     meta.publishedAt ? 'آخر تحديث من المعلم: ' + ltr(escapeHtml(meta.publishedAt)) : ''].filter(Boolean);
-  const top = `<header class="top"><div class="brand"><img src="/moe-logo.png" alt="وزارة التعليم"><span>${escapeHtml(d.school || 'صفحة الطالب')}<br>للاطلاع فقط</span></div>`
+  const top = `<header class="top"><div class="brand"><img src="/moe-logo.png" alt="وزارة التعليم"><span>${escapeHtml(d.school || 'صفحة الطالب')}</span></div>`
     + `<h1>${escapeHtml(d.student.name || 'صفحتي')}</h1>${sub ? `<p class="who">${escapeHtml(sub)}</p>` : ''}`
     + (tags.length ? `<div class="tags">${tags.map(t => `<span>${t}</span>`).join('')}</div>` : '') + '</header>';
   const navHtml = nav.length > 1 ? `<nav class="nav">${nav.map(([id, t]) => `<a href="#${id}">${escapeHtml(t)}</a>`).join('')}</nav>` : '';
@@ -439,7 +446,7 @@ function buildStudentPage(data, nonce, meta){
     + `<form method="post" action="/m"><input type="hidden" name="a" value="logout"><button type="submit" class="lite">خروج من هذا الجهاز</button></form></section>`;
   return head('صفحتي' + (d.subject ? ' — ' + d.subject : ''), nonce)
     + `<body><main>${top}<div class="wrap">${kp}${msgBox(meta.msg)}${navHtml}${body}${empty}${acc}`
-    + '<p class="foot">ينشر معلمك هذه الصفحة ويحدّثها بنفسه. لأي سؤال عن درجة، كلّم معلمك.</p></div></main></body></html>';
+    + `<p class="foot">ينشر معلمك هذه الصفحة ويحدّثها بنفسه.${meta.inbox && meta.inbox.allowed ? ' لأي سؤال، راسله من «رسائلي مع المعلم».' : ' لأي سؤال عن درجة، كلّم معلمك.'}</p></div></main></body></html>`;
 }
 
 /* «2026-11-30» من طابع زمني — بلا مكتبة تواريخ */
@@ -509,6 +516,19 @@ const MSG = {
   other: { text: 'هذا الجوال داخل بحساب طالب آخر. ادخل بحساب البطاقة، أو افتح الصفحة من جوالك.' }
 };
 
+/* محارف الاتجاه الخفية (تقلب ترتيب النص المعروض) — تُزال من رسالة الطالب هنا وفي القاعدة */
+const BIDI_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+/* طلب من موقع آخر؟ Sec-Fetch-Site صريحًا، أو Origin بمضيف غير مضيف الطلب */
+function crossSite(req){
+  const h = req.headers || {};
+  const sfs = h['sec-fetch-site'];
+  if(sfs && sfs !== 'same-origin' && sfs !== 'none') return true;
+  const origin = h.origin;
+  if(!origin || origin === 'null') return origin === 'null';
+  try { return new URL(origin).host !== String(h.host || ''); } catch(e){ return true; }
+}
+
 /* ?ok=sent بعد إرسال رسالة (إعادة توجيه بعد POST، فلا يُعاد الإرسال بتحديث الصفحة) */
 function querySent(req){
   let v = req.query && req.query.ok;
@@ -552,7 +572,8 @@ function createHandler(opts){
     const ip = clientIp(req);
 
     /* cardLogin: رقم دخول من رابط بطاقة QR (GET /m?u=…) — يملأ نموذج الدخول فقط، ولا يدخل به أحدًا */
-    const showStudent = async (msg, cookie, cardLogin, draft) => {
+    /* chatMsg: نتيجة إرسال رسالة — تُعرض داخل قسم الرسائل لا أعلى الصفحة */
+    const showStudent = async (msg, cookie, cardLogin, draft, chatMsg) => {
       let r;
       try { r = await loadSession(supabase, sess); } catch(e){ return sendPage(res, 503, buildLoginPage(nonce, MSG.down, cardLogin), nonce); }
       if(!r.ok) return sendPage(res, 200, buildLoginPage(nonce, r.why === 'stopped' ? MSG.stopped : null, cardLogin), nonce, clear);
@@ -560,42 +581,49 @@ function createHandler(opts){
       if(cardLogin && r.account.login_id !== cardLogin) return sendPage(res, 200, buildLoginPage(nonce, MSG.other, cardLogin), nonce);
       /* الرسائل (المرحلة 2): فشلها أو غياب الدالة قبل تحديث القاعدة لا يمنع عرض الدرجات */
       let inbox = null;
-      try {
+      if(method !== 'HEAD') try { /* HEAD لا يعلّم رسائل المعلم مقروءة */
         const ib = await supabase.rpc('portal_student_inbox', { p_account: sess.account, p_sv: sess.sv });
         inbox = ib && !ib.error ? normalizeInbox(ib.data) : null;
       } catch(e){ inbox = null; }
       const shown = inbox && (inbox.allowed || inbox.list.length);
-      if(!r.data && !shown) return sendPage(res, 200, buildMessagePage('صفحتك جاهزة', 'لم ينشر معلمك درجاتك بعد. عُد لاحقًا.', nonce), nonce, cookie);
+      if(!r.data && !shown){
+        const m = chatMsg || msg;
+        return sendPage(res, 200, buildMessagePage('صفحتك جاهزة', (m && !m.ok ? m.text + ' ' : '') + 'لم ينشر معلمك درجاتك بعد. عُد لاحقًا.', nonce), nonce, cookie);
+      }
       const data = r.data || normalizePayload({ v: 1 });
-      return sendPage(res, 200, buildStudentPage(data, nonce, { publishedAt: r.publishedAt, msg, inbox, draft }), nonce, cookie);
+      return sendPage(res, 200, buildStudentPage(data, nonce, { publishedAt: r.publishedAt, msg, inbox, draft, chatMsg, unpublished: !r.data }), nonce, cookie);
     };
 
     if(method !== 'POST'){
       const cardLogin = queryLogin(req);
       if(!sess) return sendPage(res, 200, buildLoginPage(nonce, cardLogin ? MSG.card : null, cardLogin), nonce, readCookie(req, COOKIE) ? clear : null);
-      return showStudent(querySent(req) ? MSG.sent : null, null, cardLogin);
+      return showStudent(null, null, cardLogin, '', querySent(req) ? MSG.sent : null);
     }
 
     let f;
     try { f = await readForm(req); }
     catch(e){ return sendPage(res, e instanceof BodyError ? e.status : 400, buildLoginPage(nonce, MSG.bad), nonce); }
     const act = f.a;
+    /* دفاع إضافي فوق SameSite=Lax: أوامر الجلسة لا تُقبل من موقع آخر */
+    if((act === 'msg' || act === 'password' || act === 'logout') && crossSite(req)){
+      return sendPage(res, 403, buildMessagePage('غير مسموح', 'أرسل من صفحتك نفسها.', nonce), nonce);
+    }
 
     if(act === 'logout') return sendPage(res, 200, buildLoginPage(nonce, MSG.out), nonce, clear);
 
     if(act === 'msg'){
       if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
-      const text = typeof f.t === 'string' ? f.t.slice(0, 2100) : '';
-      if(!text.trim()) return showStudent(MSG.msgBad, null, '', text);
+      const text = typeof f.t === 'string' ? f.t.replace(/\r\n?/g, '\n').replace(BIDI_RE, '').slice(0, 2100) : '';
+      if(!text.trim()) return showStudent(null, null, '', text, MSG.msgBad);
       let r;
       try { r = await supabase.rpc('portal_send_message', { p_account: sess.account, p_sv: sess.sv, p_body: text }); } catch(e){ r = { error: e }; }
-      if(r.error || !r.data) return showStudent(MSG.down, null, '', text);
+      if(r.error || !r.data) return showStudent(null, null, '', text, MSG.down);
       const st = r.data.status;
       if(st === 'ok') return redirect(res, null, '/m?ok=sent#chat');
       if(st === 'gone') return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
-      if(st === 'off') return showStudent(MSG.msgOff, null, '', text);
-      if(st === 'limit') return showStudent(MSG.msgLimit, null, '', text);
-      return showStudent(MSG.msgBad, null, '', text);
+      if(st === 'off') return showStudent(null, null, '', text, MSG.msgOff);
+      if(st === 'limit') return showStudent(null, null, '', text, MSG.msgLimit);
+      return showStudent(null, null, '', text, MSG.msgBad);
     }
 
     if(act === 'password'){
@@ -681,3 +709,4 @@ module.exports.LOGIN_RE = LOGIN_RE;
 module.exports.queryLogin = queryLogin;
 module.exports.normalizeInbox = normalizeInbox;
 module.exports.chatHtml = chatHtml;
+module.exports.crossSite = crossSite;

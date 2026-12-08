@@ -2764,6 +2764,16 @@ begin
     select coalesce(jsonb_agg(r || jsonb_build_object(v_owner, v_item.teacher_id)), '[]'::jsonb)
       into v_rows from jsonb_array_elements(coalesce(v_spec->'rows', '[]'::jsonb)) r;
     v_rows := public.trash_soft_refs(v_tab, v_rows);
+    -- رسائل الطالب (app-60) تُسترجع كما حُذفت حرفيًا فقط: ما لا يطابق شاهد حذفه يُسقط (لا تزوير نصٍّ باسم الطالب ولا تقديم تاريخ)
+    if v_tab = 'student_portal_messages' then
+      select coalesce(jsonb_agg(to_jsonb(r)), '[]'::jsonb) into v_rows
+        from jsonb_populate_recordset(null::public.student_portal_messages, v_rows) r
+        where exists (select 1 from public.student_portal_message_tombstones t
+          where t.id = r.id and t.teacher_id = v_item.teacher_id
+            and t.digest = public.portal_message_digest(r.student_id, r.sender, r.body, r.created_at));
+      delete from public.student_portal_message_tombstones t
+        where t.id in (select (x->>'id')::uuid from jsonb_array_elements(v_rows) x);
+    end if;
     execute format('insert into public.%I select * from jsonb_populate_recordset(null::public.%I, $1)', v_tab, v_tab)
       using v_rows;
     get diagnostics v_c = row_count; v_n := v_n + v_c;
@@ -3992,6 +4002,38 @@ grant select on public.student_portal_messages to authenticated;
 grant insert (teacher_id, student_id, sender, body) on public.student_portal_messages to authenticated;
 grant update (read_at) on public.student_portal_messages to authenticated;
 
+-- شاهد الحذف: حذف الطالب يحذف رسائله (cascade) فتُحفظ في السلة؛ والاسترجاع (restore_deleted_item) لا يقبل من رسائل
+-- الطالب إلا ما طابق شاهد حذفه حرفيًا (الطالب، المرسل، النص، الوقت) — فلا يُزوَّر عبر السلة نصٌّ باسم الطالب ولا يُقدَّم تاريخ.
+-- لا سياسة عليه (لا يقرؤه أحد إلا دوال security definer)، ويُنظَّف بعد 120 يومًا.
+create table if not exists public.student_portal_message_tombstones (
+  id uuid primary key,
+  teacher_id uuid not null,
+  digest text not null,
+  deleted_at timestamptz not null default now()
+);
+create index if not exists student_portal_message_tombstones_age_idx on public.student_portal_message_tombstones(deleted_at);
+alter table public.student_portal_message_tombstones enable row level security;
+revoke all on public.student_portal_message_tombstones from anon, authenticated;
+
+create or replace function public.portal_message_digest(p_student uuid, p_sender text, p_body text, p_at timestamptz)
+returns text language sql immutable set search_path = '' as $b$
+  select md5(coalesce(p_student::text, '') || '|' || coalesce(p_sender, '') || '|' || coalesce(p_body, '') || '|' || coalesce(extract(epoch from p_at)::text, ''))
+$b$;
+revoke execute on function public.portal_message_digest(uuid, text, text, timestamptz) from public, anon, authenticated;
+
+create or replace function public.portal_message_tombstone() returns trigger
+language plpgsql security definer set search_path = '' as $b$
+begin
+  insert into public.student_portal_message_tombstones (id, teacher_id, digest)
+    values (old.id, old.teacher_id, public.portal_message_digest(old.student_id, old.sender, old.body, old.created_at))
+    on conflict (id) do update set teacher_id = excluded.teacher_id, digest = excluded.digest, deleted_at = now();
+  delete from public.student_portal_message_tombstones t where t.deleted_at < now() - interval '120 days';
+  return old;
+end $b$;
+revoke execute on function public.portal_message_tombstone() from public, anon, authenticated;
+drop trigger if exists trg_portal_message_tombstone on public.student_portal_messages;
+create trigger trg_portal_message_tombstone before delete on public.student_portal_messages for each row execute function public.portal_message_tombstone();
+
 -- الإذن الفعلي لطالب: لكل ميزة أخص مستوى ضبطه المعلم، والافتراضي false. طالب ليس لهذا المعلم = null.
 create or replace function public.portal_feature_flags(p_teacher uuid, p_student uuid)
 returns jsonb language sql stable security definer set search_path = '' as $b$
@@ -4031,15 +4073,20 @@ grant execute on function public.portal_session_account(uuid, integer) to servic
 -- الخادم فقط: صندوق الطالب — إذنه وآخر 50 رسالة بينه وبين معلمه، ويعلّم رسائل المعلم مقروءة.
 create or replace function public.portal_student_inbox(p_account uuid, p_sv integer)
 returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
-declare a public.student_portal_accounts; v_msgs jsonb;
+declare a public.student_portal_accounts; v_msgs jsonb; v_ids uuid[];
 begin
   a := public.portal_session_account(p_account, p_sv);
   if a.id is null then return jsonb_build_object('status', 'gone'); end if;
-  select coalesce(jsonb_agg(jsonb_build_object('sender', m.sender, 'body', m.body, 'at', m.created_at) order by m.created_at), '[]'::jsonb) into v_msgs
-  from (select x.sender, x.body, x.created_at from public.student_portal_messages x
+  select coalesce(jsonb_agg(jsonb_build_object('sender', m.sender, 'body', m.body, 'at', m.created_at) order by m.created_at), '[]'::jsonb),
+    array_agg(m.id) filter (where m.sender = 'teacher' and m.read_at is null)
+    into v_msgs, v_ids
+  from (select x.id, x.sender, x.body, x.created_at, x.read_at from public.student_portal_messages x
         where x.teacher_id = a.teacher_id and x.student_id = a.student_id order by x.created_at desc limit 50) m;
-  update public.student_portal_messages x set read_at = now()
-    where x.teacher_id = a.teacher_id and x.student_id = a.student_id and x.sender = 'teacher' and x.read_at is null;
+  -- «قرأها» لما عُرض عليه فعلًا فقط (لا لرد وصل بعد القراءة)
+  if v_ids is not null then
+    update public.student_portal_messages x set read_at = now()
+      where x.id = any(v_ids) and x.teacher_id = a.teacher_id and x.student_id = a.student_id;
+  end if;
   return jsonb_build_object('status', 'ok', 'features', public.portal_feature_flags(a.teacher_id, a.student_id), 'messages', v_msgs);
 end $b$;
 revoke execute on function public.portal_student_inbox(uuid, integer) from public, anon, authenticated;
@@ -4049,11 +4096,14 @@ grant execute on function public.portal_student_inbox(uuid, integer) to service_
 -- قفل صف الحساب يرتّب الإرسالات المتزامنة فلا يتجاوز الحدَّ طلبان معًا.
 create or replace function public.portal_send_message(p_account uuid, p_sv integer, p_body text)
 returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
-declare a public.student_portal_accounts; v_body text := btrim(coalesce(p_body, '')); v_day integer; v_recent integer;
+declare a public.student_portal_accounts; v_body text; v_day integer; v_recent integer;
 begin
   a := public.portal_session_account(p_account, p_sv);
   if a.id is null then return jsonb_build_object('status', 'gone'); end if;
   perform 1 from public.student_portal_accounts x where x.id = a.id for update;
+  -- أسطر موحّدة، وبلا محارف اتجاه خفية (تقلب ترتيب النص المعروض فتُوهم بغير ما كُتب)
+  v_body := btrim(regexp_replace(replace(coalesce(p_body, ''), chr(13), ''),
+    '[' || chr(8234) || '-' || chr(8238) || chr(8294) || '-' || chr(8297) || chr(8203) || '-' || chr(8207) || ']', '', 'g'));
   if char_length(v_body) < 1 or char_length(v_body) > 2000 then return jsonb_build_object('status', 'bad'); end if;
   if not coalesce((public.portal_feature_flags(a.teacher_id, a.student_id)->>'messages')::boolean, false) then
     return jsonb_build_object('status', 'off');
@@ -4062,6 +4112,11 @@ begin
     into v_day, v_recent
     from public.student_portal_messages x
     where x.teacher_id = a.teacher_id and x.student_id = a.student_id and x.sender = 'student' and x.created_at > now() - interval '1 day';
+  -- نقرة «إرسال» مزدوجة: النص نفسه خلال دقيقة لا يُكرَّر
+  if exists (select 1 from public.student_portal_messages x where x.teacher_id = a.teacher_id and x.student_id = a.student_id
+      and x.sender = 'student' and x.body = v_body and x.created_at > now() - interval '1 minute') then
+    return jsonb_build_object('status', 'ok');
+  end if;
   if v_day >= 20 or v_recent >= 5 then return jsonb_build_object('status', 'limit'); end if;
   insert into public.student_portal_messages (teacher_id, student_id, sender, body) values (a.teacher_id, a.student_id, 'student', v_body);
   return jsonb_build_object('status', 'ok');
@@ -4177,7 +4232,7 @@ begin
     'leader_followups', 'leader_templates', 'student_report_shares', 'support_messages', 'survey_campaign_sections', 'survey_campaigns', 'survey_invites',
     'survey_responses', 'tasks', 'user_app_settings', 'grade_history', 'classroom_improvements', 'classroom_improvement_scores',
     'classroom_grade_extra', 'classroom_grade_extra_moves', 'student_portal_accounts', 'student_portal_snapshots',
-    'student_portal_permissions', 'student_portal_messages'
+    'student_portal_permissions', 'student_portal_messages', 'student_portal_message_tombstones'
   ] loop
     if to_regclass(format('public.%I', v_t)) is null then continue; end if;
     execute format('drop policy if exists %I on public.%I', 'block_disabled_accounts', v_t);

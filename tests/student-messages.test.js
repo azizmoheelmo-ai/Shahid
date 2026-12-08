@@ -59,7 +59,9 @@ test('دوال الطالب للخادم وحده؛ الإرسال يفحص ال
   const sess = fnDef('portal_session_account');
   ['a.session_version = p_sv', 'not a.disabled', 'p.disabled'].forEach(t => assert.ok(sess.includes(t), t));
   const inbox = fnDef('portal_student_inbox');
-  assert.ok(inbox.includes("x.sender = 'teacher' and x.read_at is null"), 'يعلّم رسائل المعلم وحدها مقروءة');
+  assert.ok(inbox.includes("filter (where m.sender = 'teacher' and m.read_at is null)") && inbox.includes('x.id = any(v_ids)'), 'يعلّم رسائل المعلم التي عُرضت وحدها مقروءة');
+  assert.ok(send.includes("interval '1 minute'") && send.includes('x.body = v_body'), 'النقرة المزدوجة لا تكرّر');
+  assert.ok(send.includes('chr(8238)') && send.includes('chr(13)'), 'محارف الاتجاه الخفية والسطر CR تُزال');
   assert.ok(inbox.includes('x.teacher_id = a.teacher_id and x.student_id = a.student_id'), 'رسائل حسابه وحده');
 });
 
@@ -103,15 +105,16 @@ test('portalThreads: محادثة لكل طالب، غير المقروء أول
 
 /* ============ جهة المعلم ============ */
 
+const ST1 = '11111111-0000-4000-8000-0000000000a1', ST2 = '11111111-0000-4000-8000-0000000000a2', SEC = '22222222-0000-4000-8000-000000000001', G1 = '33333333-0000-4000-8000-000000000001';
 function msgClient(log, data){
   data = data || {};
   return {
     from(table){
       const f = []; let op = 'select', values = null, opts = null;
-      const run = () => { log.push({ table, op, filters: f.slice(), values, opts }); const d = (op === 'select' || op === 'count') ? (data[table] || []).filter(r => f.every(([c, v]) => c === 'in' || r[c] === undefined || r[c] === v)) : null; return { data: d, error: null, count: d ? d.length : 0 }; };
+      const run = () => { log.push({ table, op, filters: f.slice(), values, opts }); const d = (op === 'select' || op === 'count') ? (data[table] || []).filter(r => f.every(([c, v]) => c.startsWith('in:') || r[c] === undefined || r[c] === v)) : null; return { data: d, error: null, count: d ? d.length : 0 }; };
       const api = {
         select(c, o){ if(o && o.head) op = 'count'; return api; }, order(){ return api; }, limit(){ return api; },
-        eq(c, v){ f.push([c, v]); return api; }, in(c, v){ f.push(['in', c]); return api; }, is(c, v){ f.push(['is:' + c, v]); return api; },
+        eq(c, v){ f.push([c, v]); return api; }, in(c, v){ f.push(['in:' + c, v]); return api; }, is(c, v){ f.push(['is:' + c, v]); return api; },
         upsert(v, o){ op = 'upsert'; values = v; opts = o; return api; },
         insert(v){ op = 'insert'; values = v; return api; },
         update(v){ op = 'update'; values = v; return api; },
@@ -125,15 +128,15 @@ function msgClient(log, data){
   };
 }
 const setup = app => runInAppContext(app, `showToast = () => {};
-  crmStudents = [{ id: 'st1', full_name: 'فهد <b>', section_id: 'sec1' }, { id: 'st2', full_name: 'سعد', section_id: 'sec1' }];
+  crmStudents = [{ id: '${ST1}', full_name: 'فهد <b>', section_id: '${SEC}' }, { id: '${ST2}', full_name: 'سعد', section_id: '${SEC}' }];
   crmStudentsOfSection = () => crmStudents; crmSectionLabel = () => 'ش';
-  crmSectionById = () => ({ id: 'sec1', grade_level_id: 'g1' }); crmGradeLevels = [{ id: 'g1', name: 'الثاني' }];`);
+  crmSectionById = () => ({ id: '${SEC}', grade_level_id: '${G1}' }); crmGradeLevels = [{ id: '${G1}', name: 'الثاني' }];`);
 
 test('الإذن من النافذة: صف باسم المعلم وحده (الكل = معرّف المعلم)، والنقرة المزدوجة حفظ واحد، ثم إعادة قراءة مصفّاة', async () => {
   const log = [];
   const app = loadApp({ supabaseClient: msgClient(log), currentUser: { id: 'u1' } });
   setup(app);
-  await runInAppContext(app, `openStudentPortal('sec1')`);
+  await runInAppContext(app, `openStudentPortal('${SEC}')`);
   log.length = 0;
   await runInAppContext(app, `Promise.all([portalSetPerm('all', 'ignored', 'messages', true), portalSetPerm('all', 'ignored', 'messages', true)])`);
   const ups = log.filter(l => l.op === 'upsert');
@@ -142,9 +145,9 @@ test('الإذن من النافذة: صف باسم المعلم وحده (ال�
   assert.equal(ups[0].opts.onConflict, 'teacher_id,scope,scope_id');
   log.filter(l => l.op === 'select' || l.op === 'count').forEach(l => assert.ok(l.filters.some(([c, v]) => c === 'teacher_id' && v === 'u1'), l.table));
   log.length = 0;
-  await runInAppContext(app, `portalSetPerm('student', 'st2', 'messages', null)`);
+  await runInAppContext(app, `portalSetPerm('student', '${ST2}', 'messages', null)`);
   const s = log.find(l => l.op === 'upsert').values;
-  assert.deepEqual([s.scope, s.scope_id, s.messages], ['student', 'st2', null]);
+  assert.deepEqual([s.scope, s.scope_id, s.messages], ['student', ST2, null]);
   await runInAppContext(app, `portalSetPerm('evil', 'x', 'messages', true)`);
   await runInAppContext(app, `portalSetPerm('all', 'x', 'password_hash', true)`);
   assert.equal(log.filter(l => l.op === 'upsert').length, 1, 'نطاق أو ميزة غريبة لا تُكتب');
@@ -152,13 +155,13 @@ test('الإذن من النافذة: صف باسم المعلم وحده (ال�
 
 test('المحادثة: قراءة مصفّاة بالمعلم والطالب، وتعليم المقروء لرسائل الطالب وحده، والرد باسم المعلم مرة واحدة، والاسم مهرَّب', async () => {
   const log = [];
-  const app = loadApp({ supabaseClient: msgClient(log, { student_portal_messages: [{ id: 'm1', student_id: 'st1', sender: 'student', body: '<img src=x onerror=1>', created_at: '2026-12-01T08:00:00Z', read_at: null }] }), currentUser: { id: 'u1' } });
+  const app = loadApp({ supabaseClient: msgClient(log, { student_portal_messages: [{ id: 'm1', student_id: ST1, sender: 'student', body: '<img src=x onerror=1>', created_at: '2026-12-01T08:00:00Z', read_at: null }] }), currentUser: { id: 'u1' } });
   setup(app);
-  await runInAppContext(app, `openPortalThread('st1', 'sec1')`);
+  await runInAppContext(app, `openPortalThread('${ST1}', '${SEC}')`);
   const rd = log.find(l => l.op === 'select');
-  assert.deepEqual(rd.filters.slice(0, 2), [['teacher_id', 'u1'], ['student_id', 'st1']]);
+  assert.deepEqual(rd.filters.slice(0, 2), [['teacher_id', 'u1'], ['student_id', ST1]]);
   const up = log.find(l => l.op === 'update');
-  assert.deepEqual(up.filters, [['teacher_id', 'u1'], ['student_id', 'st1'], ['sender', 'student'], ['is:read_at', null]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(up.filters)), [['teacher_id', 'u1'], ['student_id', ST1], ['sender', 'student'], ['in:id', ['m1']]], 'المعروضة وحدها');
   const html = runInAppContext(app, `document.getElementById('piBody').innerHTML`);
   assert.doesNotMatch(html, /<img|<b>/);
   assert.match(html, /&lt;img/);
@@ -167,18 +170,18 @@ test('المحادثة: قراءة مصفّاة بالمعلم والطالب، 
   await runInAppContext(app, 'Promise.all([piSend(), piSend()])');
   const ins = log.filter(l => l.op === 'insert');
   assert.equal(ins.length, 1, 'نقرة مزدوجة');
-  assert.deepEqual(JSON.parse(JSON.stringify(ins[0].values)), { teacher_id: 'u1', student_id: 'st1', sender: 'teacher', body: 'أهلًا بك' });
+  assert.deepEqual(JSON.parse(JSON.stringify(ins[0].values)), { teacher_id: 'u1', student_id: ST1, sender: 'teacher', body: 'أهلًا بك' });
 });
 
 test('سباق: فتح طالب آخر قبل وصول محادثة الأول لا يرسم محادثة الأول', async () => {
   const log = [];
-  const app = loadApp({ supabaseClient: msgClient(log, { __slow: 'st1', student_portal_messages: [{ id: 'm1', student_id: 'st1', sender: 'student', body: 'رسالة فهد', created_at: '2026-12-01T08:00:00Z', read_at: 'x' }] }), currentUser: { id: 'u1' } });
+  const app = loadApp({ supabaseClient: msgClient(log, { __slow: ST1, student_portal_messages: [{ id: 'm1', student_id: ST1, sender: 'student', body: 'رسالة فهد', created_at: '2026-12-01T08:00:00Z', read_at: 'x' }] }), currentUser: { id: 'u1' } });
   setup(app);
-  runInAppContext(app, `piStartModal('sec1')`);
-  const first = runInAppContext(app, `piShowThread('st1')`);
-  const second = runInAppContext(app, `piShowThread('st2')`);
+  runInAppContext(app, `piStartModal('${SEC}')`);
+  const first = runInAppContext(app, `piShowThread('${ST1}')`);
+  const second = runInAppContext(app, `piShowThread('${ST2}')`);
   await Promise.all([first, second]);
-  assert.equal(runInAppContext(app, 'piState.studentId'), 'st2');
+  assert.equal(runInAppContext(app, 'piState.studentId'), ST2);
   assert.doesNotMatch(runInAppContext(app, `document.getElementById('piBody').innerHTML`), /رسالة فهد/);
 });
 
@@ -285,4 +288,70 @@ test('إرسال الطالب: بجلسة فقط، ثم إعادة توجيه (�
   sb = fakeSb({ tables: tables(), rpc: { portal_send_message: { status: 'ok' } } });
   res = await run(sb, post({ a: 'msg', t: 'ب'.repeat(2000) }));
   assert.equal(res.statusCode, 303, '2000 حرف عربي تمر بحجم الطلب');
+});
+
+/* ===== بعد مراجعة الوكلاء ===== */
+
+test('السلة لا تسترجع رسالة طالب إلا كما حُذفت حرفيًا (شاهد الحذف)، والشاهد بلا قراءة لأحد', () => {
+  const restore = SQL.slice(SQL.indexOf('create or replace function public.restore_deleted_item'), SQL.indexOf('revoke execute on function public.restore_deleted_item'));
+  assert.match(restore, /if v_tab = 'student_portal_messages' then[\s\S]*student_portal_message_tombstones t[\s\S]*t\.teacher_id = v_item\.teacher_id[\s\S]*portal_message_digest\(r\.student_id, r\.sender, r\.body, r\.created_at\)/);
+  assert.ok(restore.indexOf("if v_tab = 'student_portal_messages'") < restore.indexOf("execute format('insert into public.%I"), 'التصفية قبل الإدراج');
+  assert.match(BLK, /create trigger trg_portal_message_tombstone before delete on public\.student_portal_messages for each row/);
+  assert.match(BLK, /revoke all on public\.student_portal_message_tombstones from anon, authenticated;/);
+  assert.doesNotMatch(BLK, /create policy [^\n]* on public\.student_portal_message_tombstones/);
+  const app07 = fs.readFileSync(path.join(root, 'app', 'app-07-backup-export.js'), 'utf8');
+  assert.ok(app07.includes(restore.trim()), 'مرآة buildSchemaSql لدالة الاسترجاع');
+});
+
+test('الرد لا ينتقل لطالب آخر: نص كل محادثة لطالبها، وفشل الإرسال يُبقيه له وحده', async () => {
+  const log = [];
+  const client = msgClient(log);
+  const realFrom = client.from.bind(client);
+  client.from = t => { const a = realFrom(t); const ins = a.insert; a.insert = v => { ins(v); a.then = (ok, bad) => Promise.resolve({ data: null, error: { message: 'boom' } }).then(ok, bad); return a; }; return a; };
+  const app = loadApp({ supabaseClient: client, currentUser: { id: 'u1' } });
+  setup(app);
+  await runInAppContext(app, `openPortalThread('${ST1}', '${SEC}')`);
+  runInAppContext(app, `document.getElementById('piText').value = 'رد خاص لفهد'; document.getElementById('piText').dataset.sid = '${ST1}'`);
+  await runInAppContext(app, 'piSend()');
+  assert.equal(runInAppContext(app, `piState.drafts['${ST1}']`), 'رد خاص لفهد', 'الفشل يُبقي النص لصاحبه');
+  runInAppContext(app, `document.getElementById('piText').value = ''; document.getElementById('piText').dataset.sid = ''`);
+  await runInAppContext(app, `piShowThread('${ST2}')`);
+  assert.equal(runInAppContext(app, `piState.drafts['${ST2}'] || ''`), '', 'لا ينتقل لطالب آخر');
+  assert.doesNotMatch(runInAppContext(app, `document.getElementById('piBody').innerHTML`), /رد خاص لفهد/);
+});
+
+test('الرموز الجديدة لا تضيع: فتح الرسائل معطَّل ما دامت في النافذة؛ والمعرّف غير UUID لا يدخل onclick', async () => {
+  const log = [];
+  const app = loadApp({ supabaseClient: msgClient(log), currentUser: { id: 'u1' } });
+  setup(app);
+  await runInAppContext(app, `openStudentPortal('${SEC}')`);
+  runInAppContext(app, `spState.issued.set('${ST1}', { login: 'K7Q2X9M4', code: '123456' }); spState.accounts.set('${ST1}', { student_id: '${ST1}' }); spRender();`);
+  const html = runInAppContext(app, `document.getElementById('spBody').innerHTML`);
+  assert.match(html, /<button type="button" class="tlx-row" disabled onclick="openPortalInbox/);
+  assert.match(html, /class="tlx-crumb sp-chat" disabled onclick="openPortalThread/);
+  assert.match(html, /تضيع الرموز/);
+  assert.equal(runInAppContext(app, `piSeg('student', "x');alert(1);//", null, 'مثل', false)`), '');
+});
+
+test('/m: أوامر الجلسة من موقع آخر تُرفض، وHEAD لا يعلّم الرسائل مقروءة، ونتيجة الإرسال داخل قسم الرسائل', async () => {
+  assert.equal(M.crossSite({ headers: { host: 'a.example', origin: 'https://evil.example' } }), true);
+  assert.equal(M.crossSite({ headers: { host: 'a.example', origin: 'https://a.example' } }), false);
+  assert.equal(M.crossSite({ headers: { host: 'a.example', 'sec-fetch-site': 'cross-site' } }), true);
+  assert.equal(M.crossSite({ headers: { host: 'a.example' } }), false, 'بلا ترويسات (متصفح قديم): يُقبل وتحميه SameSite');
+  let sb = fakeSb({ tables: tables(), rpc: { portal_send_message: { status: 'ok' } } });
+  const p = post({ a: 'msg', t: 'x' }); p.headers.origin = 'https://evil.example';
+  let res = await run(sb, p);
+  assert.equal(res.statusCode, 403);
+  assert.equal(sb.log.filter(l => l.rpc).length, 0);
+
+  sb = fakeSb({ tables: tables(), rpc: { portal_student_inbox: { status: 'ok', features: { messages: true }, messages: [] } } });
+  await run(sb, { method: 'HEAD', headers: { host: 'shahid.example', cookie: cookie() } });
+  assert.equal(sb.log.filter(l => l.rpc === 'portal_student_inbox').length, 0);
+
+  sb = fakeSb({ tables: tables(), rpc: { portal_send_message: { status: 'off' }, portal_student_inbox: { status: 'ok', features: { messages: true }, messages: [] } } });
+  res = await run(sb, post({ a: 'msg', t: 'سطر\r\nثانٍ‮مقلوب' }));
+  assert.equal(sb.log.find(l => l.rpc === 'portal_send_message').args.p_body, 'سطر\nثانٍمقلوب', 'CRLF ومحارف الاتجاه');
+  const chat = res.body.slice(res.body.indexOf('id="chat"'));
+  assert.match(chat, /الإرسال مغلق حاليًا/, 'الرسالة داخل قسم الرسائل');
+  assert.doesNotMatch(res.body, /للاطلاع فقط/);
 });

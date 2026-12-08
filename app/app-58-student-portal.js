@@ -303,6 +303,7 @@ function spRender(){
   box.innerHTML = `
     <h3 style="margin:0 0 2px;font-size:15px;color:var(--navy);">صفحات الطلاب</h3>
     <div class="crm-gs-sub">${escapeHtml(crmSectionLabel(st.sectionId))}</div>
+    ${typeof portalInboxTopHtml === 'function' ? portalInboxTopHtml(st) : ''}
     <p class="sp-txt">يدخل الطالب من <bdi dir="ltr">${escapeHtml(portalUrl())}</bdi> ويرى آخر ما نشرته: درجاته بالبنود والاختبارات والمهام والواجبات والحضور والتشخيص والمتابعات والمواقف — عدا ملاحظاتك الخاصة.</p>
     ${st.error ? `<p class="tlx-note">${spMissing(st.error) ? 'الميزة تحتاج تحديث قاعدة البيانات أولًا (تواصل مع المسؤول).' : 'تعذّر التحميل — تحقق من الاتصال.'}</p>` : ''}
     <div class="tlx-strip"><span>مفعّل<b>${stats.active}</b></span><span>بانتظار أو موقوف<b>${stats.pending}</b></span><span>بلا حساب<b>${stats.none}</b></span></div>

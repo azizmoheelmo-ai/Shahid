@@ -94,15 +94,37 @@ async function portalLoadInteract(uid, ids){
   return out;
 }
 
-function piSeg(scope, scopeId, value, withInherit){
-  const opts = [[true, 'مسموح'], [false, 'ممنوع']].concat(withInherit ? [[null, 'كالأعلى']] : []);
-  const st = spState;
-  const dis = st && (st.busy || st.publishing || st.permBusy) ? 'disabled' : '';
-  return `<div class="tlx-seg sp-seg">${opts.map(([v, l]) => `<button type="button" class="${v === value ? 'is-on' : ''}" ${dis}
-    onclick="portalSetPerm('${scope}', '${escapeHtml(scopeId)}', 'messages', ${v === null ? 'null' : v})">${l}</button>`).join('')}</div>`;
+/* معرّف للاستعمال داخل onclick: UUID فقط (escapeHtml لا يحمي نص JS داخل سمة) */
+function piId(x){ return /^[0-9a-f-]{36}$/i.test(String(x || '')) ? String(x) : ''; }
+
+/* «رسالة جديدة» / «رسالتان جديدتان» / «3 رسائل جديدة» */
+function piNewText(n){
+  return n === 1 ? 'رسالة جديدة' : (n === 2 ? 'رسالتان جديدتان' : n + (n <= 10 ? ' رسائل جديدة' : ' رسالة جديدة'));
 }
 
-/* قسم «التفاعل» في نافذة صفحات الطلاب */
+/* سياق إذن طالب (شعبته ومرحلته الحاليتان) */
+function piCtx(uid, s){
+  const sec = s && s.section_id ? crmSectionById(s.section_id) : null;
+  return { teacherId: uid, studentId: s ? s.id : '', sectionId: s ? s.section_id : null, gradeId: sec ? sec.grade_level_id : null };
+}
+
+/* قيمة المستوى الأعلى الفعلية (لوصف «مثل …») — نفس الحساب بعد إسقاط هذا المستوى وما دونه */
+function piParentValue(perms, uid, scope, ctx){
+  const rank = PI_RANK[scope];
+  return portalResolveFlags((perms || []).filter(p => PI_RANK[p.scope] < rank), ctx).messages;
+}
+
+/* شريط ثلاثي: مسموح / ممنوع / مثل الأعلى (بقيمته الحالية) */
+function piSeg(scope, scopeId, value, inheritLabel, disabled){
+  const id = scope === 'all' ? 'all' : piId(scopeId);
+  if(!id) return '';
+  const opts = [[true, 'مسموح'], [false, 'ممنوع']].concat(inheritLabel ? [[null, inheritLabel]] : []);
+  return `<div class="tlx-seg sp-seg">${opts.map(([v, l]) => `<button type="button" class="${v === value ? 'is-on' : ''}" ${disabled ? 'disabled' : ''}
+    onclick="portalSetPerm('${scope}', '${id}', 'messages', ${v === null ? 'null' : v})">${escapeHtml(l)}</button>`).join('')}</div>`;
+}
+const piOnOff = v => v ? 'مسموح' : 'ممنوع';
+
+/* قسم «رسائل الطلاب» في نافذة صفحات الطلاب */
 function portalInteractHtml(st){
   const it = st.interact;
   if(!it) return '';
@@ -111,57 +133,81 @@ function portalInteractHtml(st){
   const sec = crmSectionById(st.sectionId);
   const gradeId = sec && sec.grade_level_id;
   const grade = gradeId ? crmGradeLevels.find(g => g.id === gradeId) : null;
-  const unread = [...it.unread.values()].reduce((a, b) => a + b, 0);
+  const ctx = { teacherId: uid, studentId: '', sectionId: st.sectionId, gradeId };
+  const dis = st.busy || st.publishing || st.permBusy;
   const allV = portalPermAt(it.perms, uid, 'all', uid, 'messages');
   return `<div class="tlx-sec">رسائل الطلاب</div>
-    <p class="sp-txt">يرسل الطالب لك من صفحته سؤالًا أو أي أمر بينك وبينه، إن سمحت له. الأخص يغلب: الطالب ثم الشعبة ثم المرحلة ثم كل طلابك.</p>
+    <p class="sp-txt">اختر لكل طلابك، ثم استثنِ مرحلة أو شعبة أو طالبًا إن احتجت؛ الاستثناء الأقرب للطالب هو الذي يُطبَّق، وتستثني طالبًا واحدًا من محادثته.</p>
     <div class="tlx-box">
-      <div class="tlx-ans"><div class="tlx-ans-top"><span>كل طلابي</span></div>${piSeg('all', uid, allV === null ? false : allV, false)}</div>
-      ${grade ? `<div class="tlx-ans"><div class="tlx-ans-top"><span>المرحلة: ${escapeHtml(grade.name)}</span></div>${piSeg('grade', gradeId, portalPermAt(it.perms, uid, 'grade', gradeId, 'messages'), true)}</div>` : ''}
-      <div class="tlx-ans"><div class="tlx-ans-top"><span>هذه الشعبة</span></div>${piSeg('section', st.sectionId, portalPermAt(it.perms, uid, 'section', st.sectionId, 'messages'), true)}</div>
-    </div>
-    <button type="button" class="tlx-btn is-ghost sp-gap" onclick="openPortalInbox('${escapeHtml(st.sectionId)}')">صندوق رسائل الشعبة${unread ? ` (${unread} ${unread === 1 ? 'جديدة' : 'جديدة'})` : ''}</button>`;
+      <div class="tlx-ans"><div class="tlx-ans-top"><span>كل طلابي</span></div>${piSeg('all', uid, allV === null ? false : allV, '', dis)}</div>
+      ${grade ? `<div class="tlx-ans"><div class="tlx-ans-top"><span>المرحلة: ${escapeHtml(grade.name)}</span></div>${piSeg('grade', gradeId, portalPermAt(it.perms, uid, 'grade', gradeId, 'messages'), 'مثل كل طلابي (' + piOnOff(piParentValue(it.perms, uid, 'grade', ctx)) + ')', dis)}</div>` : ''}
+      <div class="tlx-ans"><div class="tlx-ans-top"><span>هذه الشعبة</span></div>${piSeg('section', st.sectionId, portalPermAt(it.perms, uid, 'section', st.sectionId, 'messages'), 'مثل ' + (grade ? 'المرحلة' : 'كل طلابي') + ' (' + piOnOff(piParentValue(it.perms, uid, 'section', ctx)) + ')', dis)}</div>
+    </div>`;
 }
 
-/* سطر الطالب في النافذة: إذنه الفعلي، وغير المقروء، وتخصيصه */
+/* أعلى النافذة: ما ينتظر ردك (قاعدة «الأولوية»: أحمر بعدده) */
+function portalInboxTopHtml(st){
+  const it = st.interact;
+  if(!it || !it.ready) return '';
+  const unread = [...it.unread.values()].reduce((a, b) => a + b, 0);
+  const sid = piId(st.sectionId);
+  const blocked = st.busy || st.publishing || st.permBusy || (st.issued && st.issued.size > 0);
+  const row = `<button type="button" class="tlx-row" ${blocked ? 'disabled' : ''} onclick="openPortalInbox('${sid}')"><span class="tlx-row-main"><b>صندوق رسائل الشعبة</b>
+    <small>${unread ? 'افتح لتقرأ وترد' : 'كل محادثاتك مع طلاب هذه الشعبة'}</small></span>${unread ? `<span class="tlx-pill is-new">${piNewText(unread)}</span>` : ''}<span class="tlx-chev" aria-hidden="true">‹</span></button>`;
+  return (unread ? `<div class="tlx-grp">تحتاج ردك (${unread})</div>` : '') + `<div class="tlx-box">${row}</div>`
+    + (st.issued && st.issued.size > 0 ? '<p class="tlx-note sp-gap">اطبع الرموز الجديدة أو أرسلها أولًا: فتح الرسائل يغلق هذه النافذة فتضيع الرموز.</p>' : '');
+}
+
+/* سطر الطالب في النافذة: إذنه الفعلي ومصدره، وغير المقروء، ورابط محادثته */
 function portalStudentInteractHtml(st, s){
   const it = st.interact;
   if(!it || !it.ready) return '';
   const uid = currentUser.id;
-  const sec = crmSectionById(s.section_id);
-  const eff = portalResolveFlags(it.perms, { teacherId: uid, studentId: s.id, sectionId: s.section_id, gradeId: sec && sec.grade_level_id }).messages;
+  const eff = portalResolveFlags(it.perms, piCtx(uid, s)).messages;
   const own = portalPermAt(it.perms, uid, 'student', s.id, 'messages');
   const n = it.unread.get(s.id) || 0;
-  return `<div class="sp-int"><small>الرسائل: ${eff ? 'مسموحة' : 'ممنوعة'}${own === null ? ' (كالشعبة)' : ' (له خاصة)'}</small>
-    ${n ? `<span class="tlx-pill is-new">${n} جديدة</span>` : ''}</div>
-    ${piSeg('student', s.id, own, true)}
-    <div class="tlx-btns"><button type="button" class="tlx-btn is-ghost" onclick="openPortalThread('${escapeHtml(s.id)}', '${escapeHtml(st.sectionId)}')">المحادثة</button></div>`;
+  const hasAcc = !!(st.accounts && st.accounts.get(s.id));
+  const blocked = st.busy || st.publishing || st.permBusy || (st.issued && st.issued.size > 0);
+  const id = piId(s.id), sec = piId(st.sectionId);
+  return `<div class="sp-int"><small>الرسائل: ${eff ? 'مسموحة' : 'ممنوعة'}${own === null ? '' : ' · استثناء له'}</small>
+    ${n ? `<span class="tlx-pill is-new">${piNewText(n)}</span>` : ''}
+    ${hasAcc && id ? `<button type="button" class="tlx-crumb sp-chat" ${blocked ? 'disabled' : ''} onclick="openPortalThread('${id}', '${sec}')">المحادثة ‹</button>` : ''}</div>`;
 }
 
+/* حفظ إذن مستوى. يعمل من نافذة صفحات الطلاب (spState) أو من محادثة طالب (piState). */
 async function portalSetPerm(scope, scopeId, feature, value){
-  const st = spState;
-  if(!st || st.busy || st.publishing || st.permBusy || !currentUser) return;
-  if(!PI_RANK[scope] || PI_FEATURES.indexOf(feature) < 0) return;
-  if(scope === 'all' && value === null) value = false; /* «كل طلابي» لا أعلى منه */
+  if(!currentUser || !PI_RANK[scope] || PI_FEATURES.indexOf(feature) < 0) return;
+  const sp = (typeof spState !== 'undefined' && spState && spOpen()) ? spState : null;
+  const pi = !sp && piOpen() ? piState : null;
+  const host = sp || pi;
+  if(!host || host.busy || host.publishing || host.permBusy || host.sending) return;
+  if(scope === 'all') value = value === true; /* «كل طلابي» لا أعلى منه */
+  else if(!piId(scopeId)) return;
   const uid = currentUser.id;
-  st.permBusy = true; /* التعطيل قبل أي await */
-  spRender();
+  host.permBusy = true; /* التعطيل قبل أي await */
+  sp ? spRender() : piRender();
   try{
     const row = { teacher_id: uid, scope, scope_id: scope === 'all' ? uid : scopeId, updated_at: new Date().toISOString() };
     row[feature] = value;
     const { error } = await sb.from('student_portal_permissions').upsert(row, { onConflict: 'teacher_id,scope,scope_id' });
     if(error) throw error;
-    if(spState === st && currentUser && currentUser.id === uid){
+    if(currentUser && currentUser.id === uid){
       /* إعادة القراءة من القاعدة (تعديل من جهاز آخر لا يُمحى بنسخة محلية قديمة) */
-      const ids = crmStudentsOfSection(st.sectionId).map(x => x.id);
-      st.interact = await portalLoadInteract(uid, ids);
-      showToast(value === true ? 'سُمح بالرسائل ✓' : (value === false ? 'مُنعت الرسائل' : 'صار كالمستوى الأعلى'), 'ok');
+      if(sp && spState === sp){
+        sp.interact = await portalLoadInteract(uid, crmStudentsOfSection(sp.sectionId).map(x => x.id));
+      } else if(pi && piState === pi){
+        const p = await sb.from('student_portal_permissions').select('id, teacher_id, scope, scope_id, messages, self_assess, followup, homework').eq('teacher_id', uid);
+        if(!p.error) pi.perms = p.data || [];
+      }
+      const where = { all: 'كل طلابك', grade: 'المرحلة', section: 'الشعبة', student: 'هذا الطالب' }[scope];
+      showToast(value === true ? 'سُمح بالرسائل لـ' + where : (value === false ? 'مُنعت الرسائل عن ' + where : 'رجع ' + where + ' لإعداد المستوى الأعلى'), 'ok');
     }
   } catch(e){
     showToast(piMissing(e) ? 'الرسائل تحتاج تحديث قاعدة البيانات أولًا (تواصل مع المسؤول)' : 'تعذّر الحفظ: ' + ((e && e.message) || ''), 'error');
   } finally {
-    st.permBusy = false;
-    if(spState === st) spRender();
+    host.permBusy = false;
+    if(sp && spState === sp) spRender();
+    if(pi && piState === pi) piRender();
   }
 }
 
@@ -172,7 +218,8 @@ function piOpen(){ return !!piState && piState.token === piToken; }
 function piStartModal(sectionId){
   if(typeof spState !== 'undefined') spState = null; /* نافذة صفحات الطلاب تُستبدل بهذه */
   piToken++;
-  piState = { token: piToken, sectionId: sectionId || null, view: 'list', studentId: null, rows: [], thread: [], busy: false, sending: false, error: null, loaded: false };
+  piState = { token: piToken, sectionId: piId(sectionId) || null, view: 'list', studentId: null, rows: [], thread: [], perms: [],
+    drafts: Object.create(null), busy: false, sending: false, permBusy: false, error: null, loaded: false };
   showInfoModal('<div id="piBody" style="text-align:right;"><div class="loading-state">جارِ التحميل...</div></div>', '480px');
   const cancel = document.getElementById('confirmCancelBtn');
   const tok = piToken;
@@ -189,117 +236,161 @@ async function openPortalInbox(sectionId){
 }
 
 async function openPortalThread(studentId, sectionId){
-  if(!currentUser || !studentId) return;
+  if(!currentUser || !piId(studentId)) return;
   piStartModal(sectionId);
   await piShowThread(studentId);
+}
+
+/* نص الرد المكتوب يُحفظ لطالبه قبل أي إعادة رسم (لا يضيع، ولا ينتقل لطالب آخر) */
+function piKeepDraft(st){
+  const box = typeof document !== 'undefined' ? document.getElementById('piText') : null;
+  const sid = box && box.dataset ? box.dataset.sid : '';
+  if(sid && typeof box.value === 'string') st.drafts[sid] = box.value;
+}
+
+function piStudentAny(id){
+  return piStudent(id) || (typeof crmArchivedStudents !== 'undefined' ? crmArchivedStudents.find(s => s.id === id) : null) || null;
 }
 
 async function piLoadList(){
   const st = piState;
   if(!st || !currentUser) return;
   const uid = currentUser.id;
+  piKeepDraft(st);
   st.view = 'list'; st.studentId = null; st.loaded = false; st.error = null;
   piRender();
-  let rows = [], error = null;
+  let rows = [], error = null, perms = [];
   try{
-    let q = sb.from('student_portal_messages').select('id, student_id, sender, body, created_at, read_at').eq('teacher_id', uid);
+    const base = () => sb.from('student_portal_messages').select('id, student_id, sender, body, created_at, read_at').eq('teacher_id', uid);
     if(st.sectionId){
-      const ids = crmStudentsOfSection(st.sectionId).map(s => s.id);
-      if(!ids.length){ rows = []; q = null; }
-      else q = q.in('student_id', ids.slice(0, 200));
-    }
-    if(q){
-      const r = await q.order('created_at', { ascending: false }).limit(500);
+      for(const part of chunkArray(crmStudentsOfSection(st.sectionId).map(s => s.id), 100)){
+        const r = await base().in('student_id', part).order('created_at', { ascending: false }).limit(500);
+        if(r.error) throw r.error;
+        rows = rows.concat(r.data || []);
+      }
+    } else {
+      const r = await base().order('created_at', { ascending: false }).limit(1000);
       if(r.error) throw r.error;
       rows = r.data || [];
     }
+    const p = await sb.from('student_portal_permissions').select('id, teacher_id, scope, scope_id, messages').eq('teacher_id', uid);
+    perms = p.error ? [] : (p.data || []);
   } catch(e){ error = e; }
   if(piState !== st || !piOpen() || !currentUser || currentUser.id !== uid || st.view !== 'list') return;
-  st.rows = portalThreads(rows); st.error = error; st.loaded = true;
+  st.rows = portalThreads(rows); st.perms = perms; st.error = error; st.loaded = true;
   piRender();
 }
 
 async function piShowThread(studentId){
   const st = piState;
-  if(!st || !currentUser) return;
+  if(!st || !currentUser || !piId(studentId)) return;
   const uid = currentUser.id;
+  piKeepDraft(st);
   st.view = 'thread'; st.studentId = studentId; st.thread = []; st.loaded = false; st.error = null;
   piRender();
-  let rows = [], error = null;
+  let rows = [], error = null, perms = st.perms || [];
   try{
     const r = await sb.from('student_portal_messages').select('id, student_id, sender, body, created_at, read_at')
       .eq('teacher_id', uid).eq('student_id', studentId).order('created_at', { ascending: false }).limit(100);
     if(r.error) throw r.error;
     rows = (r.data || []).filter(m => m.student_id === studentId).reverse();
-    if(rows.some(m => m.sender === 'student' && !m.read_at)){
+    /* «قرأها» لما عُرض فعلًا فقط (لا لرسالة وصلت بعد التحميل) */
+    const unreadIds = rows.filter(m => m.sender === 'student' && !m.read_at).map(m => m.id);
+    if(unreadIds.length){
       await sb.from('student_portal_messages').update({ read_at: new Date().toISOString() })
-        .eq('teacher_id', uid).eq('student_id', studentId).eq('sender', 'student').is('read_at', null);
+        .eq('teacher_id', uid).eq('student_id', studentId).eq('sender', 'student').in('id', unreadIds);
     }
+    const p = await sb.from('student_portal_permissions').select('id, teacher_id, scope, scope_id, messages').eq('teacher_id', uid);
+    if(!p.error) perms = p.data || [];
   } catch(e){ error = e; }
   if(piState !== st || !piOpen() || !currentUser || currentUser.id !== uid || st.studentId !== studentId) return;
-  st.thread = rows; st.error = error; st.loaded = true;
+  st.thread = rows; st.perms = perms; st.error = error; st.loaded = true;
   piRender();
 }
 
 async function piSend(){
   const st = piState;
-  if(!st || st.sending || st.view !== 'thread' || !currentUser) return;
+  if(!st || st.sending || st.permBusy || st.view !== 'thread' || !currentUser) return;
   const box = document.getElementById('piText');
-  const body = String((box && box.value) || '').trim();
+  const sid = st.studentId;
+  const body = String((box && box.value) || '').replace(/\r\n?/g, '\n').trim();
   if(!body){ showToast('اكتب ردك أولًا', 'error'); return; }
   if(body.length > PI_MAX){ showToast('الرسالة أطول من ' + PI_MAX + ' حرف', 'error'); return; }
   if(typeof navigator !== 'undefined' && navigator.onLine === false){ showToast('لا يوجد اتصال بالإنترنت', 'error'); return; }
-  const uid = currentUser.id, sid = st.studentId;
+  const uid = currentUser.id;
   st.sending = true; /* التعطيل قبل أي await */
-  st.draft = body;
+  st.drafts[sid] = body;
   piRender();
+  let ok = false;
   try{
     const { error } = await sb.from('student_portal_messages').insert({ teacher_id: uid, student_id: sid, sender: 'teacher', body });
     if(error) throw error;
-    if(piState === st && st.studentId === sid){ st.draft = ''; showToast('أُرسل الرد ✓', 'ok'); }
+    ok = true;
+    if(st.drafts[sid] === body) delete st.drafts[sid];
+    showToast('أُرسل الرد ✓', 'ok');
   } catch(e){
     showToast(piMissing(e) ? 'الرسائل تحتاج تحديث قاعدة البيانات أولًا (تواصل مع المسؤول)' : 'تعذّر الإرسال: ' + ((e && e.message) || ''), 'error');
   } finally {
     st.sending = false;
   }
-  if(piState === st && piOpen() && st.studentId === sid) await piShowThread(sid);
+  if(piState === st && piOpen() && st.studentId === sid){
+    if(ok) await piShowThread(sid); else piRender();
+  }
 }
 
 function piRender(){
   const st = piState;
   const box = document.getElementById('piBody');
   if(!st || !box) return;
-  const back = st.sectionId ? `<button type="button" class="tlx-crumb" onclick="openStudentPortal('${escapeHtml(st.sectionId)}')">› صفحات الطلاب</button>` : '';
+  piKeepDraft(st);
+  const secId = piId(st.sectionId);
+  const back = secId ? `<button type="button" class="tlx-crumb" onclick="openStudentPortal('${secId}')">› صفحات الطلاب</button>` : '';
   const err = st.error ? `<p class="tlx-note">${piMissing(st.error) ? 'الرسائل تحتاج تحديث قاعدة البيانات أولًا (تواصل مع المسؤول).' : 'تعذّر التحميل — تحقق من الاتصال.'}</p>` : '';
+  const uid = currentUser ? currentUser.id : '';
   if(st.view === 'thread'){
-    const s = piStudent(st.studentId);
-    const msgs = st.thread.map(m => `<div class="pi-bub ${m.sender === 'student' ? 'is-st' : 'is-me'}">${escapeHtml(m.body)}
-      <small>${m.sender === 'student' ? 'الطالب' : 'أنت' + (m.read_at ? ' · قرأها' : '')} · ${escapeHtml(piTime(m.created_at))}</small></div>`).join('');
+    const s = piStudentAny(st.studentId);
+    const sid = piId(st.studentId);
+    const msgs = st.thread.slice().reverse().map(m => `<div class="pi-bub ${m.sender === 'student' ? 'is-st' : 'is-me'}"><bdi>${escapeHtml(m.body)}</bdi><small>${m.sender === 'student' ? 'الطالب' : 'أنت' + (m.read_at ? ' · قرأها' : '')} · ${escapeHtml(piTime(m.created_at))}</small></div>`).join('');
+    let perm = '';
+    if(s && st.loaded && !st.error){
+      const ctx = piCtx(uid, s);
+      const own = portalPermAt(st.perms, uid, 'student', s.id, 'messages');
+      const parent = piParentValue(st.perms, uid, 'student', ctx);
+      perm = `<div class="tlx-sec">السماح لهذا الطالب بمراسلتك</div>${piSeg('student', s.id, own, 'مثل الشعبة (' + piOnOff(parent) + ')', st.permBusy || st.sending)}`;
+    }
+    const sending = st.sending || st.permBusy;
     box.innerHTML = `<button type="button" class="tlx-crumb" onclick="piLoadList()">› الرسائل</button>
       <h3 style="margin:0 0 2px;font-size:15px;color:var(--navy);">${escapeHtml(s ? s.full_name : 'طالب')}</h3>
       ${s && s.section_id ? `<div class="crm-gs-sub">${escapeHtml(crmSectionLabel(s.section_id))}</div>` : ''}
       ${err}
       ${!st.loaded ? '<div class="loading-state">جارِ التحميل...</div>' : `<div class="pi-chat">${msgs || '<p class="sp-txt">لا رسائل بعد. اكتب أول رسالة له.</p>'}</div>`}
       <label class="tlx-lbl" for="piText">ردك</label>
-      <textarea id="piText" class="tlx-inp pi-inp" maxlength="${PI_MAX}" ${st.sending ? 'disabled' : ''}>${escapeHtml(st.draft || '')}</textarea>
-      <button type="button" class="tlx-btn is-navy sp-main" ${st.sending ? 'disabled' : ''} onclick="piSend()">${st.sending ? 'جارٍ الإرسال...' : 'إرسال'}</button>
-      <p class="sp-txt">يظهر ردك في صفحة الطالب عند دخوله، حتى لو كانت الرسائل ممنوعة عليه.</p>`;
+      <textarea id="piText" data-sid="${sid}" class="tlx-inp pi-inp" maxlength="${PI_MAX}" ${sending ? 'disabled' : ''}>${escapeHtml(st.drafts[st.studentId] || '')}</textarea>
+      <button type="button" class="tlx-btn is-navy sp-main" ${sending ? 'disabled' : ''} onclick="piSend()">${st.sending ? 'جارٍ الإرسال...' : 'إرسال'}</button>
+      <p class="sp-txt">يظهر ردك في صفحة الطالب عند دخوله، حتى لو كانت الرسائل ممنوعة عليه.</p>
+      ${perm}`;
     return;
   }
   const rows = st.rows.map(t => {
-    const s = piStudent(t.studentId);
+    const s = piStudentAny(t.studentId);
+    const id = piId(t.studentId);
+    if(!id) return '';
     const who = t.last.sender === 'student' ? '' : 'أنت: ';
-    return `<button type="button" class="tlx-row" onclick="piShowThread('${escapeHtml(t.studentId)}')"><span class="tlx-row-main">
-      <b>${escapeHtml(s ? s.full_name : 'طالب')}</b><small>${escapeHtml(who + String(t.last.body).slice(0, 80))} · ${escapeHtml(piTime(t.last.created_at))}</small></span>
-      ${t.unread ? `<span class="tlx-pill is-new">${t.unread} جديدة</span>` : ''}<span class="tlx-chev" aria-hidden="true">‹</span></button>`;
+    const where = !st.sectionId && s && s.section_id ? crmSectionLabel(s.section_id) + ' · ' : '';
+    return `<button type="button" class="tlx-row" onclick="piShowThread('${id}')"><span class="tlx-row-main">
+      <b>${escapeHtml(s ? s.full_name : 'طالب')}</b><small>${escapeHtml(where)}<bdi>${escapeHtml(who + String(t.last.body).slice(0, 80))}</bdi> · ${escapeHtml(piTime(t.last.created_at))}</small></span>
+      ${t.unread ? `<span class="tlx-pill is-new">${piNewText(t.unread)}</span>` : ''}<span class="tlx-chev" aria-hidden="true">‹</span></button>`;
   }).join('');
   const unread = st.rows.filter(t => t.unread).length;
+  const anyAllowed = (st.perms || []).some(p => p.messages === true);
+  const empty = anyAllowed
+    ? '<div class="tlx-box tlx-empty"><b>لا رسائل بعد</b><small>لم يرسل طلابك شيئًا بعد. ستظهر رسائلهم هنا وفي تبويب «اليوم».</small></div>'
+    : '<div class="tlx-box tlx-empty"><b>لا رسائل بعد</b><small>الرسائل ممنوعة على طلابك الآن. اسمح بها من «صفحات الطلاب» في كشف الدرجات، أو افتح محادثة طالب واكتب له.</small></div>';
   box.innerHTML = `${back}<h3 style="margin:0 0 2px;font-size:15px;color:var(--navy);">رسائل الطلاب</h3>
     <div class="crm-gs-sub">${st.sectionId ? escapeHtml(crmSectionLabel(st.sectionId)) : 'كل طلابي'}</div>
     ${err}
     ${!st.loaded ? '<div class="loading-state">جارِ التحميل...</div>'
-      : (rows ? `${unread ? `<div class="tlx-grp">تحتاج ردك (${unread})</div>` : ''}<div class="tlx-box">${rows}</div>`
-        : '<div class="tlx-box tlx-empty"><b>لا رسائل بعد</b><small>اسمح بالرسائل من «صفحات الطلاب» في كشف الدرجات، أو افتح محادثة طالب واكتب له.</small></div>')}`;
+      : (rows ? `${unread ? `<div class="tlx-grp">تحتاج ردك (${unread})</div>` : ''}<div class="tlx-box">${rows}</div>` : empty)}`;
 }
 
 /* ============ شريط «رسائل جديدة» في تبويب اليوم ============ */

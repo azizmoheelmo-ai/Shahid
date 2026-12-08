@@ -543,10 +543,13 @@ function registerWriteTools(server, ctx){
     const st = resolveStudent(roster, student_name, section_id);
     return [{ what: 'رد للطالب ' + st.full_name + ' في صفحته', op: 'insert', before: null, after: text,
       apply: async () => {
+        /* «قرأها» لما كان قبل الرد فقط (لا لرسالة تصل بعده) */
+        const before = await supabase.from('student_portal_messages').select('id').eq('teacher_id', userId).eq('student_id', st.id).eq('sender', 'student').is('read_at', null);
         const { error } = await supabase.from('student_portal_messages').insert({ teacher_id: userId, student_id: st.id, sender: 'teacher', body: text });
         if(error) throw new Error(/does not exist|schema cache/i.test(error.message) ? 'ميزة الرسائل تحتاج تحديث قاعدة البيانات أولًا' : error.message);
-        await supabase.from('student_portal_messages').update({ read_at: new Date().toISOString() })
-          .eq('teacher_id', userId).eq('student_id', st.id).eq('sender', 'student').is('read_at', null);
+        const ids = ((before && before.data) || []).map(r => r.id);
+        if(ids.length) await supabase.from('student_portal_messages').update({ read_at: new Date().toISOString() })
+          .eq('teacher_id', userId).eq('student_id', st.id).in('id', ids);
       } }];
   }));
 
