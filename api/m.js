@@ -254,7 +254,7 @@ const CSS = ":root{--ink:#15445a;--muted:#51636d;--line:#dfe6ea;--soft:#f3f6f8;-
   + ".chat{display:flex;flex-direction:column-reverse;gap:6px;max-height:60vh;overflow-y:auto;padding:2px}.bub{max-width:85%;border-radius:14px;padding:7px 11px;font-size:.9rem;white-space:pre-wrap;overflow-wrap:anywhere}"
   + ".bub.s{align-self:flex-start;background:var(--ink);color:#fff;border-end-start-radius:4px}.bub.t{align-self:flex-end;background:var(--soft);border:1px solid var(--line);border-end-end-radius:4px}"
   + ".bub small{display:block;font-size:.7rem;opacity:.75;margin-top:2px}"
-  + ".opt{display:flex;align-items:flex-start;gap:8px;border:1px solid var(--line);border-radius:12px;padding:9px 10px;margin-top:6px;font-size:.9rem;cursor:pointer}.opt input{margin-top:5px;flex:none}"
+  + ".opt{display:flex;align-items:flex-start;gap:8px;border:1px solid var(--line);border-radius:12px;padding:9px 10px;margin-top:6px;font-size:.9rem;cursor:pointer}.opt input{margin-top:5px;flex:none}.opt:has(input:checked){border-color:var(--ink);background:var(--soft)}"
   + "textarea{width:100%;font:inherit;font-size:16px;border:1.5px solid #c2c1c1;border-radius:12px;padding:10px 12px;background:#fff;color:var(--ink);min-height:84px;resize:vertical}"
   + BAR_CSS + ".lift{margin-top:-30px;position:relative}"
   + "@media print{body{background:#fff}.nav,.acc,button{display:none!important}.sec{break-inside:avoid}.top,.chip,.bar i,th{-webkit-print-color-adjust:exact;print-color-adjust:exact}}";
@@ -333,21 +333,47 @@ function normalizeInbox(r){
 const FA_TITLES = { grades: 'متابعة مستواك في المادة', absence: 'متابعة الحضور', lateness: 'متابعة الوصول في الموعد',
   exits: 'متابعة الخروج من الحصة', behavior: 'متابعة السلوك في الحصة', other: 'متابعة مع معلمك' };
 
-function agreeHtml(inbox, note){
+/* «الثلاثاء 15/12» كشاشة الاتفاق وجهًا لوجه (shortDateAr) */
+const AR_DAYS = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+function arShortDate(iso){
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if(!m) return '';
+  const wd = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay();
+  return AR_DAYS[wd] + ' ' + ltr(Number(m[3]) + '/' + Number(m[2]));
+}
+
+/* مفتاح المكتبة التي عُرضت خياراتها (يُعاد مع النموذج؛ إن تغيّر نوع المتابعة قبل الإرسال يُرفض فلا يُحفظ نص لم يره) */
+function faLibraryKey(reasonType, focus){
+  if(reasonType === 'grades' && focus && FA_LIBRARY['grades_' + focus]) return 'grades_' + focus;
+  return FA_LIBRARY[reasonType] ? reasonType : 'other';
+}
+
+/* قسم «اتفاق المتابعة». which: 'pending' (ينتظر اختياره — أول الصفحة) أو 'done' (متفق عليه — آخرها).
+   النتيجة/الخطأ تظهر داخل بطاقة المتابعة التي أرسلها (noteFor). بلا سكربت: required يمنع «أوافق» بلا اختيار. */
+function agreeHtml(inbox, note, noteFor, which){
   if(!inbox || !inbox.followups || !inbox.followups.length) return '';
-  return msgBox(note) + inbox.followups.map(fu => {
-    const head = `<div class="it-h"><b>${escapeHtml(FA_TITLES[fu.reasonType] || FA_TITLES.other)}</b>${fu.review ? `<span class="ev">المراجعة ${ltr(escapeHtml(fu.review))}</span>` : ''}</div>`;
-    if(fu.agreement && fu.agreement.status === 'agreed'){
-      return `<div class="card">${head}<div class="ag">اتفقنا: ${escapeHtml(fu.agreement.commitment)}${fu.agreement.support && fu.agreement.support !== FA_NO_SUPPORT ? '<br>وما تحتاجه من معلمك: ' + escapeHtml(fu.agreement.support) : ''}</div></div>`;
+  const isDone = fu => !!(fu.agreement && fu.agreement.status === 'agreed');
+  const list = inbox.followups.filter(fu => which === 'done' ? isDone(fu) : (which === 'pending' ? !isDone(fu) : true));
+  if(!list.length) return '';
+  const placed = noteFor && list.some(fu => fu.id === noteFor);
+  return (note && !placed && which !== 'done' ? msgBox(note) : '') + list.map(fu => {
+    const head = `<div class="it-h"><b>${escapeHtml(FA_TITLES[fu.reasonType] || FA_TITLES.other)}</b></div>`;
+    const when = fu.review ? `<div class="ev">نراجع معًا يوم ${arShortDate(fu.review)}</div>` : '';
+    const mine = placed && fu.id === noteFor ? msgBox(note) : '';
+    if(isDone(fu)){
+      return `<div class="card">${head}${mine}<div class="ag"><b>أنا:</b> ${escapeHtml(fu.agreement.commitment)}`
+        + `${fu.agreement.support && fu.agreement.support !== FA_NO_SUPPORT ? '<br><b>معلمي:</b> ' + escapeHtml(fu.agreement.support) : ''}</div>${when}</div>`;
     }
-    const lib = faLibraryFor(fu.reasonType, fu.focus);
-    const opts = (name, list) => list.map((t, i) => `<label class="opt"><input type="radio" name="${name}" value="${i}"><span>${escapeHtml(t)}</span></label>`).join('');
-    return `<div class="card">${head}`
-      + (fu.agreement && fu.agreement.status === 'wants_talk' ? '<div class="ag">طلبت أن تتحدث مع معلمك أولًا. تقدر تختار الآن إن أردت.</div>' : '')
-      + `<form method="post" action="/m"><input type="hidden" name="a" value="agree"><input type="hidden" name="f" value="${escapeHtml(fu.id)}">`
+    const key = faLibraryKey(fu.reasonType, fu.focus);
+    const lib = FA_LIBRARY[key];
+    const lean = fu.agreement && fu.agreement.status === 'wants_talk' ? fu.agreement.commitment : '';
+    const opts = (name, items) => items.map((t, i) => `<label class="opt"><input type="radio" name="${name}" value="${i}"${i === 0 ? ' required' : ''}${lean && name === 'c' && t === lean ? ' checked' : ''}><span>${escapeHtml(t)}</span></label>`).join('');
+    return `<div class="card">${head}${when}${mine}`
+      + (fu.agreement && fu.agreement.status === 'wants_talk' ? '<div class="ag">طلبتَ الحديث مع معلمك أولًا. إن تحدثتما، اختر هنا متى شئت.</div>' : '')
+      + `<form method="post" action="/m"><input type="hidden" name="a" value="agree"><input type="hidden" name="f" value="${escapeHtml(fu.id)}"><input type="hidden" name="k" value="${escapeHtml(key)}">`
       + `<p class="sub">ما الخطوة التي ستلتزم بها؟</p>${opts('c', lib.commitments)}`
-      + `<p class="sub">ما الذي تحتاجه من معلمك؟</p>${opts('s', lib.supports)}`
-      + '<button type="submit" name="st" value="agreed">أوافق</button><button type="submit" name="st" value="wants_talk" class="lite">أريد أن أتحدث مع معلمي أولًا</button></form>'
+      + `<p class="sub">وما الذي تحتاجه من معلمك ليساعدك؟</p>${opts('s', lib.supports)}`
+      + '<button type="submit" name="st" value="agreed">أوافق</button><button type="submit" name="st" value="wants_talk" class="lite" formnovalidate>أريد أن أتحدث مع معلمي أولًا</button></form>'
       + '<div class="fn">اختيارك يصل لمعلمك، وليس عليه درجة.</div></div>';
   }).join('');
 }
@@ -380,8 +406,9 @@ function buildStudentPage(data, nonce, meta){
   const last = meta.inbox && meta.inbox.list[meta.inbox.list.length - 1];
   const chatFirst = !!(chat && last && !last.mine);
   /* اتفاق ينتظر اختياره: أول الصفحة */
-  const agree = agreeHtml(meta.inbox, meta.agreeMsg);
+  const agree = agreeHtml(meta.inbox, meta.agreeMsg, meta.agreeFor, 'pending');
   if(agree) add('agree', 'اتفاق المتابعة', agree);
+  const agreed = agreeHtml(meta.inbox, agree ? null : meta.agreeMsg, meta.agreeFor, 'done');
   if(chatFirst) add('chat', 'رسائلي مع المعلم', chat);
 
   const perf = d.items.filter(i => i.category === 'performance'), tests = d.items.filter(i => i.category === 'tests');
@@ -457,6 +484,8 @@ function buildStudentPage(data, nonce, meta){
   }
 
   if(chat && !chatFirst) add('chat', 'رسائلي مع المعلم', chat);
+  /* المتفق عليه: آخر الصفحة (يبقى للتذكير). بلا اتفاق معلّق يأخذ رابط #agree فتصل إليه إعادة التوجيه بعد «أوافق» */
+  if(agreed) add(agree ? 'agreed' : 'agree', 'اتفاقي مع معلمي', agreed);
   if(meta.unpublished) body = '<div class="msg e">لم ينشر معلمك درجاتك بعد. ستظهر هنا حين ينشرها.</div>' + body;
 
   const o = d.overall;
@@ -549,6 +578,7 @@ const MSG = {
   agreeBad: { text: 'اختر خطوة تلتزم بها وما تحتاجه من معلمك، ثم «أوافق».' },
   agreeDone: { text: 'هذه المتابعة متفق عليها مسبقًا. لتغييرها كلّم معلمك.' },
   agreeGone: { text: 'هذه المتابعة لم تعد مفتوحة للاتفاق.' },
+  agreeChanged: { text: 'عدّل معلمك هذه المتابعة. راجع الخيارات واختر من جديد.' },
   msgBad: { text: 'اكتب رسالتك (حتى 2000 حرف).' },
   msgOff: { text: 'الإرسال مغلق حاليًا من معلمك.' },
   msgLimit: { text: 'أرسلت رسائل كثيرة. انتظر قليلًا ثم أرسل.' },
@@ -660,7 +690,7 @@ function createHandler(opts){
 
     /* cardLogin: رقم دخول من رابط بطاقة QR (GET /m?u=…) — يملأ نموذج الدخول فقط، ولا يدخل به أحدًا */
     /* chatMsg: نتيجة إرسال رسالة — تُعرض داخل قسم الرسائل لا أعلى الصفحة */
-    const showStudent = async (msg, cookie, cardLogin, draft, chatMsg, agreeMsg) => {
+    const showStudent = async (msg, cookie, cardLogin, draft, chatMsg, agreeMsg, agreeFor) => {
       let r;
       try { r = await loadSession(supabase, sess); } catch(e){ return sendPage(res, 503, buildLoginPage(nonce, MSG.down, cardLogin), nonce); }
       if(!r.ok) return sendPage(res, 200, buildLoginPage(nonce, r.why === 'stopped' ? MSG.stopped : null, cardLogin), nonce, clear);
@@ -678,7 +708,7 @@ function createHandler(opts){
         return sendPage(res, 200, buildMessagePage('صفحتك جاهزة', (m && !m.ok ? m.text + ' ' : '') + 'لم ينشر معلمك درجاتك بعد. عُد لاحقًا.', nonce), nonce, cookie);
       }
       const data = r.data || normalizePayload({ v: 1 });
-      return sendPage(res, 200, buildStudentPage(data, nonce, { publishedAt: r.publishedAt, msg, inbox, draft, chatMsg, agreeMsg, unpublished: !r.data }), nonce, cookie);
+      return sendPage(res, 200, buildStudentPage(data, nonce, { publishedAt: r.publishedAt, msg, inbox, draft, chatMsg, agreeMsg, agreeFor, unpublished: !r.data }), nonce, cookie);
     };
 
     if(method !== 'POST'){
@@ -717,27 +747,29 @@ function createHandler(opts){
     if(act === 'agree'){
       if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
       const fid = String(f.f || ''), status = f.st === 'wants_talk' ? 'wants_talk' : (f.st === 'agreed' ? 'agreed' : '');
-      if(!UUID_RE.test(fid) || !status) return showStudent(null, null, '', '', null, MSG.agreeBad);
+      if(!UUID_RE.test(fid) || !status) return showStudent(null, null, '', '', null, MSG.agreeBad, fid);
       /* الخيارات من مكتبة نوع هذه المتابعة نفسها (تُقرأ من القاعدة بجلسته) — النص لا يأتي من الطلب */
       let ib;
       try { ib = await supabase.rpc('portal_student_inbox', { p_account: sess.account, p_sv: sess.sv }); } catch(e){ ib = { error: e }; }
       const box = ib && !ib.error ? normalizeInbox(ib.data) : null;
-      if(!box) return showStudent(null, null, '', '', null, MSG.down);
+      if(!box) return showStudent(null, null, '', '', null, MSG.down, fid);
       const fu = box.followups.find(x => x.id === fid);
-      if(!fu) return showStudent(null, null, '', '', null, MSG.agreeGone);
-      const lib = faLibraryFor(fu.reasonType, fu.focus);
+      if(!fu) return showStudent(null, null, '', '', null, MSG.agreeGone, fid);
+      const key = faLibraryKey(fu.reasonType, fu.focus);
+      if(f.k !== key) return showStudent(null, null, '', '', null, MSG.agreeChanged, fid);
+      const lib = FA_LIBRARY[key];
       const pick = (list, v) => (typeof v === 'string' && /^\d$/.test(v) && Number(v) < list.length) ? list[Number(v)] : '';
       const commitment = pick(lib.commitments, f.c), support = pick(lib.supports, f.s);
-      if(status === 'agreed' && (!commitment || !support)) return showStudent(null, null, '', '', null, MSG.agreeBad);
+      if(status === 'agreed' && (!commitment || !support)) return showStudent(null, null, '', '', null, MSG.agreeBad, fid);
       let r;
       try { r = await supabase.rpc('portal_followup_agree', { p_account: sess.account, p_sv: sess.sv, p_followup: fid, p_status: status, p_commitment: commitment, p_support: support }); } catch(e){ r = { error: e }; }
-      if(r.error || !r.data) return showStudent(null, null, '', '', null, MSG.down);
+      if(r.error || !r.data) return showStudent(null, null, '', '', null, MSG.down, fid);
       const st = r.data.status;
       if(st === 'ok') return redirect(res, null, status === 'agreed' ? '/m?ok=agreed#agree' : '/m?ok=talk#agree');
       if(st === 'gone') return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
-      if(st === 'done') return showStudent(null, null, '', '', null, MSG.agreeDone);
-      if(st === 'closed' || st === 'off') return showStudent(null, null, '', '', null, MSG.agreeGone);
-      return showStudent(null, null, '', '', null, MSG.agreeBad);
+      if(st === 'done') return showStudent(null, null, '', '', null, MSG.agreeDone, fid);
+      if(st === 'closed' || st === 'off') return showStudent(null, null, '', '', null, MSG.agreeGone, fid);
+      return showStudent(null, null, '', '', null, MSG.agreeBad, fid);
     }
 
     if(act === 'password'){

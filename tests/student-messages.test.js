@@ -393,14 +393,15 @@ test('صفحة الطالب: قسم الاتفاق بإذن المتابعة ف�
   assert.doesNotMatch(res.body, /value="agree"/, 'بلا إذن لا قسم ولو أرسلت القاعدة متابعات');
 
   res = await run(fakeSb({ tables: tables(), rpc: { portal_student_inbox: fuInbox({ status: 'agreed', commitment: '<i>x</i>', support: 'y' }) } }), { headers: { host: 'shahid.example', cookie: cookie() } });
-  assert.match(res.body, /اتفقنا: &lt;i&gt;x/);
+  assert.match(res.body, /أنا:<\/b> &lt;i&gt;x/);
+  assert.match(res.body, /id="agree"[\s\S]*اتفاقي مع معلمي/, 'المتفق عليه آخر الصفحة برابط #agree');
   assert.doesNotMatch(res.body, /value="agree"/, 'المتفق عليه يُعرض ولا يُعاد');
 });
 
 test('موافقة الطالب: النص من المكتبة برقم الخيار، «أوافق» يتطلب الاختيارين، ثم إعادة توجيه؛ ومن موقع آخر مرفوض', async () => {
   const L = M.FA_LIBRARY.absence;
   let sb = fakeSb({ tables: tables(), rpc: { portal_student_inbox: fuInbox(), portal_followup_agree: { status: 'ok' } } });
-  let res = await run(sb, post({ a: 'agree', f: FU1, st: 'agreed', c: '1', s: '0' }));
+  let res = await run(sb, post({ a: 'agree', f: FU1, k: 'absence', st: 'agreed', c: '1', s: '0' }));
   assert.equal(res.statusCode, 303);
   assert.equal(res.headers.location, '/m?ok=agreed#agree');
   assert.deepEqual(sb.log.find(l => l.rpc === 'portal_followup_agree').args,
@@ -408,12 +409,12 @@ test('موافقة الطالب: النص من المكتبة برقم الخي�
 
   for(const bad of [{ c: '1' }, { c: '9', s: '0' }, { c: 'نص حر', s: '0' }, { c: '-1', s: '0' }]){
     sb = fakeSb({ tables: tables(), rpc: { portal_student_inbox: fuInbox(), portal_followup_agree: { status: 'ok' } } });
-    res = await run(sb, post(Object.assign({ a: 'agree', f: FU1, st: 'agreed' }, bad)));
+    res = await run(sb, post(Object.assign({ a: 'agree', f: FU1, k: 'absence', st: 'agreed' }, bad)));
     assert.equal(sb.log.filter(l => l.rpc === 'portal_followup_agree').length, 0, JSON.stringify(bad));
   }
 
   sb = fakeSb({ tables: tables(), rpc: { portal_student_inbox: fuInbox(), portal_followup_agree: { status: 'ok' } } });
-  res = await run(sb, post({ a: 'agree', f: FU1, st: 'wants_talk' }));
+  res = await run(sb, post({ a: 'agree', f: FU1, k: 'absence', st: 'wants_talk' }));
   assert.equal(res.headers.location, '/m?ok=talk#agree');
   assert.equal(sb.log.find(l => l.rpc === 'portal_followup_agree').args.p_commitment, '');
 
@@ -423,13 +424,18 @@ test('موافقة الطالب: النص من المكتبة برقم الخي�
 
   for(const [status, re] of [['done', /متفق عليها مسبقًا/], ['closed', /لم تعد مفتوحة/], ['off', /لم تعد مفتوحة/]]){
     sb = fakeSb({ tables: tables(), rpc: { portal_student_inbox: fuInbox(), portal_followup_agree: { status } } });
-    res = await run(sb, post({ a: 'agree', f: FU1, st: 'wants_talk' }));
+    res = await run(sb, post({ a: 'agree', f: FU1, k: 'absence', st: 'wants_talk' }));
     assert.equal(res.statusCode, 200, status);
     assert.match(res.body, re);
   }
 
+  sb = fakeSb({ tables: tables(), rpc: { portal_student_inbox: fuInbox(), portal_followup_agree: { status: 'ok' } } });
+  res = await run(sb, post({ a: 'agree', f: FU1, k: 'behavior', st: 'agreed', c: '0', s: '0' }));
+  assert.equal(sb.log.filter(l => l.rpc === 'portal_followup_agree').length, 0, 'تغيّر نوع المتابعة بعد عرض الخيارات: لا يُحفظ نص لم يره');
+  assert.match(res.body, /عدّل معلمك هذه المتابعة/);
+
   sb = fakeSb({ tables: tables(), rpc: { portal_followup_agree: { status: 'ok' } } });
-  const req = post({ a: 'agree', f: FU1, st: 'wants_talk' });
+  const req = post({ a: 'agree', f: FU1, k: 'absence', st: 'wants_talk' });
   req.headers['sec-fetch-site'] = 'cross-site';
   res = await run(sb, req);
   assert.equal(res.statusCode, 403);
@@ -456,4 +462,29 @@ test('ملخص الاتفاق عند المعلم يبيّن أنه من صفح�
   const app = loadApp({});
   assert.match(runInAppContext(app, `faSummaryLine({ status: 'agreed', mode: 'portal', commitment: 'أ', support: 'ب' })`), /\(من صفحته\)$/);
   assert.doesNotMatch(runInAppContext(app, `faSummaryLine({ status: 'agreed', mode: 'in_person', commitment: 'أ', support: 'ب' })`), /من صفحته/);
+});
+
+test('بعد المراجعة (ب): المعلم يرى في سطر الطالب أنه اتفق من صفحته، والاستثناء يسمّي ميزته؛ و«أتحدث أولًا» لا يمحو ميله السابق', async () => {
+  const log = [];
+  const app = loadApp({ supabaseClient: msgClient(log, { classroom_followups: [{ student_id: ST1, status: 'open', agreement: { mode: 'portal', status: 'agreed' } }, { student_id: ST2, status: 'open', agreement: { mode: 'in_person', status: 'agreed' } }],
+    student_portal_permissions: [{ id: 'p1', teacher_id: 'u1', scope: 'student', scope_id: ST1, followup: true, messages: null }] }), currentUser: { id: 'u1' } });
+  setup(app);
+  await runInAppContext(app, `openStudentPortal('${SEC}')`);
+  const fq = log.find(l => l.table === 'classroom_followups');
+  assert.ok(fq.filters.some(([c, v]) => c === 'teacher_id' && v === 'u1'), 'مصفّى بالمعلم');
+  const r1 = runInAppContext(app, `portalStudentInteractHtml(spState, crmStudents[0])`);
+  assert.match(r1, /اتفق من صفحته/);
+  assert.match(r1, /استثناء: الاتفاق/);
+  assert.doesNotMatch(runInAppContext(app, `portalStudentInteractHtml(spState, crmStudents[1])`), /اتفق من صفحته/, 'الاتفاق وجهًا لوجه لا يُعلَّم');
+  assert.match(fnDef('portal_followup_agree'), /coalesce\(nullif\(p_commitment, ''\), case when p_status = 'wants_talk' then f\.agreement->>'commitment' end\)/);
+});
+
+test('صفحة الطالب (ب): «أوافق» لا يُرسل بلا اختيار (required) و«أتحدث أولًا» يتجاوزه، والمراجعة بتاريخ عربي، وميله السابق مختار', () => {
+  const box = M.normalizeInbox(fuInbox({ status: 'wants_talk', commitment: M.FA_LIBRARY.absence.commitments[1], support: null }));
+  const h = M.agreeHtml(box, null, null, 'pending');
+  assert.equal((h.match(/ required/g) || []).length, 2);
+  assert.match(h, /value="wants_talk" class="lite" formnovalidate/);
+  assert.match(h, /نراجع معًا يوم الثلاثاء/);
+  assert.match(h, /value="1" checked/);
+  assert.match(h, /name="k" value="absence"/);
 });

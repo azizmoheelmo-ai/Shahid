@@ -2288,7 +2288,9 @@ begin
   if f.id is null then return jsonb_build_object('status', 'closed'); end if;
   if f.agreement is not null and f.agreement->>'status' = 'agreed' then return jsonb_build_object('status', 'done'); end if;
   update public.classroom_followups x set agreement = jsonb_build_object('v', 1, 'mode', 'portal', 'status', p_status,
-      'commitment', nullif(p_commitment, ''), 'support', nullif(p_support, ''), 'agreed_on', to_char(now() at time zone 'Asia/Riyadh', 'YYYY-MM-DD'))
+      -- «أريد أن أتحدث أولًا» بلا اختيار لا يمحو ما مال إليه سابقًا (وجهًا لوجه أو من الصفحة)
+      'commitment', coalesce(nullif(p_commitment, ''), case when p_status = 'wants_talk' then f.agreement->>'commitment' end),
+      'support', coalesce(nullif(p_support, ''), case when p_status = 'wants_talk' then f.agreement->>'support' end), 'agreed_on', to_char(now() at time zone 'Asia/Riyadh', 'YYYY-MM-DD'))
     where x.id = f.id and x.teacher_id = a.teacher_id;
   return jsonb_build_object('status', 'ok');
 end $b$;
