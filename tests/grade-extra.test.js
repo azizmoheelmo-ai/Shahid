@@ -358,7 +358,7 @@ test('SQL: الجدولان بمفتاح مركّب للمالك وحذف متت
   assert.match(BLOCK, /create trigger trg_grade_lock before insert or update or delete on public\.classroom_grade_extra for each row execute function public\.grade_lock_guard\(\)/);
   for(const src of [SQL, APP07]){
     assert.match(src, /if p_tbl in \('classroom_grade_period_scores', 'classroom_grade_extra'\) then/, 'قفل الفترة يعرف الرصيد');
-    assert.match(src, /'classroom_improvement_scores','classroom_grade_extra','classroom_grade_extra_moves'\];/, 'استرجاع السلة');
+    assert.match(src, /'classroom_improvement_scores','classroom_grade_extra','classroom_grade_extra_moves'[,\]]/, 'استرجاع السلة');
   }
   const trash = read('app/app-32-trash.js');
   assert.match(trash, /trashRowsRubric\('classroom_grade_extra', f\), trashRowsRubric\('classroom_grade_extra_moves', f\)/, 'سلة الطالب');

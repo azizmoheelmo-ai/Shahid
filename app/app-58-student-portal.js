@@ -254,8 +254,10 @@ async function spLoad(){
       (s.data || []).forEach(r => snaps.set(r.student_id, r.published_at));
     }
   } catch(e){ error = e; }
+  /* الرسائل وإذن التفاعل (app-60): لا يرمي، ويُعلَم غيابه قبل تحديث القاعدة */
+  const interact = typeof portalLoadInteract === 'function' ? await portalLoadInteract(uid, ids) : null;
   if(spState !== st || !spOpen() || !currentUser || currentUser.id !== uid) return;
-  st.accounts = accounts; st.snaps = snaps; st.error = error; st.loaded = true;
+  st.accounts = accounts; st.snaps = snaps; st.error = error; st.loaded = true; st.interact = interact;
   spRender();
 }
 
@@ -276,7 +278,7 @@ function spRender(){
   const needCodes = students.filter(s => { const k = portalStatusOf(st.accounts.get(s.id), nowMs).key; return k === 'none' || k === 'expired'; });
   const issued = students.filter(s => st.issued.has(s.id));
   const withAcc = students.filter(s => spCardable(st, s.id, true)).length;
-  const dis = st.busy || st.publishing ? 'disabled' : '';
+  const dis = st.busy || st.publishing || st.permBusy ? 'disabled' : '';
   const prefs = gradeReportPrefsNow();
   const subject = gradeReportSubject(prefs);
   const rows = students.map(s => {
@@ -295,6 +297,7 @@ function spRender(){
         <button type="button" class="tlx-btn is-ghost${st.confirmIssue === s.id ? ' is-confirm' : ''}" ${dis} onclick="spIssueOne('${sid}')">${st.confirmIssue === s.id ? 'تأكيد: رمز جديد يُبطل كلمة مروره' : (acc ? 'رمز جديد' : 'إصدار رمز')}</button>
         ${acc ? `<button type="button" class="tlx-btn is-ghost" ${dis} onclick="spToggle('${sid}', ${acc.disabled ? 'false' : 'true'})">${acc.disabled ? 'إعادة الصفحة' : 'إيقاف الصفحة'}</button>` : ''}
       </div>
+      ${typeof portalStudentInteractHtml === 'function' ? portalStudentInteractHtml(st, s) : ''}
     </div>`;
   }).join('');
   box.innerHTML = `
@@ -313,6 +316,7 @@ function spRender(){
     ${withAcc ? `<div class="tlx-btns"><button type="button" class="tlx-btn is-ghost" ${dis} onclick="spPrintCards(true)">طباعة بطاقات QR للجميع (${withAcc})</button></div>
     <p class="sp-txt">يمسح الطالب الرمز بكاميرا جواله فتفتح صفحته. بطاقة من فعّل حسابه تُطبع بلا رمز: يدخل بكلمة مروره مرة، ثم تفتح مباشرة 30 يومًا.</p>` : ''}
     ${issued.length ? '<p class="tlx-note sp-gap">الرموز الجديدة تظهر هنا مرة واحدة فقط: اطبعها أو أرسلها قبل إغلاق النافذة.</p>' : ''}
+    ${typeof portalInteractHtml === 'function' ? portalInteractHtml(st) : ''}
     <div class="tlx-sec">الطلاب (${students.length})</div>
     <div class="tlx-box">${rows || '<div class="tlx-ans"><small>لا طلاب في هذه الشعبة.</small></div>'}</div>`;
 }
@@ -324,7 +328,7 @@ function spDate(iso){
 
 async function spRun(flag, work){
   const st = spState;
-  if(!st || st.busy || st.publishing || !currentUser) return null;
+  if(!st || st.busy || st.publishing || st.permBusy || !currentUser) return null;
   if(typeof navigator !== 'undefined' && navigator.onLine === false){ showToast('لا يوجد اتصال بالإنترنت', 'error'); return null; }
   const uid = currentUser.id;
   st[flag] = true; /* التعطيل قبل أي await (CLAUDE.md §6) */

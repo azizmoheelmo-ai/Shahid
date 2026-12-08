@@ -107,6 +107,7 @@ const APP_SHELL = [
   './app/app-57-grade-extra.js',
   './app/app-58-student-portal.js',
   './app/app-59-doc-progress.js',
+  './app/app-60-student-messages.js',
   './moe-logo.png',
   './fonts/HelveticaNeueW23forSKY-Regular.ttf',
   './fonts/HelveticaNeueW23forSKY-Bold.ttf'

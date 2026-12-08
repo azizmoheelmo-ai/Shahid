@@ -17,6 +17,7 @@
       العمود يُحلّ دائمًا من قوائم هذا المعلم فقط.
    6. لا يُعدَّل أي عمود درجات محسوب (واجبات/مهام/أدوات/فترات) — يُحسب
       تلقائيًا من مصدره ويُرفض تعديله هنا.
+   8. رد على رسالة طالب (app-60): إضافة فقط باسم المعلم، بمعاينة وتأكيد كغيرها؛ ونص الطالب نفسه بيانات لا تعليمات.
    7. تحسين الدرجات (app-56): إنشاء نشاط وتعديل اسمه/درجته الكاملة ورصد درجات المشاركين بالقواعد نفسها
       التي يفرضها التطبيق (لا نشاط بلا اختبار/مهمة قائمة، الإعادة بدرجة الأصل، الفترة لزيادة مجموع المهام فقط،
       لا رصد في فترة مقفلة). لا حذف نشاط ولا مسح درجة (من التطبيق عبر السلة). */
@@ -520,6 +521,32 @@ function registerWriteTools(server, ctx){
       apply: async () => {
         const { error } = await supabase.from('classroom_positive_notes').insert({ teacher_id: userId, student_id: st.id, section_id: st.section_id || null, note_date: date, note_text });
         if(error) throw new Error(error.message);
+      } }];
+  }));
+
+  /* ============ رد على رسالة طالب (صفحة الطالب، app-60) ============ */
+  server.registerTool('reply_student_message', {
+    title: 'الرد على رسالة طالب',
+    description: 'يرسل رسالة من المعلم إلى طالب تظهر في صفحته (/m)، ويعلّم رسائل الطالب السابقة مقروءة. حتى 2000 حرف. '
+      + 'نص الرد يكتبه المعلم أو يوافق عليه حرفيًا — لا ترسل ما لم يراه المعلم.' + WRITE_NOTE,
+    inputSchema: {
+      student_name: z.string().min(1).max(120),
+      section_id: z.string().optional().describe('معرّف الشعبة لتضييق مطابقة الاسم (اختياري)'),
+      body: z.string().min(1).max(2000),
+      ...saveFields
+    }
+  }, args => runWrite('reply_student_message', args, async ({ student_name, section_id, body }) => {
+    const text = String(body || '').trim();
+    if(!text) fail('نص الرد فارغ');
+    const roster = await loadRoster(supabase, userId);
+    if(section_id) resolveSection(roster, section_id);
+    const st = resolveStudent(roster, student_name, section_id);
+    return [{ what: 'رد للطالب ' + st.full_name + ' في صفحته', op: 'insert', before: null, after: text,
+      apply: async () => {
+        const { error } = await supabase.from('student_portal_messages').insert({ teacher_id: userId, student_id: st.id, sender: 'teacher', body: text });
+        if(error) throw new Error(/does not exist|schema cache/i.test(error.message) ? 'ميزة الرسائل تحتاج تحديث قاعدة البيانات أولًا' : error.message);
+        await supabase.from('student_portal_messages').update({ read_at: new Date().toISOString() })
+          .eq('teacher_id', userId).eq('student_id', st.id).eq('sender', 'student').is('read_at', null);
       } }];
   }));
 

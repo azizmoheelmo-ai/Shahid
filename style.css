@@ -3440,6 +3440,16 @@ select.tlx-inp{min-height:44px;}
 /* صفحات الطلاب (app-58) */
 #spBody{text-align:right;}
 .sp-txt{margin:6px 0 0;font-size:12px;line-height:1.8;color:var(--muted);}
+/* رسائل الطلاب (app-60) — عناصر tlx-* وأصناف pi-*/sp-* للفقاعات والمسافات فقط */
+.sp-seg{margin-top:6px;}
+.sp-seg button{min-height:36px;font-size:12.5px;}
+.sp-int{display:flex;align-items:center;gap:6px;margin-top:6px;}
+.pi-chat{display:flex;flex-direction:column;gap:6px;max-height:46vh;overflow-y:auto;margin:10px 0;padding:2px;}
+.pi-bub{max-width:85%;border-radius:var(--ui-r-card);padding:7px 11px;font-size:13.5px;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere;}
+.pi-bub small{display:block;font-size:11px;opacity:.8;margin-top:2px;}
+.pi-bub.is-st{align-self:flex-start;background:var(--ui-info-bg);color:var(--navy);border-end-start-radius:4px;}
+.pi-bub.is-me{align-self:flex-end;background:var(--ui-icon-bg);color:var(--ink);border-end-end-radius:4px;}
+.pi-inp{min-height:84px;resize:vertical;}
 .sp-main{width:100%;margin-top:12px;}
 .sp-gap{margin-top:8px;}
 .sp-acts{margin-top:6px;}

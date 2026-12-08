@@ -280,7 +280,8 @@ declare
     'classroom_grade_scores','classroom_grade_period_scores','classroom_homework','classroom_homework_status',
     'classroom_tasks','classroom_task_students','classroom_custom_tools','classroom_tool_marks','classroom_lessons',
     'classroom_rubric_criteria','classroom_rubric_marks','classroom_rubric_notes','leader_followups',
-    'classroom_improvements','classroom_improvement_scores','classroom_grade_extra','classroom_grade_extra_moves'];
+    'classroom_improvements','classroom_improvement_scores','classroom_grade_extra','classroom_grade_extra_moves',
+    'student_portal_messages'];
   v_user_owned text[] := array['shawahid','activity_programs','performance_goals','tasks'];
   v_relinks text[] := array['shawahid.program_id','shawahid.goal_id','tasks.linked_goal_id','tasks.linked_program_id'];
   v_spec jsonb; v_rel jsonb; v_tab text; v_owner text; v_rows jsonb; v_c int; v_n int := 0;
@@ -2071,6 +2072,134 @@ end $b$;
 revoke execute on function public.portal_change_password(uuid, integer, text, text) from public, anon, authenticated;
 grant execute on function public.portal_change_password(uuid, integer, text, text) to service_role;
 
+-- ============ صفحة الطالب — المرحلة 2: الرسائل وصلاحيات التفاعل (STUDENT-PORTAL.md §5، app-60، api/m.js) ============
+-- الطالب يرسل لمعلمه رسالة أو سؤالًا من صفحته /m، والمعلم يرد من شاهد أو من الموصل. لا شيء من الطالب إلا بإذن معلمه:
+-- - student_portal_permissions: إذن لكل مستوى (كل طلابي / مرحلة / شعبة / طالب) ولكل ميزة؛ null = «كالمستوى الأعلى»،
+--   والأخص يغلب (الطالب ← الشعبة ← المرحلة ← الكل)، والافتراضي ممنوع. «كل طلابي» صفّه scope_id = teacher_id.
+-- - student_portal_messages: الرسائل. المعلم يقرأ ويرسل (sender='teacher' فقط) ويعلّم رسائل الطالب مقروءة، ولا يعدّل نصًا
+--   ولا يحذف (حذف الطالب يحذفها معه). الطالب لا يكتب إلا بدالة الخادم portal_send_message (جلسته + إذنه + حد يومي).
+-- - لا سياسة مسؤول على الجدولين (خصوصية الطالب والمعلم)؛ والنسخة الشاملة تقرؤهما عبر admin_backup_rows.
+-- آمن التكرار.
+create table if not exists public.student_portal_permissions (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  scope text not null check (scope in ('all', 'grade', 'section', 'student')),
+  scope_id uuid not null,
+  messages boolean,
+  self_assess boolean,
+  followup boolean,
+  homework boolean,
+  updated_at timestamptz not null default now(),
+  unique (teacher_id, scope, scope_id),
+  check (scope <> 'all' or scope_id = teacher_id)
+);
+alter table public.student_portal_permissions enable row level security;
+drop policy if exists "المعلم يدير صلاحيات طلابه فقط" on public.student_portal_permissions;
+create policy "المعلم يدير صلاحيات طلابه فقط" on public.student_portal_permissions for all using (auth.uid() = teacher_id) with check (auth.uid() = teacher_id);
+
+create table if not exists public.student_portal_messages (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  student_id uuid not null,
+  sender text not null check (sender in ('student', 'teacher')),
+  body text not null check (char_length(btrim(body)) between 1 and 2000),
+  created_at timestamptz not null default now(),
+  read_at timestamptz,
+  foreign key (student_id, teacher_id) references public.classroom_students(id, teacher_id) on update cascade on delete cascade
+);
+create index if not exists student_portal_messages_thread_idx on public.student_portal_messages(teacher_id, student_id, created_at desc);
+create index if not exists student_portal_messages_student_idx on public.student_portal_messages(student_id);
+create index if not exists student_portal_messages_unread_idx on public.student_portal_messages(teacher_id) where sender = 'student' and read_at is null;
+alter table public.student_portal_messages enable row level security;
+drop policy if exists "المعلم يقرأ رسائل طلابه فقط" on public.student_portal_messages;
+create policy "المعلم يقرأ رسائل طلابه فقط" on public.student_portal_messages for select using (auth.uid() = teacher_id);
+drop policy if exists "المعلم يرسل باسمه فقط" on public.student_portal_messages;
+create policy "المعلم يرسل باسمه فقط" on public.student_portal_messages for insert with check (auth.uid() = teacher_id and sender = 'teacher' and read_at is null);
+drop policy if exists "المعلم يعلّم رسائل الطالب مقروءة" on public.student_portal_messages;
+create policy "المعلم يعلّم رسائل الطالب مقروءة" on public.student_portal_messages for update using (auth.uid() = teacher_id and sender = 'student') with check (auth.uid() = teacher_id and sender = 'student');
+-- أعمدة محددة: لا تاريخ مزوَّر، ولا تعديل نص، ولا حذف
+revoke all on public.student_portal_messages from anon, authenticated;
+grant select on public.student_portal_messages to authenticated;
+grant insert (teacher_id, student_id, sender, body) on public.student_portal_messages to authenticated;
+grant update (read_at) on public.student_portal_messages to authenticated;
+
+-- الإذن الفعلي لطالب: لكل ميزة أخص مستوى ضبطه المعلم، والافتراضي false. طالب ليس لهذا المعلم = null.
+create or replace function public.portal_feature_flags(p_teacher uuid, p_student uuid)
+returns jsonb language sql stable security definer set search_path = '' as $b$
+  with s as (
+    select st.id, st.section_id, sec.grade_level_id
+    from public.classroom_students st
+    left join public.classroom_sections sec on sec.id = st.section_id and sec.teacher_id = st.teacher_id
+    where st.id = p_student and st.teacher_id = p_teacher
+  ), p as (
+    select pr.messages, pr.self_assess, pr.followup, pr.homework,
+      case pr.scope when 'student' then 4 when 'section' then 3 when 'grade' then 2 else 1 end as rk
+    from public.student_portal_permissions pr, s
+    where pr.teacher_id = p_teacher and (
+      (pr.scope = 'all' and pr.scope_id = p_teacher) or (pr.scope = 'grade' and pr.scope_id = s.grade_level_id)
+      or (pr.scope = 'section' and pr.scope_id = s.section_id) or (pr.scope = 'student' and pr.scope_id = s.id))
+  )
+  select case when not exists (select 1 from s) then null else jsonb_build_object(
+    'messages', coalesce((select p.messages from p where p.messages is not null order by p.rk desc limit 1), false),
+    'self_assess', coalesce((select p.self_assess from p where p.self_assess is not null order by p.rk desc limit 1), false),
+    'followup', coalesce((select p.followup from p where p.followup is not null order by p.rk desc limit 1), false),
+    'homework', coalesce((select p.homework from p where p.homework is not null order by p.rk desc limit 1), false)
+  ) end
+$b$;
+revoke execute on function public.portal_feature_flags(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.portal_feature_flags(uuid, uuid) to service_role;
+
+-- الخادم فقط: حساب جلسة صالحة (رقمها، غير موقوف، معلمه غير معطَّل) أو null
+create or replace function public.portal_session_account(p_account uuid, p_sv integer)
+returns public.student_portal_accounts language sql stable security definer set search_path = '' as $b$
+  select a.* from public.student_portal_accounts a
+  where a.id = p_account and a.session_version = p_sv and not a.disabled
+    and not coalesce((select p.disabled from public.profiles p where p.id = a.teacher_id), false)
+$b$;
+revoke execute on function public.portal_session_account(uuid, integer) from public, anon, authenticated;
+grant execute on function public.portal_session_account(uuid, integer) to service_role;
+
+-- الخادم فقط: صندوق الطالب — إذنه وآخر 50 رسالة بينه وبين معلمه، ويعلّم رسائل المعلم مقروءة.
+create or replace function public.portal_student_inbox(p_account uuid, p_sv integer)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare a public.student_portal_accounts; v_msgs jsonb;
+begin
+  a := public.portal_session_account(p_account, p_sv);
+  if a.id is null then return jsonb_build_object('status', 'gone'); end if;
+  select coalesce(jsonb_agg(jsonb_build_object('sender', m.sender, 'body', m.body, 'at', m.created_at) order by m.created_at), '[]'::jsonb) into v_msgs
+  from (select x.sender, x.body, x.created_at from public.student_portal_messages x
+        where x.teacher_id = a.teacher_id and x.student_id = a.student_id order by x.created_at desc limit 50) m;
+  update public.student_portal_messages x set read_at = now()
+    where x.teacher_id = a.teacher_id and x.student_id = a.student_id and x.sender = 'teacher' and x.read_at is null;
+  return jsonb_build_object('status', 'ok', 'features', public.portal_feature_flags(a.teacher_id, a.student_id), 'messages', v_msgs);
+end $b$;
+revoke execute on function public.portal_student_inbox(uuid, integer) from public, anon, authenticated;
+grant execute on function public.portal_student_inbox(uuid, integer) to service_role;
+
+-- الخادم فقط: رسالة من الطالب. بجلسته وإذن «الرسائل»، حتى 2000 حرف، و5 رسائل كل 10 دقائق و20 في اليوم.
+-- قفل صف الحساب يرتّب الإرسالات المتزامنة فلا يتجاوز الحدَّ طلبان معًا.
+create or replace function public.portal_send_message(p_account uuid, p_sv integer, p_body text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare a public.student_portal_accounts; v_body text := btrim(coalesce(p_body, '')); v_day integer; v_recent integer;
+begin
+  a := public.portal_session_account(p_account, p_sv);
+  if a.id is null then return jsonb_build_object('status', 'gone'); end if;
+  perform 1 from public.student_portal_accounts x where x.id = a.id for update;
+  if char_length(v_body) < 1 or char_length(v_body) > 2000 then return jsonb_build_object('status', 'bad'); end if;
+  if not coalesce((public.portal_feature_flags(a.teacher_id, a.student_id)->>'messages')::boolean, false) then
+    return jsonb_build_object('status', 'off');
+  end if;
+  select count(*) filter (where x.created_at > now() - interval '1 day'), count(*) filter (where x.created_at > now() - interval '10 minutes')
+    into v_day, v_recent
+    from public.student_portal_messages x
+    where x.teacher_id = a.teacher_id and x.student_id = a.student_id and x.sender = 'student' and x.created_at > now() - interval '1 day';
+  if v_day >= 20 or v_recent >= 5 then return jsonb_build_object('status', 'limit'); end if;
+  insert into public.student_portal_messages (teacher_id, student_id, sender, body) values (a.teacher_id, a.student_id, 'student', v_body);
+  return jsonb_build_object('status', 'ok');
+end $b$;
+revoke execute on function public.portal_send_message(uuid, integer, text) from public, anon, authenticated;
+grant execute on function public.portal_send_message(uuid, integer, text) to service_role;
+
 -- ============================================================
 -- النسخة الاحتياطية الشاملة للمسؤول (app-07: exportFullBackup)
 -- سياسات الجداول تمنع المسؤول من قراءة بيانات المعلمين في أغلب جداول إدارة الصف (خصوصية مقصودة للشاشات)،
@@ -2097,7 +2226,7 @@ returns text[] language sql immutable set search_path = '' as $fn$
     'lesson_plans', 'classroom_homework', 'classroom_homework_status', 'classroom_tasks', 'classroom_task_students',
     'survey_campaigns', 'survey_campaign_sections', 'survey_invites', 'survey_responses',
     'leader_followups', 'leader_templates', 'classroom_improvements', 'classroom_improvement_scores',
-    'classroom_grade_extra', 'classroom_grade_extra_moves'
+    'classroom_grade_extra', 'classroom_grade_extra_moves', 'student_portal_permissions', 'student_portal_messages'
   ]::text[]
 $fn$;
 
@@ -2178,7 +2307,8 @@ begin
     'personal_access_tokens', 'plan_header', 'portfolio_shares', 'program_sections', 'self_assessment', 'shahid_drafts', 'shawahid',
     'leader_followups', 'leader_templates', 'student_report_shares', 'support_messages', 'survey_campaign_sections', 'survey_campaigns', 'survey_invites',
     'survey_responses', 'tasks', 'user_app_settings', 'grade_history', 'classroom_improvements', 'classroom_improvement_scores',
-    'classroom_grade_extra', 'classroom_grade_extra_moves', 'student_portal_accounts', 'student_portal_snapshots'
+    'classroom_grade_extra', 'classroom_grade_extra_moves', 'student_portal_accounts', 'student_portal_snapshots',
+    'student_portal_permissions', 'student_portal_messages'
   ] loop
     if to_regclass(format('public.%I', v_t)) is null then continue; end if;
     execute format('drop policy if exists %I on public.%I', 'block_disabled_accounts', v_t);

@@ -22,7 +22,7 @@ const { createFailureLimiter, clientIp, escapeHtml } = survey;
 
 const COOKIE = 'sp';
 const SESSION_DAYS = 30;
-const BODY_MAX_BYTES = 4096;
+const BODY_MAX_BYTES = 16384; /* رسالة الطالب حتى 2000 حرف عربي مرمَّزة في النموذج (≈ 6 بايت للحرف) */
 const LOGIN_RE = /^[A-HJKMNP-Z2-9]{8}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SEM_NAMES = { 1: 'الفصل الأول', 2: 'الفصل الثاني', 3: 'الفصل الثالث' };
@@ -251,6 +251,10 @@ const CSS = ":root{--ink:#15445a;--muted:#51636d;--line:#dfe6ea;--soft:#f3f6f8;-
   + ".login{max-width:420px;margin:0 auto}.login .sec{padding:16px}.hint{font-size:.8rem;color:var(--muted);margin-top:6px}"
   + "details summary{cursor:pointer;font-weight:700;font-size:.9rem}.foot{text-align:center;font-size:.78rem;color:var(--muted);margin-top:18px}"
   + ".center{text-align:center;padding:12vh 16px 0}"
+  + ".chat{display:flex;flex-direction:column;gap:6px;max-height:60vh;overflow-y:auto;padding:2px}.bub{max-width:85%;border-radius:14px;padding:7px 11px;font-size:.9rem;white-space:pre-wrap;overflow-wrap:anywhere}"
+  + ".bub.s{align-self:flex-start;background:var(--ink);color:#fff;border-end-start-radius:4px}.bub.t{align-self:flex-end;background:var(--soft);border:1px solid var(--line);border-end-end-radius:4px}"
+  + ".bub small{display:block;font-size:.7rem;opacity:.75;margin-top:2px}"
+  + "textarea{width:100%;font:inherit;font-size:16px;border:1.5px solid #c2c1c1;border-radius:12px;padding:10px 12px;background:#fff;color:var(--ink);min-height:84px;resize:vertical}"
   + BAR_CSS + ".lift{margin-top:-30px;position:relative}"
   + "@media print{body{background:#fff}.nav,.acc,button{display:none!important}.sec{break-inside:avoid}.top,.chip,.bar i,th{-webkit-print-color-adjust:exact;print-color-adjust:exact}}";
 
@@ -299,6 +303,38 @@ function itemsHtml(list, rules){
   }).join('');
 }
 
+/* وقت الرسالة بتوقيت المدرسة: «2026-12-08 20:15» */
+function msgTime(iso){
+  const t = Date.parse(String(iso || ''));
+  if(!isFinite(t)) return '';
+  const d = new Date(t + 3 * 3600000); /* السعودية UTC+3 طوال العام (لا توقيت صيفي) */
+  return d.toISOString().slice(0, 16).replace('T', ' ');
+}
+
+/* صندوق الرسائل من portal_student_inbox ← { allowed, list } (حقول مسمّاة فقط، كل نص مهرَّب عند العرض) */
+function normalizeInbox(r){
+  const o = obj(r);
+  if(!o || o.status !== 'ok') return null;
+  const f = obj(o.features) || {};
+  const list = (Array.isArray(o.messages) ? o.messages : []).map(m => obj(m)).filter(m => m && (m.sender === 'student' || m.sender === 'teacher') && typeof m.body === 'string')
+    .slice(-50).map(m => ({ mine: m.sender === 'student', body: m.body.slice(0, 2000), at: msgTime(m.at) }));
+  return { allowed: f.messages === true, list };
+}
+
+/* قسم «رسائلي مع المعلم»: يظهر إن سمح المعلم بالرسائل أو بينهما رسائل سابقة */
+function chatHtml(inbox, draft){
+  if(!inbox || (!inbox.allowed && !inbox.list.length)) return '';
+  const list = inbox.list.length
+    ? `<div class="chat">${inbox.list.map(m => `<div class="bub ${m.mine ? 's' : 't'}">${escapeHtml(m.body)}<small>${m.mine ? 'أنت' : 'المعلم'}${m.at ? ' · ' + ltr(escapeHtml(m.at)) : ''}</small></div>`).join('')}</div>`
+    : '<p class="ev">لا رسائل بعد. اكتب لمعلمك سؤالك عن المادة أو أي أمر بينك وبينه.</p>';
+  const form = inbox.allowed
+    ? `<form method="post" action="/m"><input type="hidden" name="a" value="msg"><label for="t">رسالة لمعلمك</label>`
+      + `<textarea id="t" name="t" maxlength="2000" required>${escapeHtml(draft || '')}</textarea><button type="submit">إرسال</button></form>`
+      + '<div class="fn">يقرؤها معلمك وحده. اكتب باحترام، ولا ترسل أرقامًا أو كلمات مرور.</div>'
+    : '<div class="fn">الإرسال مغلق حاليًا من معلمك.</div>';
+  return list + form;
+}
+
 function buildStudentPage(data, nonce, meta){
   meta = meta || {};
   const d = data;
@@ -306,6 +342,9 @@ function buildStudentPage(data, nonce, meta){
   const nav = [];
   let body = '';
   const add = (id, title, html) => { nav.push([id, title]); body += sec(id, title, html); };
+
+  const chat = chatHtml(meta.inbox, meta.draft);
+  if(chat) add('chat', 'رسائلي مع المعلم', chat);
 
   const perf = d.items.filter(i => i.category === 'performance'), tests = d.items.filter(i => i.category === 'tests');
   if(d.items.length){
@@ -443,11 +482,11 @@ function sendPage(res, status, html, nonce, cookie){
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(html);
 }
-function redirect(res, cookie){
+function redirect(res, cookie, location){
   res.status(303);
   res.setHeader('Cache-Control', 'no-store, max-age=0');
   if(cookie) res.setHeader('Set-Cookie', cookie);
-  res.setHeader('Location', '/m');
+  res.setHeader('Location', location === '/m?ok=sent#chat' ? location : '/m');
   res.send('');
 }
 
@@ -462,9 +501,22 @@ const MSG = {
   changed: { ok: true, text: 'تغيّرت كلمة المرور، وخرجت أجهزتك الأخرى.' },
   oldBad: { text: 'كلمة المرور الحالية غير صحيحة.' },
   down: { text: 'الخدمة غير متاحة الآن. حاول لاحقًا.' },
+  sent: { ok: true, text: 'وصلت رسالتك لمعلمك.' },
+  msgBad: { text: 'اكتب رسالتك (حتى 2000 حرف).' },
+  msgOff: { text: 'الإرسال مغلق حاليًا من معلمك.' },
+  msgLimit: { text: 'أرسلت رسائل كثيرة. انتظر قليلًا ثم أرسل.' },
   card: { ok: true, text: 'رقم دخولك جاهز. اكتب الرمز الذي على بطاقتك أول مرة، أو كلمة مرورك.' },
   other: { text: 'هذا الجوال داخل بحساب طالب آخر. ادخل بحساب البطاقة، أو افتح الصفحة من جوالك.' }
 };
+
+/* ?ok=sent بعد إرسال رسالة (إعادة توجيه بعد POST، فلا يُعاد الإرسال بتحديث الصفحة) */
+function querySent(req){
+  let v = req.query && req.query.ok;
+  if(v === undefined){
+    try { v = new URL(String(req.url || ''), 'http://x').searchParams.get('ok'); } catch(e){ v = null; }
+  }
+  return v === 'sent';
+}
 
 /* رقم الدخول من رابط البطاقة (?u=) — يُقبل بشكله الصارم فقط، وإلا يُهمل بصمت */
 function queryLogin(req){
@@ -500,20 +552,28 @@ function createHandler(opts){
     const ip = clientIp(req);
 
     /* cardLogin: رقم دخول من رابط بطاقة QR (GET /m?u=…) — يملأ نموذج الدخول فقط، ولا يدخل به أحدًا */
-    const showStudent = async (msg, cookie, cardLogin) => {
+    const showStudent = async (msg, cookie, cardLogin, draft) => {
       let r;
       try { r = await loadSession(supabase, sess); } catch(e){ return sendPage(res, 503, buildLoginPage(nonce, MSG.down, cardLogin), nonce); }
       if(!r.ok) return sendPage(res, 200, buildLoginPage(nonce, r.why === 'stopped' ? MSG.stopped : null, cardLogin), nonce, clear);
       /* بطاقة طالب آخر على جوال داخل بحساب (أخوان بجوال واحد): نموذج دخول برقم البطاقة بدل صفحة صاحب الجلسة */
       if(cardLogin && r.account.login_id !== cardLogin) return sendPage(res, 200, buildLoginPage(nonce, MSG.other, cardLogin), nonce);
-      if(!r.data) return sendPage(res, 200, buildMessagePage('صفحتك جاهزة', 'لم ينشر معلمك درجاتك بعد. عُد لاحقًا.', nonce), nonce, cookie);
-      return sendPage(res, 200, buildStudentPage(r.data, nonce, { publishedAt: r.publishedAt, msg }), nonce, cookie);
+      /* الرسائل (المرحلة 2): فشلها أو غياب الدالة قبل تحديث القاعدة لا يمنع عرض الدرجات */
+      let inbox = null;
+      try {
+        const ib = await supabase.rpc('portal_student_inbox', { p_account: sess.account, p_sv: sess.sv });
+        inbox = ib && !ib.error ? normalizeInbox(ib.data) : null;
+      } catch(e){ inbox = null; }
+      const shown = inbox && (inbox.allowed || inbox.list.length);
+      if(!r.data && !shown) return sendPage(res, 200, buildMessagePage('صفحتك جاهزة', 'لم ينشر معلمك درجاتك بعد. عُد لاحقًا.', nonce), nonce, cookie);
+      const data = r.data || normalizePayload({ v: 1 });
+      return sendPage(res, 200, buildStudentPage(data, nonce, { publishedAt: r.publishedAt, msg, inbox, draft }), nonce, cookie);
     };
 
     if(method !== 'POST'){
       const cardLogin = queryLogin(req);
       if(!sess) return sendPage(res, 200, buildLoginPage(nonce, cardLogin ? MSG.card : null, cardLogin), nonce, readCookie(req, COOKIE) ? clear : null);
-      return showStudent(null, null, cardLogin);
+      return showStudent(querySent(req) ? MSG.sent : null, null, cardLogin);
     }
 
     let f;
@@ -522,6 +582,21 @@ function createHandler(opts){
     const act = f.a;
 
     if(act === 'logout') return sendPage(res, 200, buildLoginPage(nonce, MSG.out), nonce, clear);
+
+    if(act === 'msg'){
+      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      const text = typeof f.t === 'string' ? f.t.slice(0, 2100) : '';
+      if(!text.trim()) return showStudent(MSG.msgBad, null, '', text);
+      let r;
+      try { r = await supabase.rpc('portal_send_message', { p_account: sess.account, p_sv: sess.sv, p_body: text }); } catch(e){ r = { error: e }; }
+      if(r.error || !r.data) return showStudent(MSG.down, null, '', text);
+      const st = r.data.status;
+      if(st === 'ok') return redirect(res, null, '/m?ok=sent#chat');
+      if(st === 'gone') return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      if(st === 'off') return showStudent(MSG.msgOff, null, '', text);
+      if(st === 'limit') return showStudent(MSG.msgLimit, null, '', text);
+      return showStudent(MSG.msgBad, null, '', text);
+    }
 
     if(act === 'password'){
       if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
@@ -604,3 +679,5 @@ module.exports.normSecret = normSecret;
 module.exports.loadSession = loadSession;
 module.exports.LOGIN_RE = LOGIN_RE;
 module.exports.queryLogin = queryLogin;
+module.exports.normalizeInbox = normalizeInbox;
+module.exports.chatHtml = chatHtml;
