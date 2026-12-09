@@ -374,21 +374,10 @@ async function handleAuthSubmit(){
         showSignupReturnBar('new', email);
       }
     } else {
-      /* (3) التحقق من عدم تجاوز عدد المحاولات الفاشلة المسموح بها قبل أي محاولة دخول */
-      try{
-        const { data: allowed } = await sb.rpc('check_login_allowed', { p_email: email });
-        if(allowed === false){
-          showAuthMsg('محاولات دخول فاشلة كثيرة لهذا الحساب. الرجاء الانتظار 15 دقيقة قبل المحاولة مرة أخرى.', 'error');
-          btn.disabled = false;
-          return;
-        }
-      } catch(e){ /* لو تعذّر الفحص (مثلًا قبل تشغيل سكربت SQL)، نكمل بدون حظر */ }
-
+      /* لا يُستدعى عدّاد المحاولات (check_login_allowed/record_login_attempt) من هنا: الدالتان مسحوبتان من كل عميل عمدًا
+         (BACKLOG 2026-11-28)، فكان كل دخول يرسل طلبًا مرفوضًا (401) يملأ سجلات الإنتاج بلا أي حماية.
+         الحماية من التخمين: Turnstile + حدود Supabase Auth. الدالتان باقيتان في القاعدة كما هما. */
       const { data, error } = await sb.auth.signInWithPassword({ email, password, options: { captchaToken } });
-
-      /* تسجيل نتيجة المحاولة بصمت (نجاح أو فشل) — لا يؤثر على تجربة المستخدم */
-      try{ sb.rpc('record_login_attempt', { p_email: email, p_success: !error }); } catch(e){}
-
       if(error) throw error;
       onLoggedIn(data.user);
     }
