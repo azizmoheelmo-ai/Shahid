@@ -935,6 +935,7 @@ function hideAllMainViews(){
   document.getElementById('tasksView').style.display = 'none';
   document.getElementById('batchView').style.display = 'none';
   document.getElementById('inboxView').style.display = 'none';
+  document.getElementById('portalView').style.display = 'none';
 }
 /* المصدر الوحيد لتبويبات إدارة الصف: زر + لوحة. كل من يُخفي التبويبات أو
    يكتشف المفتوح منها يقرأ من هنا — قوائم مكررة نسيت تبويبًا جديدًا فظهر
@@ -1233,7 +1234,8 @@ function renderCrmStuHome(){
       <button type="button" class="btn btn-primary" onclick="openCrmStructure()">⚙ إضافة المراحل والشعب</button></div>` + crmArchivedListHtml(archived, query);
     return;
   }
-  let html = '';
+  /* مدخل «صفحات الطلاب» (app-61) متى كان هناك طلاب */
+  let html = crmStudents.length && typeof portalHubEntryHtml === 'function' ? portalHubEntryHtml() : '';
   crmGradeLevels.slice().sort(crmCompareGrades).forEach(g => {
     const secs = crmSectionsOfGrade(g.id);
     html += `<div class="crm-stu-gh">${escapeHtml(g.name)}</div>`;

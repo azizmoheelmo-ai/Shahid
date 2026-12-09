@@ -11,7 +11,7 @@
       مخزَّن مشفّرًا). الإصدار لطالب مفعَّل يُبطل كلمة مروره وجلساته (بتأكيد). البطاقات تُطبع أو تُرسل بواتساب.
    3) إيقاف صفحة طالب أو إعادتها (portal_set_disabled) — الإيقاف فوري.
    - كل استعلام بتصفية المعلم صراحةً (.eq('teacher_id', uid)). الأزرار تتعطل أثناء العملية.
-   - نافذة (showInfoModal) لا شاشة رئيسية؛ وأي نتيجة متأخرة بعد إغلاقها أو تبديل المستخدم تُهمل (spToken).
+   - تُعرض في شاشة «صفحات الطلاب» (app-61)؛ وأي نتيجة متأخرة بعد مغادرتها أو تبديل الشعبة أو المستخدم تُهمل (spToken).
    ============================================================ */
 
 const SP_PATH = '/m';
@@ -218,29 +218,22 @@ async function portalAutoPublish(){
   }
 }
 
-/* ============ النافذة ============ */
+/* ============ الشاشة (app-61) ============ */
 
-function spOpen(){ return !!spState && spState.token === spToken; }
+/* الشاشة ظاهرة وحالتها هي الأحدث (مغادرة الشاشة أو فتحها لشعبة أخرى تُهمل أي نتيجة متأخرة) */
+function spOpen(){ return !!spState && spState.token === spToken && (typeof phVisible !== 'function' || phVisible()); }
 
+/* المدخل القديم (قائمة ＋ في الكشف): الشاشة على الشعبة وتبويب الإعداد */
 async function openStudentPortal(sectionId){
   if(!currentUser || !sectionId) return;
-  spToken++;
-  spState = { token: spToken, sectionId, accounts: new Map(), snaps: new Map(), issued: new Map(), busy: false, publishing: false, error: false, loaded: false };
-  showInfoModal('<div id="spBody" style="text-align:right;"><div class="loading-state">جارِ التحميل...</div></div>', '480px');
-  const cancel = document.getElementById('confirmCancelBtn');
-  const tok = spToken;
-  if(cancel){
-    const onClose = () => { if(spState && spState.token === tok) spState = null; cancel.removeEventListener('click', onClose); };
-    cancel.addEventListener('click', onClose);
-  }
-  await spLoad();
+  return showPortalHub(sectionId, 'setup');
 }
 
 async function spLoad(){
   const st = spState;
-  if(!st) return;
+  if(!st || !currentUser) return;
   const uid = currentUser.id;
-  const ids = crmStudentsOfSection(st.sectionId).map(s => s.id);
+  const ids = phStudents(st).map(s => s.id);
   let error = null;
   const accounts = new Map(), snaps = new Map();
   try{
@@ -254,10 +247,11 @@ async function spLoad(){
       (s.data || []).forEach(r => snaps.set(r.student_id, r.published_at));
     }
   } catch(e){ error = e; }
-  /* الرسائل وإذن التفاعل (app-60): لا يرمي، ويُعلَم غيابه قبل تحديث القاعدة */
+  /* الإذن والرسائل والحلول (app-60/61): لا يرمي، ويُعلَم غيابه قبل تحديث القاعدة */
   const interact = typeof portalLoadInteract === 'function' ? await portalLoadInteract(uid, ids) : null;
+  const queue = typeof phLoadQueue === 'function' ? await phLoadQueue(uid, ids, st.sectionId) : null;
   if(spState !== st || !spOpen() || !currentUser || currentUser.id !== uid) return;
-  st.accounts = accounts; st.snaps = snaps; st.error = error; st.loaded = true; st.interact = interact;
+  st.accounts = accounts; st.snaps = snaps; st.error = error; st.loaded = true; st.interact = interact; st.queue = queue;
   spRender();
 }
 
@@ -265,10 +259,6 @@ function spMissing(e){
   const m = String((e && e.message) || '');
   return /student_portal|portal_issue_codes|portal_set_disabled/.test(m) && /does not exist|schema cache|could not find/i.test(m);
 }
-
-/* من لم يدخل بعد (بلا حساب، أو برمز لم يُستعمل أو انتهى) وليس موقوفًا: هؤلاء تُصدر لهم «بطاقات الدخول» رموزًا جديدة.
-   من فعّل حسابه لا يُمسّ (رمز جديد يُلغي كلمة مروره)، والموقوف لا يُعاد فتحه بالإصدار */
-function spNotYet(acc){ return !acc || (!acc.activated_at && !acc.disabled); }
 
 /* حالة الأقسام المطوية والصف المفتوح: النافذة تُعاد كتابتها بعد كل عملية، فتُحفظ هنا كي لا تنطوي */
 function spFold(key, title, sub, body){
@@ -279,81 +269,34 @@ function spFold(key, title, sub, body){
 function spSetFold(key, open){ const st = spState; if(!st) return; st.fold = st.fold || {}; st.fold[key] = !!open; }
 function spToggleRow(studentId){ const st = spState; if(!st) return; st.openRow = st.openRow === studentId ? null : studentId; st.confirmIssue = null; spRender(); }
 
-function spRender(){
-  const st = spState;
-  const box = document.getElementById('spBody');
-  if(!st || !box) return;
-  const nowMs = Date.now();
-  const students = crmStudentsOfSection(st.sectionId);
-  const notYet = students.filter(s => spNotYet(st.accounts.get(s.id)));
-  const active = students.filter(s => { const a = st.accounts.get(s.id); return a && a.activated_at && !a.disabled; }).length;
-  const stopped = students.filter(s => { const a = st.accounts.get(s.id); return a && a.disabled; }).length;
-  const lastPub = [...st.snaps.values()].sort().pop() || '';
-  const issued = students.filter(s => st.issued.has(s.id));
-  const cardable = students.filter(s => spCardable(st, s.id, true)).length;
-  const dis = st.busy || st.publishing || st.permBusy ? 'disabled' : '';
-  const prefs = gradeReportPrefsNow();
-  const subject = gradeReportSubject(prefs);
+function spRender(){ return phRender(); }
+
+/* صف طالب في تبويب «الطلاب»: مختصر، ويُفتح في مكانه لخياراته */
+function spStudentRowHtml(st, s, nowMs){
+  const acc = st.accounts.get(s.id);
+  const ps = portalStatusOf(acc, nowMs);
+  const iss = st.issued.get(s.id);
+  const sid = phId(s.id);
+  if(!sid) return '';
+  const open = st.openRow === s.id || !!iss;
   const it = st.interact && st.interact.ready ? st.interact : null;
-  const unreadOf = id => (it && it.unread.get(id)) || 0;
-  /* من ينتظر ردك أولًا، ثم ترتيب الشعبة */
-  const ordered = students.slice().sort((x, y) => (unreadOf(y.id) > 0) - (unreadOf(x.id) > 0));
-  const rows = ordered.map(s => {
-    const acc = st.accounts.get(s.id);
-    const ps = portalStatusOf(acc, nowMs);
-    const iss = st.issued.get(s.id);
-    const sid = escapeHtml(s.id);
-    const open = st.openRow === s.id || !!iss;
-    const n = unreadOf(s.id);
-    const head = `<button type="button" class="tlx-row" aria-expanded="${open}" onclick="spToggleRow('${sid}')"><span class="tlx-row-main"><b>${escapeHtml(s.full_name)}</b>${acc ? `<small dir="auto">رقم الدخول ${escapeHtml(portalLoginText(acc.login_id))}</small>` : ''}</span>${n ? `<span class="tlx-pill is-new">${escapeHtml(typeof piNewText === 'function' ? piNewText(n) : String(n))}</span>` : ''}<span class="tlx-pill ${ps.cls}">${escapeHtml(ps.label)}</span><span class="tlx-chev" aria-hidden="true">${open ? '⌄' : '‹'}</span></button>`;
-    if(!open) return head;
-    const sub = [acc && acc.last_login_at ? 'آخر دخول ' + spDate(acc.last_login_at) : '', st.snaps.has(s.id) ? '' : 'لم تُنشر صفحته بعد'].filter(Boolean).join(' · ');
-    const wa = iss ? waChatUrl(s.student_phone, portalWaText({ name: String(s.full_name || '').split(' ')[0], subject, url: portalCardUrl(iss.login), login: iss.login, code: iss.code })) : '';
-    return head + `<div class="tlx-ans sp-open">
-      ${sub ? `<small>${escapeHtml(sub)}</small>` : ''}
-      ${iss ? `<div class="tlx-link"><span dir="ltr">${escapeHtml(portalLoginText(iss.login))} · ${escapeHtml(iss.code)}</span></div>
-        <div class="tlx-btns">${wa ? `<a class="tlx-btn is-wa" href="${escapeHtml(wa)}" target="_blank" rel="noopener noreferrer">إرسال للطالب بواتساب</a>` : '<small>لا رقم جوال محفوظ للطالب — اطبع بطاقته</small>'}</div>` : ''}
-      <div class="tlx-btns sp-acts">
-        <button type="button" class="tlx-btn is-ghost${st.confirmIssue === s.id ? ' is-confirm' : ''}" ${dis} onclick="spIssueOne('${sid}')">${st.confirmIssue === s.id ? 'تأكيد: الرمز الجديد يُلغي كلمة مروره' : (acc ? (acc.activated_at ? 'رمز جديد (نسي كلمة مروره)' : 'رمز جديد') : 'إصدار رمز')}</button>
-        ${acc ? `<button type="button" class="tlx-btn is-ghost${acc.disabled ? '' : ' is-confirm'}" ${dis} onclick="spToggle('${sid}', ${acc.disabled ? 'false' : 'true'})">${acc.disabled ? 'إعادة فتح صفحته' : 'إيقاف صفحته'}</button>` : ''}
-      </div>
-      ${typeof portalStudentInteractHtml === 'function' ? portalStudentInteractHtml(st, s) : ''}
-    </div>`;
-  }).join('');
-  /* زر رئيسي واحد (DESIGN.md ق1): بطاقات الدخول — هي ما يحتاجه المعلم أولًا */
-  let main;
-  if(issued.length){
-    main = `<p class="tlx-note sp-gap">الرموز الجديدة تظهر الآن فقط: اطبع البطاقات قبل إغلاق النافذة.</p>
-      <button type="button" class="tlx-btn is-navy sp-main" ${dis} onclick="spPrintCards(true)">طباعة البطاقات (${cardable})</button>`;
-  } else if(notYet.length){
-    main = `<button type="button" id="spCardsBtn" class="tlx-btn is-navy sp-main${st.confirmAll ? ' is-confirm' : ''}" ${dis} onclick="spCardsAll()">${st.busy ? 'جارٍ تجهيز الرموز...' : st.confirmAll ? `تأكيد: رموز جديدة لـ${notYet.length} لم يدخلوا بعد` : `تجهيز وطباعة بطاقات الدخول (${notYet.length})`}</button>
-      <p class="sp-txt">${st.confirmAll ? 'تُلغى رموزهم القديمة غير المستعملة، ومن فعّل حسابه لا يتأثر. اضغط مرة ثانية للتأكيد.' : 'يصدر رمزًا جديدًا لكل من لم يدخل بعد، ثم يطبع بطاقات الشعبة كلها. من فعّل حسابه لا يتأثر.'}</p>`;
-  } else {
-    main = cardable ? `<button type="button" class="tlx-btn is-navy sp-main" ${dis} onclick="spPrintCards(true)">طباعة بطاقات الشعبة (${cardable})</button>
-      <p class="sp-txt">كل طلاب الشعبة فعّلوا صفحاتهم؛ البطاقة تُطبع بلا رمز ويدخل الطالب بكلمة مروره.</p>` : '';
-  }
-  const flagsSub = (() => {
-    if(!it || typeof portalResolveFlags !== 'function' || typeof PI_UI_FEATURES === 'undefined') return '';
-    const sec = crmSectionById(st.sectionId);
-    const f = portalResolveFlags(it.perms, { teacherId: currentUser.id, studentId: '', sectionId: st.sectionId, gradeId: sec && sec.grade_level_id });
-    const on = PI_UI_FEATURES.filter(([k]) => f[k]).map(x => x[2]);
-    return on.length ? 'مسموح للشعبة: ' + on.join('، ') : 'كل شيء ممنوع لهذه الشعبة';
-  })();
-  const perms = typeof portalInteractHtml === 'function' ? portalInteractHtml(st) : '';
-  box.innerHTML = `
-    <h3 style="margin:0 0 2px;font-size:15px;color:var(--navy);">صفحات الطلاب</h3>
-    <div class="crm-gs-sub">${escapeHtml(crmSectionLabel(st.sectionId))}</div>
-    ${st.error ? `<p class="tlx-note">${spMissing(st.error) ? 'الميزة تحتاج تحديث قاعدة البيانات أولًا (تواصل مع المسؤول).' : 'تعذّر التحميل — تحقق من الاتصال.'}</p>` : ''}
-    <div class="tlx-strip"><span>فعّل صفحته<b>${active}</b></span><span>لم يدخل بعد<b>${notYet.length}</b></span><span>موقوفة<b>${stopped}</b></span></div>
-    ${main}
-    <div class="tlx-btns sp-gap"><button type="button" id="spPublishBtn" class="tlx-btn is-ghost" ${dis} onclick="spPublish()">${st.publishing ? 'جارٍ النشر...' : 'نشر آخر الدرجات للطلاب'}</button></div>
-    <p class="sp-txt">${lastPub ? 'آخر نشر: ' + escapeHtml(spDate(lastPub)) + ' · ' : ''}تُنشر تلقائيًا أيضًا بعد قفل أي فترة.</p>
-    ${typeof portalInboxTopHtml === 'function' ? portalInboxTopHtml(st) : ''}
-    ${perms ? spFold('perm', 'ما يُسمح للطالب من صفحته', escapeHtml(flagsSub), perms) : ''}
-    ${spFold('info', 'ماذا يرى الطالب؟', '', `<p class="sp-txt">يدخل الطالب من <bdi dir="ltr">${escapeHtml(portalUrl())}</bdi> أو بمسح رمز بطاقته، ويرى آخر ما نشرته: درجاته بالبنود والاختبارات والمهام والواجبات والحضور والتشخيص والمتابعات والمواقف — عدا ملاحظاتك الخاصة.</p>
-      <p class="sp-txt">بطاقة من فعّل حسابه تُطبع بلا رمز: يدخل بكلمة مروره مرة، ثم تفتح صفحته مباشرة 30 يومًا.</p>`)}
-    <div class="tlx-sec">الطلاب (${students.length}) — اضغط اسم الطالب لخياراته</div>
-    <div class="tlx-box">${rows || '<div class="tlx-ans"><small>لا طلاب في هذه الشعبة.</small></div>'}</div>`;
+  const n = (it && it.unread.get(s.id)) || 0;
+  const dis = st.busy || st.publishing || st.permBusy ? 'disabled' : '';
+  const head = `<button type="button" class="tlx-row" aria-expanded="${open}" onclick="spToggleRow('${sid}')"><span class="tlx-row-main"><b>${escapeHtml(s.full_name)}</b>${acc ? `<small dir="auto">رقم الدخول ${escapeHtml(portalLoginText(acc.login_id))}</small>` : ''}</span>${n ? `<span class="tlx-pill is-new">${escapeHtml(piNewText(n))}</span>` : ''}<span class="tlx-pill ${ps.cls}">${escapeHtml(ps.label)}</span><span class="tlx-chev" aria-hidden="true">${open ? '⌄' : '‹'}</span></button>`;
+  if(!open) return head;
+  const sub = [acc && acc.last_login_at ? 'آخر دخول ' + spDate(acc.last_login_at) : '', acc && !st.snaps.has(s.id) ? 'لم تُنشر صفحته بعد' : ''].filter(Boolean).join(' · ');
+  const subject = gradeReportSubject(gradeReportPrefsNow());
+  const wa = iss ? waChatUrl(s.student_phone, portalWaText({ name: String(s.full_name || '').split(' ')[0], subject, url: portalCardUrl(iss.login), login: iss.login, code: iss.code })) : '';
+  return head + `<div class="tlx-ans sp-open">
+    ${sub ? `<small>${escapeHtml(sub)}</small>` : ''}
+    ${iss ? `<div class="tlx-link"><span dir="ltr">${escapeHtml(portalLoginText(iss.login))} · ${escapeHtml(iss.code)}</span></div>
+      <div class="tlx-btns">${wa ? `<a class="tlx-btn is-wa" href="${escapeHtml(wa)}" target="_blank" rel="noopener noreferrer">إرسال للطالب بواتساب</a>` : '<small>لا رقم جوال محفوظ للطالب — اطبع بطاقته</small>'}</div>` : ''}
+    ${typeof portalStudentInteractHtml === 'function' ? portalStudentInteractHtml(st, s) : ''}
+    <div class="tlx-btns sp-acts">
+      <button type="button" class="tlx-btn is-ghost${st.confirmIssue === s.id ? ' is-confirm' : ''}" ${dis} onclick="spIssueOne('${sid}')">${st.confirmIssue === s.id ? 'تأكيد: الرمز الجديد يُلغي كلمة مروره' : (acc ? (acc.activated_at ? 'رمز جديد (نسي كلمة مروره)' : 'رمز جديد') : 'إصدار رمز')}</button>
+      ${acc ? `<button type="button" class="tlx-btn is-ghost${acc.disabled ? '' : ' is-confirm'}" ${dis} onclick="spToggle('${sid}', ${acc.disabled ? 'false' : 'true'})">${acc.disabled ? 'إعادة فتح صفحته' : 'إيقاف صفحته'}</button>` : ''}
+    </div>
+  </div>`;
 }
 
 function spDate(iso){
@@ -382,7 +325,7 @@ async function spRun(flag, work){
 
 async function spPublish(){
   const st = spState;
-  if(!st) return;
+  if(!st || !st.sectionId) return;
   const n = await spRun('publishing', () => portalPublishSection(st.sectionId));
   if(n === null) return;
   showToast(n ? `نُشرت صفحات ${n} ${n === 1 ? 'طالب' : 'طلاب'} ✓` : 'لا طلاب في الشعبة', 'ok');
@@ -408,29 +351,40 @@ async function spIssue(ids){
 
 function spIssueMissing(){
   const st = spState;
-  if(!st) return;
+  if(!st || !st.sectionId) return;
   const nowMs = Date.now();
-  const ids = crmStudentsOfSection(st.sectionId).filter(s => { const k = portalStatusOf(st.accounts.get(s.id), nowMs).key; return k === 'none' || k === 'expired'; }).map(s => s.id);
-  return spIssue(ids);
+  return spIssue(crmStudentsOfSection(st.sectionId).filter(s => spNeedsCode(st.accounts.get(s.id), 'new', nowMs)).map(s => s.id));
 }
 
-/* الزر الرئيسي: رموز جديدة لكل من لم يدخل بعد (دفعات 100 — حد الدالة 200)، ثم طباعة بطاقات الشعبة كلها.
-   نقرة أولى = تأكيد (تُلغى رموزهم القديمة). قبل الإصدار تُقرأ الحسابات من القاعدة مباشرة: من فعّل حسابه
-   من جهاز آخر بعد فتح النافذة لا يُمسّ (رمز جديد كان سيلغي كلمة مروره)، ولا الموقوف. */
-async function spCardsAll(){
+/* من يُصدر له «بطاقات الدخول» رمزًا (دالة صرفة على الحساب كما قُرئ للتو):
+   'new'   = ليس بيده رمز صالح (لا حساب، أو رمز انتهى ولم يُستعمل) — آمن بلا تأكيد: لا يُلغي شيئًا يعمل؛
+   'unused'= بيده رمز صالح لم يستعمله — رمز جديد يُلغي بطاقته الموزّعة، فبتأكيد.
+   من فعّل حسابه لا يُمسّ أبدًا (رمز جديد يُلغي كلمة مروره)، ولا الموقوف. */
+function spNeedsCode(acc, kind, nowMs){
+  if(!acc) return kind === 'new';
+  if(acc.activated_at || acc.disabled) return false;
+  const expired = !!(acc.setup_expires_at && Date.parse(acc.setup_expires_at) <= nowMs);
+  return kind === 'new' ? expired : !expired;
+}
+
+/* رموز لمن يحتاجها (دفعات 100 — حد الدالة 200)، ثم طباعة بطاقاتهم وحدهم. قبل الإصدار تُقرأ الحسابات من القاعدة
+   مباشرة: من فعّل حسابه من جهاز آخر بعد فتح الشاشة لا يُمسّ. */
+async function spCardsAll(kind){
   const st = spState;
-  if(!st || st.busy || st.publishing || st.permBusy) return;
-  if(!st.confirmAll){ st.confirmAll = true; spRender(); return; }
-  st.confirmAll = false;
+  kind = kind === 'unused' ? 'unused' : 'new';
+  if(!st || !spOpen() || !st.sectionId || st.busy || st.publishing || st.permBusy) return;
+  if(kind === 'unused' && st.confirmAll !== 'unused'){ st.confirmAll = 'unused'; spRender(); return; }
+  st.confirmAll = null;
   const out = await spRun('busy', async uid => {
     const ids = crmStudentsOfSection(st.sectionId).map(s => s.id);
     const fresh = new Map();
     for(const part of chunkArray(ids, 100)){
-      const a = await sb.from('student_portal_accounts').select('student_id, activated_at, disabled').eq('teacher_id', uid).in('student_id', part);
+      const a = await sb.from('student_portal_accounts').select('student_id, activated_at, disabled, setup_expires_at').eq('teacher_id', uid).in('student_id', part);
       if(a.error) throw a.error;
       (a.data || []).forEach(r => fresh.set(r.student_id, r));
     }
-    const need = ids.filter(id => spNotYet(fresh.get(id)));
+    const nowMs = Date.now();
+    const need = ids.filter(id => spNeedsCode(fresh.get(id), kind, nowMs));
     let rows = [];
     for(const part of chunkArray(need, 100)){
       const { data, error } = await sb.rpc('portal_issue_codes', { p_student_ids: part });
@@ -441,12 +395,13 @@ async function spCardsAll(){
   });
   if(!out) return;
   out.rows.forEach(r => st.issued.set(r.student_id, { login: r.login_id, code: r.code, exp: r.expires_at }));
+  if(!out.rows.length){ showToast('لا أحد يحتاج رمزًا الآن', 'ok'); await spLoad(); return; }
   const unpublished = out.need.some(id => !st.snaps.has(id));
   await spLoad();
   if(spState !== st) return;
   showToast(`صدر ${out.rows.length} ${out.rows.length === 1 ? 'رمز' : 'رموز'} — تُفتح الطباعة الآن`, 'ok');
   if(unpublished) await spPublish();
-  if(spState === st && spOpen()) await spPrintCards(true);
+  if(spState === st && spOpen()) await spPrintCards('issued');
 }
 
 async function spIssueOne(studentId){
@@ -521,19 +476,21 @@ function portalCardsHtml(list, o){
   }).join('')}</div>`;
 }
 
-/* من تُطبع بطاقته: من صدر رمزه الآن (بالرمز)؛ ومع all أيضًا من فعّل حسابه وليس موقوفًا (بلا رمز: يدخل بكلمة مروره).
-   حساب لم يُفعَّل ولا رمز له الآن لا بطاقة له: رمزه القديم لا يُستعاد، فيحتاج «رمز جديد». */
-function spCardable(st, studentId, all){
-  if(st.issued.has(studentId)) return true;
-  const acc = all && st.accounts.get(studentId);
-  return !!(acc && acc.activated_at && !acc.disabled);
+/* من تُطبع بطاقته: 'issued' من صدر رمزه الآن (بالرمز)؛ 'active' من فعّل حسابه وليس موقوفًا (بلا رمز: يدخل بكلمة مروره)؛
+   'all' الاثنان. حساب لم يُفعَّل ولا رمز له الآن لا بطاقة له: رمزه القديم لا يُستعاد، فيحتاج «رمز جديد». */
+function spCardable(st, studentId, mode){
+  if(mode !== 'active' && st.issued.has(studentId)) return true;
+  if(mode === 'issued') return false;
+  const acc = st.accounts.get(studentId);
+  return !st.issued.has(studentId) && !!(acc && acc.activated_at && !acc.disabled);
 }
 
-async function spPrintCards(all){
+async function spPrintCards(mode){
   const st = spState;
   const area = document.getElementById('printArea');
-  if(!st || !area || st.printing) return;
-  const students = crmStudentsOfSection(st.sectionId).filter(s => spCardable(st, s.id, all));
+  if(mode === true) mode = 'all';
+  if(!st || !area || st.printing || !st.sectionId || !['issued', 'active', 'all'].includes(mode)) return;
+  const students = crmStudentsOfSection(st.sectionId).filter(s => spCardable(st, s.id, mode));
   if(!students.length) return;
   st.printing = true;
   try{ await ensureQrLib(); }
