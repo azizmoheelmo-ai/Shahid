@@ -366,7 +366,7 @@ test('رموز الدخول: نقرتان = إصدار واحد؛ ورمز جد�
   const log = [];
   const app = loadApp({ supabaseClient: portalClient(log), currentUser: { id: 'u1' } });
   runInAppContext(app, `showToast = () => {};
-    crmStudentsOfSection = () => [{ id: 'st1', full_name: 'أ', section_id: 'sec1' }];
+    crmStudentsOfSection = () => [{ id: 'st1', full_name: 'أ', section_id: 'sec1' }]; crmSectionById = id => ({ id, name: '1' });
     crmSectionLabel = () => 'ش'; portalPublishSection = async () => 1;`);
   await runInAppContext(app, `openStudentPortal('sec1')`);
   await runInAppContext(app, 'Promise.all([spIssueMissing(), spIssueMissing()])');
@@ -448,12 +448,32 @@ test('بطاقات QR: الرمز يحمل رابط رقم الدخول وحده
   assert.match(bare.portalCardsHtml([{ name: 'فهد', login: 'K7Q2X9M4', code: '1' }], { url: 'u' }), /K7Q2-X9M4/);
 });
 
-test('من تُطبع بطاقته: من صدر رمزه الآن؛ ومع «للجميع» المفعَّل غير الموقوف فقط', () => {
+test('من تُطبع بطاقته: «الجديدة» من صدر رمزه الآن فقط؛ «من فعّل» المفعَّل غير الموقوف بلا رمز جديد؛ «الكل» الاثنان', () => {
   const app = loadApp({});
-  const st = { issued: new Map([['a', {}]]), accounts: new Map([
-    ['b', { activated_at: 'x', disabled: false }], ['c', { activated_at: 'x', disabled: true }], ['d', { activated_at: null }]]) };
-  assert.deepEqual(['a', 'b', 'c', 'd', 'e'].filter(id => app.spCardable(st, id, false)), ['a']);
-  assert.deepEqual(['a', 'b', 'c', 'd', 'e'].filter(id => app.spCardable(st, id, true)), ['a', 'b']);
+  const st = { issued: new Map([['a', {}], ['f', {}]]), accounts: new Map([
+    ['b', { activated_at: 'x', disabled: false }], ['c', { activated_at: 'x', disabled: true }], ['d', { activated_at: null }], ['f', { activated_at: 'x', disabled: false }]]) };
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+  assert.deepEqual(ids.filter(id => app.spCardable(st, id, 'issued')), ['a', 'f']);
+  assert.deepEqual(ids.filter(id => app.spCardable(st, id, 'active')), ['b'], 'من صدر له رمز جديد لا تُطبع له بطاقة بلا رمز');
+  assert.deepEqual(ids.filter(id => app.spCardable(st, id, 'all')), ['a', 'b', 'f']);
+});
+
+test('spNeedsCode: «لا رمز له» = بلا حساب أو برمز انتهى؛ «لم يستعمل رمزه» = رمز صالح؛ والمفعَّل والموقوف لا يُمسّان أبدًا', () => {
+  const app = loadApp({});
+  const now = Date.parse('2026-12-09T10:00:00Z');
+  const past = '2026-12-01T00:00:00Z', fut = '2026-12-20T00:00:00Z';
+  const k = (acc, kind) => app.spNeedsCode(acc, kind, now);
+  assert.equal(k(undefined, 'new'), true);
+  assert.equal(k(undefined, 'unused'), false);
+  assert.equal(k({ setup_expires_at: past }, 'new'), true);
+  assert.equal(k({ setup_expires_at: past }, 'unused'), false);
+  assert.equal(k({ setup_expires_at: fut }, 'new'), false);
+  assert.equal(k({ setup_expires_at: fut }, 'unused'), true);
+  assert.equal(k({ setup_expires_at: null }, 'unused'), true);
+  for(const kind of ['new', 'unused']){
+    assert.equal(k({ activated_at: 'x', setup_expires_at: past }, kind), false, 'مفعَّل');
+    assert.equal(k({ disabled: true, setup_expires_at: past }, kind), false, 'موقوف');
+  }
 });
 
 /* «تجهيز وطباعة بطاقات الدخول» (2026-12-09): المعلم لم يستطع إصدار رموز لـ31 طالبًا «بانتظار أول دخول» — رموزهم القديمة
@@ -472,34 +492,38 @@ function cardsClient(log, accounts){
   return c;
 }
 
-test('بطاقات الدخول: نقرة تأكيد، ثم رموز لكل من لم يدخل (لا المفعَّل ولا الموقوف، بقراءة حديثة)، بدفعات 100، ثم الطباعة', async () => {
+test('بطاقات الدخول: «لمن لا رمز له» بلا تأكيد ولا يمسّ من بيده رمز صالح؛ «لمن لم يستعمل رمزه» بتأكيد وقراءة حديثة؛ دفعات 100؛ ثم طباعة الجديدة وحدها', async () => {
   const log = [];
   const ids = Array.from({ length: 150 }, (_, i) => 's' + i);
-  /* s0 مفعّل، s1 موقوف، s2 مفعّل من جهاز آخر بعد فتح النافذة (يظهر في القراءة الحديثة فقط) */
+  /* s0 مفعّل، s1 موقوف، s2..s9 بيدهم رمز صالح (s2 يفعّل من جهاز آخر بعد فتح الشاشة)، s10..s19 رمزهم انتهى، s20..s149 بلا حساب */
   let fresh = false;
-  const accounts = () => ids.slice(0, 120).map(id => ({ student_id: id, login_id: 'L' + id,
-    activated_at: id === 's0' || (fresh && id === 's2') ? '2026-12-01' : null, disabled: id === 's1' }));
+  const accounts = () => ids.slice(0, 20).map((id, i) => ({ student_id: id, login_id: 'L' + id,
+    activated_at: id === 's0' || (fresh && id === 's2') ? '2026-12-01' : null, disabled: id === 's1',
+    setup_expires_at: i >= 10 ? '2026-01-01T00:00:00Z' : '2099-01-01T00:00:00Z' }));
   const app = loadApp({ supabaseClient: cardsClient(log, accounts), currentUser: { id: 'u1' } });
   runInAppContext(app, `showToast = () => {};
-    crmStudentsOfSection = () => ${JSON.stringify(ids)}.map(id => ({ id, full_name: id, section_id: 'sec1' }));
-    crmSectionLabel = () => 'ش'; window.__pub = 0; window.__print = 0;
-    spPublish = async () => { window.__pub++; }; spPrintCards = async all => { if(all) window.__print++; };`);
+    crmStudentsOfSection = () => ${JSON.stringify(ids)}.map(id => ({ id, full_name: id, section_id: 'sec1' })); crmSectionById = id => ({ id, name: '1' });
+    crmSectionLabel = () => 'ش'; window.__pub = 0; window.__print = [];
+    spPublish = async () => { window.__pub++; }; spPrintCards = async mode => { window.__print.push(mode); };`);
   await runInAppContext(app, `openStudentPortal('sec1')`);
+  assert.equal(runInAppContext(app, 'spState.tab'), 'setup', 'من الكشف: تبويب الإعداد');
   const body = () => runInAppContext(app, `document.getElementById('spBody').innerHTML`);
-  assert.match(body(), /تجهيز وطباعة بطاقات الدخول \(148\)/, '150 − مفعّل − موقوف');
-  assert.match(body(), /لم يدخل بعد<b>148<\/b>/);
-  await runInAppContext(app, 'spCardsAll()');
-  assert.equal(log.filter(l => l.rpc).length, 0, 'النقرة الأولى تأكيد فقط');
-  assert.match(body(), /تأكيد: رموز جديدة لـ148 لم يدخلوا بعد/);
-  fresh = true;
-  await runInAppContext(app, 'Promise.all([spCardsAll(), spCardsAll()])');
-  const calls = log.filter(l => l.rpc === 'portal_issue_codes').map(l => l.args.p_student_ids);
-  assert.deepEqual(calls.map(c => c.length), [100, 47], 'دفعات ≤ 100، ونقرة مزدوجة = إصدار واحد');
-  const all = calls.flat();
-  for(const id of ['s0', 's1', 's2']) assert.ok(!all.includes(id), id + ' لا يُمسّ');
-  assert.ok(all.includes('s3') && all.includes('s149'), 'بانتظار الدخول ومن لا حساب له');
-  assert.equal(app.__print, 1, 'تُفتح الطباعة بعد الإصدار');
+  assert.match(body(), /تجهيز وطباعة بطاقات لمن لا رمز له \(140\)/, '130 بلا حساب + 10 انتهى رمزهم');
+  assert.match(body(), /لم يستعمل رمزه<b>8<\/b>/);
+  await runInAppContext(app, `Promise.all([spCardsAll('new'), spCardsAll('new')])`);
+  let calls = log.filter(l => l.rpc === 'portal_issue_codes').map(l => l.args.p_student_ids);
+  assert.deepEqual(calls.map(c => c.length), [100, 40], 'بلا تأكيد، دفعات ≤ 100، ونقرة مزدوجة = إصدار واحد');
+  for(let i = 0; i < 10; i++) assert.ok(!calls.flat().includes('s' + i), 's' + i + ' لا يُمسّ (مفعّل/موقوف/بيده رمز صالح)');
+  assert.deepEqual(JSON.parse(runInAppContext(app, 'JSON.stringify(window.__print)')), ['issued'], 'تُطبع البطاقات الجديدة وحدها');
   assert.equal(app.__pub, 1, 'من لم تُنشر صفحته تُنشر');
+  assert.match(body(), /طباعة البطاقات الجديدة \(140\)/);
+  log.length = 0;
+  await runInAppContext(app, `spCardsAll('unused')`);
+  assert.equal(log.filter(l => l.rpc).length, 0, 'النقرة الأولى تأكيد فقط');
+  assert.match(body(), /تأكيد: تُلغى رموز 8 وُزّعت/);
+  fresh = true;
+  await runInAppContext(app, `spCardsAll('unused')`);
+  calls = log.filter(l => l.rpc === 'portal_issue_codes').map(l => l.args.p_student_ids);
+  assert.deepEqual(calls.flat(), ['s3', 's4', 's5', 's6', 's7', 's8', 's9'], 's2 فعّل للتو فلا يُمسّ');
   log.filter(l => l.table === 'student_portal_accounts').forEach(l => assert.ok(l.filters.some(([c, v]) => c === 'teacher_id' && v === 'u1')));
-  assert.match(body(), /طباعة البطاقات \(149\)/, 'بعد الإصدار: زر إعادة الطباعة');
 });

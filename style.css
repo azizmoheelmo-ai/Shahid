@@ -3444,7 +3444,6 @@ select.tlx-inp{min-height:44px;}
 .sp-seg{margin-top:6px;}
 .sp-seg button{min-height:36px;font-size:12.5px;}
 .sp-int{display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap;}
-.sp-int .sp-chat{min-height:36px;margin-inline-start:auto;}
 .pi-chat{display:flex;flex-direction:column-reverse;gap:6px;max-height:46vh;overflow-y:auto;margin:10px 0;padding:2px;}
 .pi-bub{max-width:85%;border-radius:var(--ui-r-card);padding:7px 11px;font-size:13.5px;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere;}
 .pi-bub small{display:block;font-size:11px;opacity:.8;margin-top:2px;}
@@ -3458,3 +3457,21 @@ select.tlx-inp{min-height:44px;}
 .sp-open{border-bottom:1px solid var(--ui-divider);}
 .sp-gap{margin-top:8px;}
 .sp-acts{margin-top:6px;}
+
+/* ===== شاشة «صفحات الطلاب» (app-61، 4.08) ===== */
+.ph-wrap .tlx-btns > :only-child{grid-column:1/-1;}
+.ph-wrap{text-align:right;}
+.ph-secs{margin-top:4px;}
+.ph-secs .tlx-chip.is-confirm{border-color:var(--ui-danger);color:var(--ui-danger);}
+.ph-tabs{margin:10px 0 12px;}
+.ph-tabs button{padding:0 4px;}
+.ph-n{display:inline-block;min-width:18px;padding:0 5px;border-radius:var(--ui-r-pill);background:var(--gold);color:var(--ui-on-dark);font-size:11px;line-height:18px;}
+.ph-body{min-height:120px;}
+.ph-name{margin:4px 0 2px;font-size:16px;color:var(--navy);}
+.ph-entry{margin-bottom:12px;}
+.tlx-crumb.is-confirm{color:var(--ui-danger);}
+.sp-chat{margin-top:8px;}
+.ph-tabs button{white-space:nowrap;font-size:12.5px;}
+.ph-pills{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;}
+.ph-pills .tlx-pill{margin:0;}
+.tlx-btns.ph-col{grid-template-columns:1fr;}

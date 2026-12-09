@@ -111,7 +111,7 @@ function msgClient(log, data){
   return {
     from(table){
       const f = []; let op = 'select', values = null, opts = null;
-      const run = () => { log.push({ table, op, filters: f.slice(), values, opts }); const d = (op === 'select' || op === 'count') ? (data[table] || []).filter(r => f.every(([c, v]) => c.startsWith('in:') || r[c] === undefined || r[c] === v)) : null; return { data: d, error: null, count: d ? d.length : 0 }; };
+      const run = () => { log.push({ table, op, filters: f.slice(), values, opts }); const d = (op === 'select' || op === 'count') ? (data[table] || []).filter(r => f.every(([c, v]) => c.startsWith('in:') ? (r[c.slice(3)] === undefined || v.includes(r[c.slice(3)])) : (c.startsWith('is:') || r[c] === undefined || r[c] === v))) : null; return { data: d, error: null, count: d ? d.length : 0 }; };
       const api = {
         select(c, o){ if(o && o.head) op = 'count'; return api; }, order(){ return api; }, limit(){ return api; },
         eq(c, v){ f.push([c, v]); return api; }, in(c, v){ f.push(['in:' + c, v]); return api; }, is(c, v){ f.push(['is:' + c, v]); return api; },
@@ -158,8 +158,9 @@ test('المحادثة: قراءة مصفّاة بالمعلم والطالب، 
   const app = loadApp({ supabaseClient: msgClient(log, { student_portal_messages: [{ id: 'm1', student_id: ST1, sender: 'student', body: '<img src=x onerror=1>', created_at: '2026-12-01T08:00:00Z', read_at: null }] }), currentUser: { id: 'u1' } });
   setup(app);
   await runInAppContext(app, `openPortalThread('${ST1}', '${SEC}')`);
-  const rd = log.find(l => l.op === 'select');
+  const rd = log.find(l => l.op === 'select' && l.table === 'student_portal_messages' && l.filters.some(([c]) => c === 'student_id'));
   assert.deepEqual(rd.filters.slice(0, 2), [['teacher_id', 'u1'], ['student_id', ST1]]);
+  assert.equal(runInAppContext(app, `document.getElementById('portalView').style.display`), 'block', 'المحادثة داخل الشاشة لا في نافذة');
   const up = log.find(l => l.op === 'update');
   assert.deepEqual(JSON.parse(JSON.stringify(up.filters)), [['teacher_id', 'u1'], ['student_id', ST1], ['sender', 'student'], ['in:id', ['m1']]], 'المعروضة وحدها');
   const html = runInAppContext(app, `document.getElementById('piBody').innerHTML`);
@@ -177,7 +178,8 @@ test('سباق: فتح طالب آخر قبل وصول محادثة الأول �
   const log = [];
   const app = loadApp({ supabaseClient: msgClient(log, { __slow: ST1, student_portal_messages: [{ id: 'm1', student_id: ST1, sender: 'student', body: 'رسالة فهد', created_at: '2026-12-01T08:00:00Z', read_at: 'x' }] }), currentUser: { id: 'u1' } });
   setup(app);
-  runInAppContext(app, `piStartModal('${SEC}')`);
+  await runInAppContext(app, `showPortalHub('${SEC}', 'inbox')`);
+  runInAppContext(app, `piStart('${SEC}')`);
   const first = runInAppContext(app, `piShowThread('${ST1}')`);
   const second = runInAppContext(app, `piShowThread('${ST2}')`);
   await Promise.all([first, second]);
@@ -185,16 +187,44 @@ test('سباق: فتح طالب آخر قبل وصول محادثة الأول �
   assert.doesNotMatch(runInAppContext(app, `document.getElementById('piBody').innerHTML`), /رسالة فهد/);
 });
 
-test('شريط «رسائل جديدة»: عدّ مصفّى بالمعلم ورسائل الطالب غير المقروءة، ويختفي عند الصفر', async () => {
+test('شريط «اليوم»: يعدّ الرسائل غير المقروءة والحلول المنتظرة و«يريد الحديث» لطلاب الشاشة وحدهم (مصفّاة بالمعلم)، ويفتح الشاشة، ويختفي عند الصفر', async () => {
   const log = [];
-  const app = loadApp({ supabaseClient: msgClient(log, { student_portal_messages: [{ id: 'm1' }, { id: 'm2' }] }), currentUser: { id: 'u1' } });
+  /* m3 لطالب مؤرشف/بلا شعبة: الشاشة لا تعرضه، فلا يُعدّ (وإلا بقي الشريط بلا طريق لمسحه) */
+  const app = loadApp({ supabaseClient: msgClient(log, { student_portal_messages: [{ id: 'm1', student_id: ST1 }, { id: 'm2', student_id: ST2 }, { id: 'm3', student_id: 'old' }],
+    student_portal_homework_files: [{ id: 'f1', student_id: ST1 }], classroom_followups: [{ id: 'x1', student_id: ST2 }] }), currentUser: { id: 'u1' } });
+  setup(app);
   await runInAppContext(app, 'portalInboxBannerRefresh()');
-  const c = log.find(l => l.op === 'count');
-  assert.deepEqual(c.filters, [['teacher_id', 'u1'], ['sender', 'student'], ['is:read_at', null]]);
+  const counts = log.filter(l => l.op === 'count');
+  const ids = [['in:student_id', [ST1, ST2].sort()]];
+  const norm = l => JSON.parse(JSON.stringify(l.filters)).map(([c, v]) => [c, Array.isArray(v) ? v.slice().sort() : v]);
+  assert.deepEqual(norm(counts.find(l => l.table === 'student_portal_messages')), [['teacher_id', 'u1'], ['sender', 'student'], ['is:read_at', null]].concat(ids));
+  assert.deepEqual(norm(counts.find(l => l.table === 'student_portal_homework_files')), [['teacher_id', 'u1'], ['review_status', 'pending']].concat(ids));
+  assert.deepEqual(norm(counts.find(l => l.table === 'classroom_followups')), [['teacher_id', 'u1'], ['status', 'open'], ['is:group_id', null], ['agreement->>mode', 'portal'], ['agreement->>status', 'wants_talk']].concat(ids));
   const host = runInAppContext(app, `document.getElementById('spInboxBanner')`);
-  assert.match(host.innerHTML, /رسائل جديدة من طلابك/);
+  assert.match(host.innerHTML, /صفحات الطلاب: ينتظرك 4/);
+  assert.match(host.innerHTML, /رسالتان جديدتان، حل واجب للمراجعة، طالب يريد الحديث معك/);
+  assert.match(host.innerHTML, /onclick="showPortalHub\(null, 'inbox'\)"/);
   assert.equal(host.style.display, '');
+  const app2 = loadApp({ supabaseClient: msgClient([]), currentUser: { id: 'u1' } });
+  setup(app2);
+  await runInAppContext(app2, 'portalInboxBannerRefresh()');
+  assert.equal(runInAppContext(app2, `document.getElementById('spInboxBanner').style.display`), 'none');
   assert.match(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), /id="spInboxBanner"/);
+});
+
+test('الرجوع من المحادثة لا يضيّع ردًّا مكتوبًا لم يُرسل: يعود لطالبه وحده', async () => {
+  const app = loadApp({ supabaseClient: msgClient([]), currentUser: { id: 'u1' } });
+  setup(app);
+  await runInAppContext(app, `openPortalThread('${ST1}', '${SEC}')`);
+  /* الوهمي لا يبني عناصر من innerHTML: نضبط الحقل كما يرسمه piRender */
+  runInAppContext(app, `document.getElementById('piText').value = 'رد لم يُرسل'; document.getElementById('piText').dataset.sid = '${ST1}'`);
+  await runInAppContext(app, 'phBack()');
+  runInAppContext(app, `document.getElementById('piText').value = ''; document.getElementById('piText').dataset.sid = ''`);
+  await runInAppContext(app, `phOpenThread('${ST2}')`);
+  assert.doesNotMatch(runInAppContext(app, `document.getElementById('piBody').innerHTML`), /رد لم يُرسل/);
+  await runInAppContext(app, 'phBack()');
+  await runInAppContext(app, `phOpenThread('${ST1}')`);
+  assert.match(runInAppContext(app, `document.getElementById('piBody').innerHTML`), /رد لم يُرسل/);
 });
 
 /* ============ صفحة الطالب /m ============ */
@@ -320,16 +350,21 @@ test('الرد لا ينتقل لطالب آخر: نص كل محادثة لطا�
   assert.doesNotMatch(runInAppContext(app, `document.getElementById('piBody').innerHTML`), /رد خاص لفهد/);
 });
 
-test('الرموز الجديدة لا تضيع: فتح الرسائل معطَّل ما دامت في النافذة؛ والمعرّف غير UUID لا يدخل onclick', async () => {
+test('الرموز الجديدة لا تضيع: المحادثة تُفتح داخل الشاشة والرجوع يُبقي الرموز؛ والمعرّف غير UUID لا يدخل onclick', async () => {
   const log = [];
   const app = loadApp({ supabaseClient: msgClient(log), currentUser: { id: 'u1' } });
   setup(app);
   await runInAppContext(app, `openStudentPortal('${SEC}')`);
-  runInAppContext(app, `spState.issued.set('${ST1}', { login: 'K7Q2X9M4', code: '123456' }); spState.accounts.set('${ST1}', { student_id: '${ST1}' }); spRender();`);
+  runInAppContext(app, `spState.issued.set('${ST1}', { login: 'K7Q2X9M4', code: '123456' }); spState.accounts.set('${ST1}', { student_id: '${ST1}', login_id: 'K7Q2X9M4' }); phSetTab('students');`);
   const html = runInAppContext(app, `document.getElementById('spBody').innerHTML`);
-  assert.match(html, /<button type="button" class="tlx-row" disabled onclick="openPortalInbox/);
-  assert.match(html, /class="tlx-crumb sp-chat" disabled onclick="openPortalThread/);
-  assert.match(html, /تضيع الرموز/);
+  assert.match(html, new RegExp(`class="tlx-btn is-navy sp-main sp-chat"\\s+onclick="phOpenThread\\('${ST1}'\\)"`), 'المحادثة متاحة مع وجود رموز');
+  await runInAppContext(app, `phOpenThread('${ST1}')`);
+  assert.equal(runInAppContext(app, `document.getElementById('spBody').style.display`), 'none');
+  assert.equal(runInAppContext(app, `document.getElementById('piBody').style.display`), 'block');
+  await runInAppContext(app, 'phBack()');
+  assert.equal(runInAppContext(app, `spState.issued.get('${ST1}').code`), '123456', 'الرموز باقية بعد المحادثة');
+  assert.equal(runInAppContext(app, 'piState'), null);
+  assert.equal(runInAppContext(app, `document.getElementById('spBody').style.display`), 'block');
   assert.equal(runInAppContext(app, `piSeg('student', "x');alert(1);//", null, 'مثل', false)`), '');
 });
 
@@ -442,19 +477,20 @@ test('موافقة الطالب: النص من المكتبة برقم الخي�
   assert.equal(sb.log.filter(l => l.rpc).length, 0);
 });
 
-test('المعلم يتحكم في إذن الاتفاق كالرسائل: شريط لكل ميزة بكل مستوى، وصف الإذن بالميزة الصحيحة', async () => {
+test('إذن الاتفاق لطالب بعينه من «أذوناته»: شريط لكل ميزة، وصف الإذن بالميزة الصحيحة', async () => {
   const log = [];
   const app = loadApp({ supabaseClient: msgClient(log), currentUser: { id: 'u1' } });
   setup(app);
-  await runInAppContext(app, `openStudentPortal('${SEC}')`);
-  const html = runInAppContext(app, 'portalInteractHtml(spState)');
+  await runInAppContext(app, `openPortalThread('${ST1}', '${SEC}')`);
+  runInAppContext(app, `piSetTab('perm')`);
+  const html = runInAppContext(app, `document.getElementById('piBody').innerHTML`);
   assert.match(html, /الموافقة على اتفاق المتابعة/);
-  assert.equal((html.match(/'followup', /g) || []).length, 8, 'مسموح/ممنوع للكل، و3 خيارات للمرحلة والشعبة');
-  assert.match(html, /portalSetPerm\('section', '22222222-0000-4000-8000-000000000001', 'followup', null\)/);
+  assert.equal((html.match(/'followup', /g) || []).length, 3, 'مسموح/ممنوع/مثل الشعبة');
+  assert.match(html, new RegExp(`portalSetPerm\\('student', '${ST1}', 'followup', null\\)`));
   log.length = 0;
-  await runInAppContext(app, `portalSetPerm('section', '${SEC}', 'followup', true)`);
+  await runInAppContext(app, `portalSetPerm('student', '${ST1}', 'followup', true)`);
   const up = log.find(l => l.op === 'upsert').values;
-  assert.deepEqual([up.scope, up.scope_id, up.followup, up.messages], ['section', SEC, true, undefined], 'لا يمسّ إذن الرسائل');
+  assert.deepEqual([up.scope, up.scope_id, up.followup, up.messages], ['student', ST1, true, undefined], 'لا يمسّ إذن الرسائل');
   assert.equal(runInAppContext(app, `piSeg('student', '${ST1}', null, 'مثل', false, 'password_hash')`), '');
 });
 
@@ -577,6 +613,7 @@ test('المعلم: «قيّم نفسه» في سطر الطالب لهذا ال
   await runInAppContext(app, `openPortalThread('${ST1}', '${SEC}')`);
   const q = log.find(l => l.table === 'student_portal_self_assessments');
   assert.ok(q.filters.some(([c, v]) => c === 'teacher_id' && v === 'u1') && q.filters.some(([c, v]) => c === 'student_id' && v === ST1));
+  runInAppContext(app, `piSetTab('self')`);
   const html = runInAppContext(app, `document.getElementById('piBody').innerHTML`);
   assert.match(html, /تقييمه لنفسه/);
   assert.match(html, /التزام 3 من 4 · فهم 2\.3 من 4/);
@@ -588,7 +625,7 @@ test('المعلم: «قيّم نفسه» في سطر الطالب لهذا ال
 test('قراءة الأذونات في النافذة والمحادثة تجلب كل الميزات (لا يظهر إذن الاتفاق أو التقييم «مثل الأعلى» خطأً)', () => {
   const src = fs.readFileSync(path.join(root, 'app', 'app-60-student-messages.js'), 'utf8');
   const sels = src.match(/from\('student_portal_permissions'\)\.select\('[^']*'\)/g);
-  assert.ok(sels.length >= 4);
+  assert.ok(sels.length >= 3);
   sels.forEach(x => ['messages', 'self_assess', 'followup', 'homework'].forEach(f => assert.ok(x.includes(f), x + ' ← ' + f)));
 });
 
@@ -750,7 +787,8 @@ test('المعلم: «واجب للمراجعة» في سطر الطالب، و�
   log.length = 0;
   await runInAppContext(app, `openPortalThread('${ST1}', '${SEC}')`);
   const html = runInAppContext(app, `document.getElementById('piBody').innerHTML`);
-  assert.match(html, /واجباته المرفوعة/);
+  assert.equal(runInAppContext(app, 'piState.tab'), 'hw', 'حل ينتظر بلا رسالة جديدة: تُفتح على «واجباته»');
+  assert.match(html, /aria-selected="true" class="is-on" onclick="piSetTab\('hw'\)">واجباته <span class="ph-n">1<\/span>/);
   assert.match(html, /تمارين &lt;i&gt;/);
   assert.match(html, /بعد الموعد/);
   assert.doesNotMatch(html, /<b>n<\/b>/);
