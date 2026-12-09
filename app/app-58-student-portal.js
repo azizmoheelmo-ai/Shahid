@@ -233,6 +233,7 @@ async function spLoad(){
   const st = spState;
   if(!st || !currentUser) return;
   const uid = currentUser.id;
+  const seq = st.loadSeq = (st.loadSeq || 0) + 1; /* تحميلان متداخلان: الأحدث وحده يُرسم */
   const ids = phStudents(st).map(s => s.id);
   let error = null;
   const accounts = new Map(), snaps = new Map();
@@ -250,7 +251,7 @@ async function spLoad(){
   /* الإذن والرسائل والحلول (app-60/61): لا يرمي، ويُعلَم غيابه قبل تحديث القاعدة */
   const interact = typeof portalLoadInteract === 'function' ? await portalLoadInteract(uid, ids) : null;
   const queue = typeof phLoadQueue === 'function' ? await phLoadQueue(uid, ids, st.sectionId) : null;
-  if(spState !== st || !spOpen() || !currentUser || currentUser.id !== uid) return;
+  if(spState !== st || !spOpen() || !currentUser || currentUser.id !== uid || st.loadSeq !== seq) return;
   st.accounts = accounts; st.snaps = snaps; st.error = error; st.loaded = true; st.interact = interact; st.queue = queue;
   spRender();
 }
@@ -395,10 +396,12 @@ async function spCardsAll(kind){
   });
   if(!out) return;
   out.rows.forEach(r => st.issued.set(r.student_id, { login: r.login_id, code: r.code, exp: r.expires_at }));
+  if(spState !== st || !spOpen()) return; /* غادر الشاشة أثناء الإصدار: لا نشر ولا طباعة (الرموز تضيع كما نبّهت الشاشة) */
   if(!out.rows.length){ showToast('لا أحد يحتاج رمزًا الآن', 'ok'); await spLoad(); return; }
   const unpublished = out.need.some(id => !st.snaps.has(id));
   await spLoad();
   if(spState !== st) return;
+  if(spState !== st || !spOpen()) return;
   showToast(`صدر ${out.rows.length} ${out.rows.length === 1 ? 'رمز' : 'رموز'} — تُفتح الطباعة الآن`, 'ok');
   if(unpublished) await spPublish();
   if(spState === st && spOpen()) await spPrintCards('issued');
@@ -502,6 +505,7 @@ async function spPrintCards(mode){
     const iss = st.issued.get(s.id);
     return iss ? { name: s.full_name, login: iss.login, code: iss.code } : { name: s.full_name, login: st.accounts.get(s.id).login_id };
   }), { subject: gradeReportSubject(prefs), section: crmSectionLabel(st.sectionId), url: portalUrl() });
+  if(mode !== 'active') st.printedN = st.issued.size; /* طُبعت: لا تنبيه «لم تُطبع» بعدها */
   printCleanupNow();
   area.innerHTML = html;
   /* الرموز لا تبقى في الصفحة بعد الطباعة */

@@ -3459,7 +3459,7 @@ select.tlx-inp{min-height:44px;}
 .sp-acts{margin-top:6px;}
 
 /* ===== شاشة «صفحات الطلاب» (app-61، 4.08) ===== */
-.tlx-btns > :only-child{grid-column:1/-1;}
+.ph-wrap .tlx-btns > :only-child{grid-column:1/-1;}
 .ph-wrap{text-align:right;}
 .ph-secs{margin-top:4px;}
 .ph-secs .tlx-chip.is-confirm{border-color:var(--ui-danger);color:var(--ui-danger);}

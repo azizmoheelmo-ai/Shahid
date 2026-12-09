@@ -280,7 +280,8 @@ const PI_TABS = [['chat', 'المحادثة'], ['hw', 'واجباته'], ['self'
 function piStart(sectionId, tab){
   piToken++;
   piState = { token: piToken, sectionId: piId(sectionId) || null, view: 'thread', tab: PI_TABS.some(([k]) => k === tab) ? tab : null,
-    studentId: null, thread: [], perms: [], drafts: (piState && piState.drafts) || Object.create(null), busy: false, sending: false, permBusy: false, error: null, loaded: false };
+    studentId: null, thread: [], perms: [], hwDrafts: (typeof spState !== 'undefined' && spState && spState.piHwDrafts) || {},
+    drafts: (piState && piState.drafts) || (typeof spState !== 'undefined' && spState && spState.piDrafts) || Object.create(null), busy: false, sending: false, permBusy: false, error: null, loaded: false };
   if(typeof phShowPane === 'function') phShowPane('pi');
 }
 
@@ -541,11 +542,19 @@ async function portalInboxBannerRefresh(){
   if(!host || !currentUser) return;
   const uid = currentUser.id;
   const tok = ++piBannerToken;
-  const cnt = async q => { try{ const r = await q; return r && !r.error ? (r.count || 0) : 0; } catch(e){ return 0; } };
+  /* طلاب الشاشة نفسها (مربوطون بشعبة قائمة): ما لا تعرضه الشاشة لا يُعدّ، وإلا بقي العدد بلا طريق لمسحه */
+  const ids = typeof phStudents === 'function' ? phStudents(null).map(x => x.id) : [];
+  const cnt = async mk => {
+    let n = 0;
+    for(const part of chunkArray(ids, 100)){
+      try{ const r = await mk().in('student_id', part); n += r && !r.error ? (r.count || 0) : 0; } catch(e){ /* قبل تحديث القاعدة: صفر */ }
+    }
+    return n;
+  };
   const [msgs, hw, talk] = await Promise.all([
-    cnt(sb.from('student_portal_messages').select('id', { count: 'exact', head: true }).eq('teacher_id', uid).eq('sender', 'student').is('read_at', null)),
-    cnt(sb.from('student_portal_homework_files').select('id', { count: 'exact', head: true }).eq('teacher_id', uid).eq('review_status', 'pending')),
-    cnt(sb.from('classroom_followups').select('id', { count: 'exact', head: true }).eq('teacher_id', uid).eq('status', 'open')
+    cnt(() => sb.from('student_portal_messages').select('id', { count: 'exact', head: true }).eq('teacher_id', uid).eq('sender', 'student').is('read_at', null)),
+    cnt(() => sb.from('student_portal_homework_files').select('id', { count: 'exact', head: true }).eq('teacher_id', uid).eq('review_status', 'pending')),
+    cnt(() => sb.from('classroom_followups').select('id', { count: 'exact', head: true }).eq('teacher_id', uid).eq('status', 'open').is('group_id', null)
       .eq('agreement->>mode', 'portal').eq('agreement->>status', 'wants_talk'))
   ]);
   if(tok !== piBannerToken || !currentUser || currentUser.id !== uid) return;

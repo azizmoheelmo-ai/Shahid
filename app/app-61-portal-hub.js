@@ -80,9 +80,12 @@ function phShowPane(which){
 }
 
 /* الخروج لإدارة الصف بلا إعادة تحميل (بياناتها في الذاكرة) */
+/* رموز صدرت ولم تُطبع بعد (بعد الطباعة لا تنبيه) */
+function phUnprinted(st){ return !!st && !!st.issued && st.issued.size > (st.printedN || 0); }
+
 function phExit(){
   const st = spState;
-  if(st && st.issued && st.issued.size && !st.confirmExit){
+  if(phUnprinted(st) && !st.confirmExit){
     st.confirmExit = true; spRender();
     showToast('الرموز الجديدة لا تُستعاد بعد الخروج — اطبعها أولًا، أو اضغط «رجوع» مرة ثانية', 'error');
     return;
@@ -108,7 +111,7 @@ function phSetSection(sectionId){
   const sid = sectionId && crmSectionById(sectionId) ? sectionId : null;
   if(sid === st.sectionId) return;
   /* رموز صدرت ولم تُطبع تضيع بتبديل الشعبة: تأكيد بنقرة ثانية */
-  if(st.issued.size && st.confirmSwitch !== (sid || 'all')){
+  if(phUnprinted(st) && st.confirmSwitch !== (sid || 'all')){
     st.confirmSwitch = sid || 'all'; spRender();
     showToast('الرموز الجديدة لا تُستعاد — اطبعها أولًا، أو اضغط الشعبة مرة ثانية', 'error');
     return;
@@ -144,6 +147,13 @@ async function phLoadQueue(uid, ids, sectionId){
       msgs = r.data || [];
     }
     out.threads = portalThreads(msgs.filter(m => set.has(m.student_id)));
+  } catch(e){
+    out.ready = false;
+    out.missing = piMissing(e);
+    return out;
+  }
+  /* الحلول المرفوعة: قبل تحديث القاعدة (المرحلة ج) لا جدول — تبقى قائمتها فارغة ولا تُسقط الرسائل */
+  try{
     let files = [];
     for(const part of chunkArray(ids, 100)){
       const r = await sb.from('student_portal_homework_files').select('id, student_id, homework_id, object_path, mime, note, created_at, review_status, feedback')
@@ -163,8 +173,8 @@ async function phLoadQueue(uid, ids, sectionId){
     out.hwPending = withHw.filter(f => f.review_status === 'pending').reverse();
     out.hwDone = withHw.filter(f => f.review_status !== 'pending').slice(0, 20);
   } catch(e){
-    out.ready = false;
-    out.missing = piMissing(e);
+    out.hwPending = []; out.hwDone = [];
+    out.hwError = true;
   }
   return out;
 }
@@ -504,6 +514,8 @@ async function phOpenThread(studentId, tab){
 /* رجوع من المحادثة للتبويب نفسه (الرموز الصادرة باقية)، وإعادة العدّ (قرأ رسائل أو راجع حلولًا) */
 async function phBack(){
   const st = spState;
+  /* ما كُتب ولم يُرسل يبقى لطالبه إن عاد لمحادثته */
+  if(piState){ piKeepDraft(piState); if(st){ st.piDrafts = piState.drafts; st.piHwDrafts = piState.hwDrafts; } }
   piState = null;
   phShowPane('sp');
   if(st && spOpen()){ spRender(); await spLoad(); }
@@ -536,7 +548,7 @@ function phRender(){
     ${secs.length > 1 ? `<div class="tlx-chips tlx-scroll ph-secs">${chip(null, 'كل الشعب')}${secs.map(s => chip(s.id, phShortSection(s))).join('')}</div>`
       : `<div class="crm-gs-sub">${escapeHtml(st.sectionId ? crmSectionLabel(st.sectionId) : (secs[0] ? crmSectionLabel(secs[0].id) : ''))}</div>`}
     ${st.error ? `<p class="tlx-note">${spMissing(st.error) ? 'الميزة تحتاج تحديث قاعدة البيانات أولًا (تواصل مع المسؤول).' : 'تعذّر التحميل — تحقق من الاتصال.'}</p>` : ''}
-    ${st.issued.size && st.tab !== 'setup' ? `<p class="tlx-note">صدرت رموز جديدة لم تُطبع بعد — <button type="button" class="tlx-crumb" onclick="phSetTab('setup')">اطبعها من «الإعداد»</button></p>` : ''}
+    ${phUnprinted(st) && st.tab !== 'setup' ? `<p class="tlx-note">صدرت رموز جديدة لم تُطبع بعد — <button type="button" class="tlx-crumb" onclick="phSetTab('setup')">اطبعها من «الإعداد»</button></p>` : ''}
     ${tabs}
     <div class="ph-body">${body}</div>`;
 }

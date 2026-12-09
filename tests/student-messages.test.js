@@ -111,7 +111,7 @@ function msgClient(log, data){
   return {
     from(table){
       const f = []; let op = 'select', values = null, opts = null;
-      const run = () => { log.push({ table, op, filters: f.slice(), values, opts }); const d = (op === 'select' || op === 'count') ? (data[table] || []).filter(r => f.every(([c, v]) => c.startsWith('in:') || r[c] === undefined || r[c] === v)) : null; return { data: d, error: null, count: d ? d.length : 0 }; };
+      const run = () => { log.push({ table, op, filters: f.slice(), values, opts }); const d = (op === 'select' || op === 'count') ? (data[table] || []).filter(r => f.every(([c, v]) => c.startsWith('in:') ? (r[c.slice(3)] === undefined || v.includes(r[c.slice(3)])) : (c.startsWith('is:') || r[c] === undefined || r[c] === v))) : null; return { data: d, error: null, count: d ? d.length : 0 }; };
       const api = {
         select(c, o){ if(o && o.head) op = 'count'; return api; }, order(){ return api; }, limit(){ return api; },
         eq(c, v){ f.push([c, v]); return api; }, in(c, v){ f.push(['in:' + c, v]); return api; }, is(c, v){ f.push(['is:' + c, v]); return api; },
@@ -187,24 +187,44 @@ test('سباق: فتح طالب آخر قبل وصول محادثة الأول �
   assert.doesNotMatch(runInAppContext(app, `document.getElementById('piBody').innerHTML`), /رسالة فهد/);
 });
 
-test('شريط «اليوم»: يعدّ الرسائل غير المقروءة والحلول المنتظرة و«يريد الحديث» (كلها مصفّاة بالمعلم)، ويفتح الشاشة، ويختفي عند الصفر', async () => {
+test('شريط «اليوم»: يعدّ الرسائل غير المقروءة والحلول المنتظرة و«يريد الحديث» لطلاب الشاشة وحدهم (مصفّاة بالمعلم)، ويفتح الشاشة، ويختفي عند الصفر', async () => {
   const log = [];
-  const app = loadApp({ supabaseClient: msgClient(log, { student_portal_messages: [{ id: 'm1' }, { id: 'm2' }], student_portal_homework_files: [{ id: 'f1' }],
-    classroom_followups: [{ id: 'x1' }] }), currentUser: { id: 'u1' } });
+  /* m3 لطالب مؤرشف/بلا شعبة: الشاشة لا تعرضه، فلا يُعدّ (وإلا بقي الشريط بلا طريق لمسحه) */
+  const app = loadApp({ supabaseClient: msgClient(log, { student_portal_messages: [{ id: 'm1', student_id: ST1 }, { id: 'm2', student_id: ST2 }, { id: 'm3', student_id: 'old' }],
+    student_portal_homework_files: [{ id: 'f1', student_id: ST1 }], classroom_followups: [{ id: 'x1', student_id: ST2 }] }), currentUser: { id: 'u1' } });
+  setup(app);
   await runInAppContext(app, 'portalInboxBannerRefresh()');
   const counts = log.filter(l => l.op === 'count');
-  assert.deepEqual(counts.find(l => l.table === 'student_portal_messages').filters, [['teacher_id', 'u1'], ['sender', 'student'], ['is:read_at', null]]);
-  assert.deepEqual(counts.find(l => l.table === 'student_portal_homework_files').filters, [['teacher_id', 'u1'], ['review_status', 'pending']]);
-  assert.deepEqual(counts.find(l => l.table === 'classroom_followups').filters, [['teacher_id', 'u1'], ['status', 'open'], ['agreement->>mode', 'portal'], ['agreement->>status', 'wants_talk']]);
+  const ids = [['in:student_id', [ST1, ST2].sort()]];
+  const norm = l => JSON.parse(JSON.stringify(l.filters)).map(([c, v]) => [c, Array.isArray(v) ? v.slice().sort() : v]);
+  assert.deepEqual(norm(counts.find(l => l.table === 'student_portal_messages')), [['teacher_id', 'u1'], ['sender', 'student'], ['is:read_at', null]].concat(ids));
+  assert.deepEqual(norm(counts.find(l => l.table === 'student_portal_homework_files')), [['teacher_id', 'u1'], ['review_status', 'pending']].concat(ids));
+  assert.deepEqual(norm(counts.find(l => l.table === 'classroom_followups')), [['teacher_id', 'u1'], ['status', 'open'], ['is:group_id', null], ['agreement->>mode', 'portal'], ['agreement->>status', 'wants_talk']].concat(ids));
   const host = runInAppContext(app, `document.getElementById('spInboxBanner')`);
   assert.match(host.innerHTML, /صفحات الطلاب: ينتظرك 4/);
   assert.match(host.innerHTML, /رسالتان جديدتان، حل واجب للمراجعة، طالب يريد الحديث معك/);
   assert.match(host.innerHTML, /onclick="showPortalHub\(null, 'inbox'\)"/);
   assert.equal(host.style.display, '');
   const app2 = loadApp({ supabaseClient: msgClient([]), currentUser: { id: 'u1' } });
+  setup(app2);
   await runInAppContext(app2, 'portalInboxBannerRefresh()');
   assert.equal(runInAppContext(app2, `document.getElementById('spInboxBanner').style.display`), 'none');
   assert.match(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), /id="spInboxBanner"/);
+});
+
+test('الرجوع من المحادثة لا يضيّع ردًّا مكتوبًا لم يُرسل: يعود لطالبه وحده', async () => {
+  const app = loadApp({ supabaseClient: msgClient([]), currentUser: { id: 'u1' } });
+  setup(app);
+  await runInAppContext(app, `openPortalThread('${ST1}', '${SEC}')`);
+  /* الوهمي لا يبني عناصر من innerHTML: نضبط الحقل كما يرسمه piRender */
+  runInAppContext(app, `document.getElementById('piText').value = 'رد لم يُرسل'; document.getElementById('piText').dataset.sid = '${ST1}'`);
+  await runInAppContext(app, 'phBack()');
+  runInAppContext(app, `document.getElementById('piText').value = ''; document.getElementById('piText').dataset.sid = ''`);
+  await runInAppContext(app, `phOpenThread('${ST2}')`);
+  assert.doesNotMatch(runInAppContext(app, `document.getElementById('piBody').innerHTML`), /رد لم يُرسل/);
+  await runInAppContext(app, 'phBack()');
+  await runInAppContext(app, `phOpenThread('${ST1}')`);
+  assert.match(runInAppContext(app, `document.getElementById('piBody').innerHTML`), /رد لم يُرسل/);
 });
 
 /* ============ صفحة الطالب /m ============ */

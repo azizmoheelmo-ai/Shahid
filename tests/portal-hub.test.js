@@ -22,7 +22,7 @@ function hubClient(log, data){
         if(c.startsWith('is:')){ const k = c.slice(3); return r[k] === undefined || r[k] === v; }
         return r[c] === undefined || r[c] === v;
       });
-      const run = () => { log.push({ table, op, filters: f.slice(), values, opts }); const d = (op === 'select' || op === 'count') ? (data[table] || []).filter(match) : null; return { data: d, error: null, count: d ? d.length : 0 }; };
+      const run = () => { log.push({ table, op, filters: f.slice(), values, opts }); if(data.__err === table) return { data: null, error: { code: '42P01', message: 'relation does not exist' } }; const d = (op === 'select' || op === 'count') ? (data[table] || []).filter(match) : null; return { data: d, error: null, count: d ? d.length : 0 }; };
       const api = {
         select(c, o){ if(o && o.head) op = 'count'; return api; }, order(){ return api; }, limit(){ return api; },
         eq(c, v){ f.push([c, v]); return api; }, in(c, v){ f.push(['in:' + c, v]); return api; }, is(c, v){ f.push(['is:' + c, v]); return api; },
@@ -213,4 +213,14 @@ test('رموز صدرت ولم تُطبع: الخروج وتبديل الشعب�
   assert.equal(runInAppContext(app, 'spState.sectionId'), SEC, 'النقرة الأولى تنبيه');
   await runInAppContext(app, `phSetSection('${SEC2}')`);
   assert.equal(runInAppContext(app, 'spState.sectionId'), SEC2);
+});
+
+test('قبل تحديث القاعدة بجدول الحلول: الرسائل تظهر في الوارد، وقائمة الحلول فارغة', async () => {
+  const log = [];
+  const app = loadApp({ supabaseClient: hubClient(log, { __err: 'student_portal_homework_files',
+    student_portal_messages: [{ id: 'm1', student_id: ST1, sender: 'student', body: 'سؤال', created_at: '2026-12-08T08:00:00Z', read_at: null }] }), currentUser: { id: 'u1' } });
+  setup(app);
+  await runInAppContext(app, `showPortalHub('${SEC}', 'inbox')`);
+  assert.match(body(app), /يحتاجك الآن \(1\)/);
+  assert.match(body(app), /سؤال/);
 });
