@@ -455,3 +455,51 @@ test('من تُطبع بطاقته: من صدر رمزه الآن؛ ومع «ل�
   assert.deepEqual(['a', 'b', 'c', 'd', 'e'].filter(id => app.spCardable(st, id, false)), ['a']);
   assert.deepEqual(['a', 'b', 'c', 'd', 'e'].filter(id => app.spCardable(st, id, true)), ['a', 'b']);
 });
+
+/* «تجهيز وطباعة بطاقات الدخول» (2026-12-09): المعلم لم يستطع إصدار رموز لـ31 طالبًا «بانتظار أول دخول» — رموزهم القديمة
+   لا تُستعاد، و«رموز لمن لا حساب له» كان يتجاهلهم، و«طباعة للجميع» كان يتخطاهم. */
+function cardsClient(log, accounts){
+  const c = portalClient(log);
+  const from = c.from;
+  c.from = table => {
+    const api = from(table);
+    const then = api.then;
+    api.then = (a, b) => table === 'student_portal_accounts'
+      ? Promise.resolve(then((r) => r)).then(() => ({ data: accounts(), error: null })).then(a, b)
+      : then(a, b);
+    return api;
+  };
+  return c;
+}
+
+test('بطاقات الدخول: نقرة تأكيد، ثم رموز لكل من لم يدخل (لا المفعَّل ولا الموقوف، بقراءة حديثة)، بدفعات 100، ثم الطباعة', async () => {
+  const log = [];
+  const ids = Array.from({ length: 150 }, (_, i) => 's' + i);
+  /* s0 مفعّل، s1 موقوف، s2 مفعّل من جهاز آخر بعد فتح النافذة (يظهر في القراءة الحديثة فقط) */
+  let fresh = false;
+  const accounts = () => ids.slice(0, 120).map(id => ({ student_id: id, login_id: 'L' + id,
+    activated_at: id === 's0' || (fresh && id === 's2') ? '2026-12-01' : null, disabled: id === 's1' }));
+  const app = loadApp({ supabaseClient: cardsClient(log, accounts), currentUser: { id: 'u1' } });
+  runInAppContext(app, `showToast = () => {};
+    crmStudentsOfSection = () => ${JSON.stringify(ids)}.map(id => ({ id, full_name: id, section_id: 'sec1' }));
+    crmSectionLabel = () => 'ش'; window.__pub = 0; window.__print = 0;
+    spPublish = async () => { window.__pub++; }; spPrintCards = async all => { if(all) window.__print++; };`);
+  await runInAppContext(app, `openStudentPortal('sec1')`);
+  const body = () => runInAppContext(app, `document.getElementById('spBody').innerHTML`);
+  assert.match(body(), /تجهيز وطباعة بطاقات الدخول \(148\)/, '150 − مفعّل − موقوف');
+  assert.match(body(), /لم يدخل بعد<b>148<\/b>/);
+  await runInAppContext(app, 'spCardsAll()');
+  assert.equal(log.filter(l => l.rpc).length, 0, 'النقرة الأولى تأكيد فقط');
+  assert.match(body(), /تأكيد: رموز جديدة لـ148 لم يدخلوا بعد/);
+  fresh = true;
+  await runInAppContext(app, 'Promise.all([spCardsAll(), spCardsAll()])');
+  const calls = log.filter(l => l.rpc === 'portal_issue_codes').map(l => l.args.p_student_ids);
+  assert.deepEqual(calls.map(c => c.length), [100, 47], 'دفعات ≤ 100، ونقرة مزدوجة = إصدار واحد');
+  const all = calls.flat();
+  for(const id of ['s0', 's1', 's2']) assert.ok(!all.includes(id), id + ' لا يُمسّ');
+  assert.ok(all.includes('s3') && all.includes('s149'), 'بانتظار الدخول ومن لا حساب له');
+  assert.equal(app.__print, 1, 'تُفتح الطباعة بعد الإصدار');
+  assert.equal(app.__pub, 1, 'من لم تُنشر صفحته تُنشر');
+  log.filter(l => l.table === 'student_portal_accounts').forEach(l => assert.ok(l.filters.some(([c, v]) => c === 'teacher_id' && v === 'u1')));
+  assert.match(body(), /طباعة البطاقات \(149\)/, 'بعد الإصدار: زر إعادة الطباعة');
+});

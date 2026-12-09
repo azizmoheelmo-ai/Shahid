@@ -3452,5 +3452,9 @@ select.tlx-inp{min-height:44px;}
 .pi-bub.is-me{align-self:flex-end;background:var(--ui-icon-bg);color:var(--ink);border-end-end-radius:4px;}
 .pi-inp{min-height:84px;resize:vertical;}
 .sp-main{width:100%;margin-top:12px;}
+.sp-main.is-confirm{background:var(--ui-danger);border-color:var(--ui-danger);}
+.sp-fold{border:1px solid var(--ui-divider);border-radius:12px;padding:10px 12px;background:var(--card);}
+.sp-fold-b{margin-top:8px;}
+.sp-open{border-bottom:1px solid var(--ui-divider);}
 .sp-gap{margin-top:8px;}
 .sp-acts{margin-top:6px;}
