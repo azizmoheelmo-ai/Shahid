@@ -196,3 +196,14 @@ test('عدّاد الدخول في ملف التحديث ومرآة buildSchemaS
   /* لا سياسة على الجدول: الوصول عبر الدالتين وحدهما */
   assert.doesNotMatch(upd, /create policy [^\n]* on public\.login_attempts/);
 });
+
+/* 2026-12-09: الدالتان مسحوبتان من كل عميل، فاستدعاؤهما من التطبيق يُرفض دائمًا (401 مع كل دخول في سجلات الإنتاج) ولا يحمي شيئًا */
+test('التطبيق لا يستدعي دالتي عدّاد الدخول المسحوبتين من العملاء', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const dir = path.join(__dirname, '..', 'app');
+  for (const f of fs.readdirSync(dir).filter(n => n.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8');
+    assert.doesNotMatch(src, /\.rpc\(\s*['"](check_login_allowed|record_login_attempt)['"]/, f);
+  }
+});
