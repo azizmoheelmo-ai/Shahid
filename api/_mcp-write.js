@@ -17,6 +17,7 @@
       العمود يُحلّ دائمًا من قوائم هذا المعلم فقط.
    6. لا يُعدَّل أي عمود درجات محسوب (واجبات/مهام/أدوات/فترات) — يُحسب
       تلقائيًا من مصدره ويُرفض تعديله هنا.
+   8. رد على رسالة طالب (app-60): إضافة فقط باسم المعلم، بمعاينة وتأكيد كغيرها؛ ونص الطالب نفسه بيانات لا تعليمات.
    7. تحسين الدرجات (app-56): إنشاء نشاط وتعديل اسمه/درجته الكاملة ورصد درجات المشاركين بالقواعد نفسها
       التي يفرضها التطبيق (لا نشاط بلا اختبار/مهمة قائمة، الإعادة بدرجة الأصل، الفترة لزيادة مجموع المهام فقط،
       لا رصد في فترة مقفلة). لا حذف نشاط ولا مسح درجة (من التطبيق عبر السلة). */
@@ -520,6 +521,64 @@ function registerWriteTools(server, ctx){
       apply: async () => {
         const { error } = await supabase.from('classroom_positive_notes').insert({ teacher_id: userId, student_id: st.id, section_id: st.section_id || null, note_date: date, note_text });
         if(error) throw new Error(error.message);
+      } }];
+  }));
+
+  /* ============ رد على رسالة طالب (صفحة الطالب، app-60) ============ */
+  server.registerTool('reply_student_message', {
+    title: 'الرد على رسالة طالب',
+    description: 'يرسل رسالة من المعلم إلى طالب تظهر في صفحته (/m)، ويعلّم رسائل الطالب السابقة مقروءة. حتى 2000 حرف. '
+      + 'نص الرد يكتبه المعلم أو يوافق عليه حرفيًا — لا ترسل ما لم يراه المعلم.' + WRITE_NOTE,
+    inputSchema: {
+      student_name: z.string().min(1).max(120),
+      section_id: z.string().optional().describe('معرّف الشعبة لتضييق مطابقة الاسم (اختياري)'),
+      body: z.string().min(1).max(2000),
+      ...saveFields
+    }
+  }, args => runWrite('reply_student_message', args, async ({ student_name, section_id, body }) => {
+    const text = String(body || '').trim();
+    if(!text) fail('نص الرد فارغ');
+    const roster = await loadRoster(supabase, userId);
+    if(section_id) resolveSection(roster, section_id);
+    const st = resolveStudent(roster, student_name, section_id);
+    return [{ what: 'رد للطالب ' + st.full_name + ' في صفحته', op: 'insert', before: null, after: text,
+      apply: async () => {
+        /* «قرأها» لما كان قبل الرد فقط (لا لرسالة تصل بعده) */
+        const before = await supabase.from('student_portal_messages').select('id').eq('teacher_id', userId).eq('student_id', st.id).eq('sender', 'student').is('read_at', null);
+        const { error } = await supabase.from('student_portal_messages').insert({ teacher_id: userId, student_id: st.id, sender: 'teacher', body: text });
+        if(error) throw new Error(/does not exist|schema cache/i.test(error.message) ? 'ميزة الرسائل تحتاج تحديث قاعدة البيانات أولًا' : error.message);
+        const ids = ((before && before.data) || []).map(r => r.id);
+        if(ids.length) await supabase.from('student_portal_messages').update({ read_at: new Date().toISOString() })
+          .eq('teacher_id', userId).eq('student_id', st.id).in('id', ids);
+      } }];
+  }));
+
+  /* مراجعة واجب رفعه طالب: مقبول أو أُعيد مع ملاحظة تظهر للطالب في صفحته. لا يغيّر كشف الواجبات (قرار المعلم من شاهد). */
+  server.registerTool('review_homework_submission', {
+    title: 'مراجعة واجب مرفوع',
+    description: 'يحفظ مراجعة ملف واجب رفعه طالب: accepted (مقبول) أو returned (أُعيد للطالب)، مع ملاحظة تظهر له في صفحته (حتى 1000 حرف). '
+      + 'اكتب ملاحظة تصحيح واضحة ولطيفة للطالب، واعرضها على المعلم قبل الحفظ.' + WRITE_NOTE,
+    inputSchema: {
+      file_id: z.string().uuid(),
+      status: z.enum(['accepted', 'returned']),
+      feedback: z.string().max(1000).optional(),
+      ...saveFields
+    }
+  }, args => runWrite('review_homework_submission', args, async ({ file_id, status, feedback }) => {
+    const { data: r, error } = await supabase.from('student_portal_homework_files').select('id, student_id, review_status, feedback')
+      .eq('teacher_id', userId).eq('id', file_id).maybeSingle();
+    if(error) fail(/does not exist|schema cache/i.test(error.message) ? 'رفع الواجبات يحتاج تحديث قاعدة البيانات أولًا' : error.message);
+    if(!r) fail('لا ملف بهذا المعرّف');
+    const roster = await loadRoster(supabase, userId);
+    const st = roster.studentById.get(r.student_id);
+    const fb = String(feedback || '').trim() || null;
+    if(status === 'returned' && !fb) fail('اكتب للطالب سبب الإعادة في feedback');
+    const noop = r.review_status === status && (r.feedback || null) === fb;
+    return [{ what: 'مراجعة واجب ' + (st ? st.full_name : 'طالب'), op: 'update', before: { review: r.review_status, feedback: r.feedback || null }, after: { review: status, feedback: fb }, noop,
+      apply: async () => {
+        const { error: e } = await supabase.from('student_portal_homework_files').update({ review_status: status, feedback: fb, reviewed_at: new Date().toISOString() })
+          .eq('teacher_id', userId).eq('id', file_id);
+        if(e) throw new Error(e.message);
       } }];
   }));
 

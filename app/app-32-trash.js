@@ -91,13 +91,16 @@ async function trashCaptureStudent(studentId, ownerId){
   const stu = await trashRows('classroom_students', [['eq', 'id', studentId], ['eq', 'teacher_id', ownerId]]);
   if(!stu.length) return null;
   const f = [['eq', 'student_id', studentId], ['eq', 'teacher_id', ownerId]];
-  const [incidents, cases, attendance, positives, privates, followups, grades, periods, homework, tasks, marks, rubricMarks, rubricNotes, improveScores, extras, extraMoves] = await Promise.all([
+  const [incidents, cases, attendance, positives, privates, followups, grades, periods, homework, tasks, marks, rubricMarks, rubricNotes, improveScores, extras, extraMoves, portalMsgs, portalSelf, portalHw] = await Promise.all([
     trashRows('classroom_incidents', f), trashRows('academic_cases', f), trashRows('classroom_attendance', f),
     trashRows('classroom_positive_notes', f), trashRows('classroom_private_notes', f), trashRows('classroom_followups', f),
     trashRows('classroom_grade_scores', f), trashRows('classroom_grade_period_scores', f), trashRows('classroom_homework_status', f),
     trashRows('classroom_task_students', f), trashRows('classroom_tool_marks', f), trashRowsRubric('classroom_rubric_marks', f), trashRowsRubric('classroom_rubric_notes', f),
     trashRowsRubric('classroom_improvement_scores', f),
-    trashRowsRubric('classroom_grade_extra', f), trashRowsRubric('classroom_grade_extra_moves', f)
+    trashRowsRubric('classroom_grade_extra', f), trashRowsRubric('classroom_grade_extra_moves', f),
+    trashRowsRubric('student_portal_messages', f), /* رسائله مع معلمه (app-60): تُسترجع معه */
+    trashRowsRubric('student_portal_self_assessments', f), /* تقييمه لنفسه (app-60) */
+    trashRowsRubric('student_portal_homework_files', f) /* سجل ملفات واجباته (الملفات تبقى في التخزين مدة السلة) */
   ]);
   const actions = followups.length ? await trashRows('classroom_followup_actions', [['eq', 'teacher_id', ownerId], ['in', 'followup_id', trashIds(followups)]]) : [];
   return {
@@ -111,7 +114,9 @@ async function trashCaptureStudent(studentId, ownerId){
       { t: 'classroom_task_students', rows: tasks }, { t: 'classroom_tool_marks', rows: marks },
       { t: 'classroom_rubric_marks', rows: rubricMarks }, { t: 'classroom_rubric_notes', rows: rubricNotes },
       { t: 'classroom_improvement_scores', rows: improveScores },
-      { t: 'classroom_grade_extra', rows: extras }, { t: 'classroom_grade_extra_moves', rows: extraMoves }
+      { t: 'classroom_grade_extra', rows: extras }, { t: 'classroom_grade_extra_moves', rows: extraMoves },
+      { t: 'student_portal_messages', rows: portalMsgs }, { t: 'student_portal_self_assessments', rows: portalSelf },
+      { t: 'student_portal_homework_files', rows: portalHw }
     ]
   };
 }
@@ -257,8 +262,10 @@ async function trashCaptureHomework(hwId, ownerId){
   const hw = await trashRows('classroom_homework', [['eq', 'id', hwId], ['eq', 'teacher_id', ownerId]]);
   if(!hw.length) return null;
   const st = await trashRows('classroom_homework_status', [['eq', 'teacher_id', ownerId], ['eq', 'homework_id', hwId]]);
+  /* ما رفعه الطلاب لهذا الواجب من صفحاتهم (app-60): يُسترجع معه */
+  const files = await trashRowsRubric('student_portal_homework_files', [['eq', 'teacher_id', ownerId], ['eq', 'homework_id', hwId]]);
   return { kind: 'homework', label: hw[0].title || 'واجب', ownerId, meta: { sectionId: hw[0].section_id },
-    tables: [{ t: 'classroom_homework', rows: hw }, { t: 'classroom_homework_status', rows: st }] };
+    tables: [{ t: 'classroom_homework', rows: hw }, { t: 'classroom_homework_status', rows: st }, { t: 'student_portal_homework_files', rows: files }] };
 }
 
 async function trashCaptureLesson(lessonId, ownerId){

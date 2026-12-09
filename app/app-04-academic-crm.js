@@ -963,7 +963,7 @@ function switchCrmTab(tab){
     document.getElementById(btnId).className = 'btn crm-tab-btn ' + (k === tab ? 'btn-primary' : 'btn-outline');
     document.getElementById(paneId).style.display = k === tab ? 'block' : 'none';
   });
-  if(tab === 'today') renderCrmToday();
+  if(tab === 'today'){ renderCrmToday(); if(typeof portalInboxBannerRefresh === 'function') portalInboxBannerRefresh(); }
   if(tab === 'followups') renderCrmFollowups();
   if(tab === 'grades'){
     if(typeof resetCrmGradeStudent === 'function') resetCrmGradeStudent(); /* العودة للتبويب = قائمة الطلاب */

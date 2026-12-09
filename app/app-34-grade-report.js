@@ -52,6 +52,12 @@ const REPORT_DX_KEY = 'shahid_report_dx';
 function reportDxOn(){ try{ return localStorage.getItem(REPORT_DX_KEY) !== 'without'; } catch(e){ return true; } }
 function setReportDx(on){ try{ localStorage.setItem(REPORT_DX_KEY, on ? 'with' : 'without'); } catch(e){ /* بلا حفظ */ } }
 
+/* خيار «مع ما أرسله الطالب من صفحته» (المرحلة 2-د): تفضيل الجهاز، الأصل بدونه — قرار المعلم وحده،
+   ويخص النسخة التحليلية فقط (تقييمه لنفسه، اتفاقه على المتابعة، حلول الواجبات المرفوعة؛ لا الرسائل أبدًا) */
+const REPORT_PORTAL_KEY = 'shahid_report_portal';
+function reportPortalOn(){ try{ return localStorage.getItem(REPORT_PORTAL_KEY) === 'with'; } catch(e){ return false; } }
+function setReportPortal(on){ try{ localStorage.setItem(REPORT_PORTAL_KEY, on ? 'with' : 'without'); } catch(e){ /* بلا حفظ */ } }
+
 function gradeReportPrefsNow(){
   return normalizeReportPrefs(typeof appFeatures !== 'undefined' && appFeatures && appFeatures.reportPrefs) || gradeReportDefaultCopy();
 }
@@ -261,8 +267,10 @@ async function exportCrmAllStudentReports(btn, to, ids, scopeLabel, version){
   await gradeReportRun(btn, async () => {
     /* تقرير الطالب الجديد (app-36، نسخة الدرجات): بنفس كشف الشعبة المحمَّل فلا استعلام إضافي لكل طالب */
     const pages = [];
+    /* ما أرسله الطلاب من صفحاتهم (بخيار المعلم): تحميل واحد للدفعة كلها بدل استعلامات لكل طالب */
+    const portalPre = analytic && reportPortalOn() ? await srPortalFetch(list.map(st => st.id), { year: g.year, semester: g.semester }) : null;
     for(const st of list){
-      const one = await srBuildReport(st.id, analytic ? 'analytical' : 'grades', to, { g });
+      const one = await srBuildReport(st.id, analytic ? 'analytical' : 'grades', to, portalPre ? { g, portalPre } : { g });
       pages.push(`<div class="gr-pg">${one.html}</div>`);
     }
     return { html: pages.join(''), mark: gradeReportMark(prefs, analytic ? 'تقارير أداء الطلاب التحليلية' : 'تقارير أداء الطلاب', a.label + (scopeLabel ? ' · ' + scopeLabel : '')) };

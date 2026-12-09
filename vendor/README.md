@@ -9,6 +9,7 @@
 | xlsx.full.min.js | xlsx (SheetJS) 0.18.5 | استيراد وتصدير Excel |
 | html2canvas.min.js | html2canvas 1.4.1 | التقاط الصفحة لتقارير PDF |
 | jspdf.umd.min.js | jspdf 4.2.1 | توليد PDF |
+| qrcode.js | qrcode-generator 2.0.4 (MIT) | رمز QR على بطاقات صفحات الطلاب |
 
 - البصمات في `SHA384SUMS.txt` ويتحقق منها `tests/vendored-libs.test.js`.
 - تحديث مكتبة: ثبّت الإصدار من npm، انسخ ملف dist، حدّث البصمة (`sha384sum`) والجدول أعلاه، وارفع رقم الإصدار (`version.json` و`APP_VERSION` و`APP_VERSION_SW`).

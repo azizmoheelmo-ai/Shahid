@@ -22,7 +22,9 @@ const { createFailureLimiter, clientIp, escapeHtml } = survey;
 
 const COOKIE = 'sp';
 const SESSION_DAYS = 30;
-const BODY_MAX_BYTES = 4096;
+const HW_MAX_FILE = 4194304;          /* حد ملف الواجب (مثل حد الحاوية portal-homework) */
+const HW_MAX_BODY = 4400000;          /* أقل من حد Vercel للطلب (4.5MB) */
+const BODY_MAX_BYTES = 16384; /* رسالة الطالب حتى 2000 حرف عربي مرمَّزة في النموذج (≈ 6 بايت للحرف) */
 const LOGIN_RE = /^[A-HJKMNP-Z2-9]{8}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SEM_NAMES = { 1: 'الفصل الأول', 2: 'الفصل الثاني', 3: 'الفصل الثالث' };
@@ -88,6 +90,125 @@ function isLocalHost(req){
 }
 function cookieHeader(req, value, maxAge){
   return `${COOKIE}=${value}; Path=/m; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${isLocalHost(req) ? '' : '; Secure'}`;
+}
+
+/* ---------- رفع ملف واجب (multipart بلا مكتبة) ---------- */
+/* نوع الملف من أوله لا مما يدّعيه المتصفح */
+function sniffMime(buf){
+  if(!buf || buf.length < 12) return '';
+  if(buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) return 'image/jpeg';
+  if(buf.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))) return 'image/png';
+  if(buf.slice(0, 4).toString('latin1') === 'RIFF' && buf.slice(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  if(buf.slice(0, 5).toString('latin1') === '%PDF-') return 'application/pdf';
+  return '';
+}
+
+/* إزالة البيانات الوصفية من صور الطلاب (موقع GPS، طراز الجهاز...) قبل حفظها — بلا مكتبة. أي شكل غير متوقع = الملف كما هو
+   مرفوض (null) فلا يُحفظ ملف لم نفهم بنيته. */
+function stripImageMeta(buf, mime){
+  try {
+    if(mime === 'image/jpeg'){
+      const out = [buf.slice(0, 2)];
+      let i = 2;
+      while(i + 4 <= buf.length){
+        if(buf[i] !== 0xFF) return null;
+        const mk = buf[i + 1];
+        if(mk === 0xFF){ i++; continue; }
+        if(mk === 0xDA){ out.push(buf.slice(i)); return Buffer.concat(out); } /* بداية بيانات الصورة: الباقي كما هو */
+        if(mk === 0xD8 || mk === 0x01 || (mk >= 0xD0 && mk <= 0xD7)){ out.push(buf.slice(i, i + 2)); i += 2; continue; }
+        const len = buf.readUInt16BE(i + 2);
+        if(len < 2 || i + 2 + len > buf.length) return null;
+        /* APP1 (EXIF/XMP) وAPP13 (IPTC) وCOM: تُسقط */
+        if(!(mk === 0xE1 || mk === 0xED || mk === 0xFE)) out.push(buf.slice(i, i + 2 + len));
+        i += 2 + len;
+      }
+      return null;
+    }
+    if(mime === 'image/png'){
+      const out = [buf.slice(0, 8)];
+      let i = 8;
+      while(i + 12 <= buf.length){
+        const len = buf.readUInt32BE(i);
+        const type = buf.slice(i + 4, i + 8).toString('latin1');
+        if(i + 12 + len > buf.length) return null;
+        if(!['eXIf', 'tEXt', 'zTXt', 'iTXt', 'tIME'].includes(type)) out.push(buf.slice(i, i + 12 + len));
+        i += 12 + len;
+        if(type === 'IEND') return Buffer.concat(out);
+      }
+      return null;
+    }
+    if(mime === 'image/webp'){
+      const out = [];
+      let i = 12;
+      let vp8x = -1, size = 0;
+      while(i + 8 <= buf.length){
+        const type = buf.slice(i, i + 4).toString('latin1');
+        const len = buf.readUInt32LE(i + 4);
+        const total = 8 + len + (len % 2);
+        if(i + 8 + len > buf.length) return null;
+        if(type !== 'EXIF' && type !== 'XMP '){
+          const chunk = Buffer.from(buf.slice(i, Math.min(i + total, buf.length)));
+          if(type === 'VP8X' && chunk.length > 8){ chunk[8] &= ~0x0C; vp8x = out.length; }
+          out.push(chunk); size += chunk.length;
+        }
+        i += total;
+      }
+      void vp8x;
+      const head = Buffer.from(buf.slice(0, 12));
+      head.writeUInt32LE(4 + size, 4);
+      return Buffer.concat([head, ...out]);
+    }
+    return buf; /* PDF كما هو */
+  } catch(e){ return null; }
+}
+
+/* يقرأ الطلب كاملًا (حتى HW_MAX_BODY) ويحلّله: { fields, file: { data, name } | null }. حقول نصية قصيرة وملف واحد اسمه f. */
+async function readMultipart(req){
+  const ct = String((req.headers && req.headers['content-type']) || '');
+  const m = /^multipart\/form-data;.*boundary=(?:"([^"]{1,70})"|([^;\s]{1,70}))/i.exec(ct);
+  if(!m) throw new BodyError(415);
+  const len = Number(req.headers && req.headers['content-length']);
+  if(len > HW_MAX_BODY) throw new BodyError(413);
+  let body;
+  let pre;
+  try { pre = req.body; } catch(e){ throw new BodyError(400); }
+  if(Buffer.isBuffer(pre)) body = pre;
+  else if(typeof pre === 'string') body = Buffer.from(pre, 'latin1');
+  else {
+    if(typeof req.on !== 'function') throw new BodyError(400);
+    body = await new Promise((resolve, reject) => {
+      const chunks = []; let size = 0;
+      req.on('data', ch => { size += ch.length; if(size > HW_MAX_BODY){ reject(new BodyError(413)); if(req.destroy) req.destroy(); return; } chunks.push(ch); });
+      req.on('end', () => resolve(Buffer.concat(chunks)));
+      req.on('error', () => reject(new BodyError(400)));
+    });
+  }
+  if(body.length > HW_MAX_BODY) throw new BodyError(413);
+  const delim = Buffer.from('--' + (m[1] || m[2]));
+  const out = { fields: {}, file: null };
+  let pos = body.indexOf(delim);
+  let parts = 0;
+  while(pos !== -1 && parts < 8){
+    const start = pos + delim.length;
+    if(body.slice(start, start + 2).toString('latin1') === '--') break;
+    const next = body.indexOf(delim, start);
+    if(next === -1) break;
+    const part = body.slice(start + 2, next - 2); /* بعد \r\n وقبل \r\n */
+    const hEnd = part.indexOf('\r\n\r\n');
+    if(hEnd !== -1){
+      const headers = part.slice(0, hEnd).toString('utf8');
+      const data = part.slice(hEnd + 4);
+      const nm = /name="([^"]{1,20})"/i.exec(headers);
+      const fn = /filename="([^"]{0,200})"/i.exec(headers);
+      if(nm){
+        if(fn){ if(nm[1] === 'f' && !out.file && data.length) out.file = { data, name: fn[1] }; }
+        else if(!(nm[1] in out.fields) && data.length <= 4096) out.fields[nm[1]] = data.toString('utf8');
+      }
+    }
+    parts++;
+    pos = next;
+  }
+  return out;
 }
 
 /* ---------- قراءة النموذج ---------- */
@@ -251,6 +372,12 @@ const CSS = ":root{--ink:#15445a;--muted:#51636d;--line:#dfe6ea;--soft:#f3f6f8;-
   + ".login{max-width:420px;margin:0 auto}.login .sec{padding:16px}.hint{font-size:.8rem;color:var(--muted);margin-top:6px}"
   + "details summary{cursor:pointer;font-weight:700;font-size:.9rem}.foot{text-align:center;font-size:.78rem;color:var(--muted);margin-top:18px}"
   + ".center{text-align:center;padding:12vh 16px 0}"
+  + ".chat{display:flex;flex-direction:column-reverse;gap:6px;max-height:60vh;overflow-y:auto;padding:2px}.bub{max-width:85%;border-radius:14px;padding:7px 11px;font-size:.9rem;white-space:pre-wrap;overflow-wrap:anywhere}"
+  + ".bub.s{align-self:flex-start;background:var(--ink);color:#fff;border-end-start-radius:4px}.bub.t{align-self:flex-end;background:var(--soft);border:1px solid var(--line);border-end-end-radius:4px}"
+  + ".bub small{display:block;font-size:.7rem;opacity:.75;margin-top:2px}"
+  + ".opt{display:flex;align-items:flex-start;gap:8px;border:1px solid var(--line);border-radius:12px;padding:9px 10px;margin-top:6px;font-size:.9rem;cursor:pointer}.opt input{margin-top:5px;flex:none}.opt:has(input:checked){border-color:var(--ink);background:var(--soft)}"
+  + "fieldset.sa{border:0;padding:0;margin:10px 0 0}fieldset.sa legend{font-size:.9rem;padding:0;margin-bottom:4px}.sa-o{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}.sa-o label{display:block;margin:0;cursor:pointer}.sa-o input{position:absolute;opacity:0;width:1px;height:1px}.sa-o span{display:block;text-align:center;border:1px solid var(--line);border-radius:10px;padding:11px 2px;font-size:.8rem;font-weight:400}.sa-o input:checked+span{border-color:var(--ink);background:var(--ink);color:#fff;font-weight:700}fieldset.sa.miss legend{color:var(--warn);font-weight:700}details.sa-ed summary{cursor:pointer;font-weight:700;padding:8px 0}.hwf{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-top:6px;font-size:.85rem}.hwf.accepted{background:var(--ok-bg)}.hwp{font-size:.74rem;font-weight:700;border-radius:99px;padding:0 9px;background:var(--soft);white-space:nowrap}.hwp.w{background:var(--warn-bg);color:var(--warn)}.hwp.o{background:var(--ok-bg);color:#1f5a3e}details.hwmore summary{padding:8px 0;font-size:.85rem}.hwf.returned{background:var(--warn-bg)}input[type=file]{display:block;width:100%;margin:6px 0;font-size:.85rem}.sa-o input:focus-visible+span{outline:2px solid var(--ink)}"
+  + "textarea{width:100%;font:inherit;font-size:16px;border:1.5px solid #c2c1c1;border-radius:12px;padding:10px 12px;background:#fff;color:var(--ink);min-height:84px;resize:vertical}"
   + BAR_CSS + ".lift{margin-top:-30px;position:relative}"
   + "@media print{body{background:#fff}.nav,.acc,button{display:none!important}.sec{break-inside:avoid}.top,.chip,.bar i,th{-webkit-print-color-adjust:exact;print-color-adjust:exact}}";
 
@@ -259,7 +386,7 @@ function head(title, nonce){
     + '<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">'
     + `<title>${escapeHtml(title)}</title><style nonce="${escapeHtml(nonce)}">${CSS}</style></head>`;
 }
-const brandTop = (title, sub) => `<header class="top"><div class="brand"><img src="/moe-logo.png" alt="وزارة التعليم"><span>صفحة الطالب<br>للاطلاع فقط</span></div><h1>${escapeHtml(title)}</h1>${sub ? `<p class="who">${escapeHtml(sub)}</p>` : ''}</header>`;
+const brandTop = (title, sub) => `<header class="top"><div class="brand"><img src="/moe-logo.png" alt="وزارة التعليم"><span>صفحة الطالب</span></div><h1>${escapeHtml(title)}</h1>${sub ? `<p class="who">${escapeHtml(sub)}</p>` : ''}</header>`;
 const msgBox = m => m ? `<div class="msg ${m.ok ? 'o' : 'e'}">${escapeHtml(m.text)}</div>` : '';
 
 function buildMessagePage(title, message, nonce){
@@ -274,7 +401,7 @@ function buildLoginPage(nonce, msg, login){
     + `<label for="p">كلمة المرور (أو الرمز من معلمك أول مرة)</label><input type="password" id="p" name="p" dir="ltr" autocomplete="current-password" maxlength="100" required>`
     + `<button type="submit">دخول</button></form>`
     + `<p class="hint">رقم الدخول والرمز الأول على البطاقة التي أعطاك إياها معلمك. نسيت كلمة المرور؟ اطلب من معلمك رمزًا جديدًا.</p></div>`
-    + `<p class="foot">لا تعطِ كلمة مرورك لأحد. هذه الصفحة للاطلاع فقط.</p></div></main></body></html>`;
+    + `<p class="foot">لا تعطِ كلمة مرورك لأحد.</p></div></main></body></html>`;
 }
 
 function buildSetupPage(nonce, msg, login, code){
@@ -299,6 +426,238 @@ function itemsHtml(list, rules){
   }).join('');
 }
 
+/* وقت الرسالة بتوقيت المدرسة: «2026-12-08 20:15» */
+function msgTime(iso){
+  const t = Date.parse(String(iso || ''));
+  if(!isFinite(t)) return '';
+  const d = new Date(t + 3 * 3600000); /* السعودية UTC+3 طوال العام (لا توقيت صيفي) */
+  return d.toISOString().slice(0, 16).replace('T', ' ');
+}
+
+/* صندوق الرسائل من portal_student_inbox ← { allowed, list } (حقول مسمّاة فقط، كل نص مهرَّب عند العرض) */
+function normalizeInbox(r){
+  const o = obj(r);
+  if(!o || o.status !== 'ok') return null;
+  const f = obj(o.features) || {};
+  const list = (Array.isArray(o.messages) ? o.messages : []).map(m => obj(m)).filter(m => m && (m.sender === 'student' || m.sender === 'teacher') && typeof m.body === 'string')
+    .slice(-50).map(m => ({ mine: m.sender === 'student', body: m.body.slice(0, 2000), at: msgTime(m.at) }));
+  const followups = f.followup === true ? (Array.isArray(o.followups) ? o.followups : []).map(x => obj(x)).filter(x => x && UUID_RE.test(String(x.id))).slice(0, 10).map(x => {
+    const ag = obj(x.agreement);
+    return { id: String(x.id), reasonType: typeof x.reason_type === 'string' ? x.reason_type : 'other', focus: typeof x.focus === 'string' ? x.focus : null,
+      review: dateOnly(x.review_date),
+      agreement: ag && (ag.status === 'agreed' || ag.status === 'wants_talk') ? { status: ag.status, commitment: typeof ag.commitment === 'string' ? ag.commitment : '', support: typeof ag.support === 'string' ? ag.support : '' } : null };
+  }) : [];
+  const sv = obj(o.self), sa = sv && obj(sv.answers);
+  const self = f.self_assess === true && sa ? { answers: Object.fromEntries(SA_ITEMS.map(it => [it.key, [1, 2, 3, 4].includes(sa[it.key]) ? sa[it.key] : 0])),
+    note: typeof sv.note === 'string' ? sv.note.slice(0, 300) : '', at: msgTime(sv.at) } : null;
+  return { allowed: f.messages === true, list, followups, selfAllowed: f.self_assess === true, self };
+}
+
+/* قسم «اتفاق المتابعة»: لكل متابعة مفتوحة نموذج بخيارين واختيار «أوافق» أو «أريد أن أتحدث أولًا» (بلا سكربت) */
+/* عنوان عام من نوع المتابعة — نص سببها ملاحظة المعلم الخاصة ولا يصل للصفحة أصلًا */
+const FA_TITLES = { grades: 'متابعة مستواك في المادة', absence: 'متابعة الحضور', lateness: 'متابعة الوصول في الموعد',
+  exits: 'متابعة الخروج من الحصة', behavior: 'متابعة السلوك في الحصة', other: 'متابعة مع معلمك' };
+
+/* «الثلاثاء 15/12» كشاشة الاتفاق وجهًا لوجه (shortDateAr) */
+const AR_DAYS = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+function arShortDate(iso){
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if(!m) return '';
+  const wd = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay();
+  return AR_DAYS[wd] + ' ' + ltr(Number(m[3]) + '/' + Number(m[2]));
+}
+
+/* مفتاح المكتبة التي عُرضت خياراتها (يُعاد مع النموذج؛ إن تغيّر نوع المتابعة قبل الإرسال يُرفض فلا يُحفظ نص لم يره) */
+function faLibraryKey(reasonType, focus){
+  if(reasonType === 'grades' && focus && FA_LIBRARY['grades_' + focus]) return 'grades_' + focus;
+  return FA_LIBRARY[reasonType] ? reasonType : 'other';
+}
+
+/* قسم «اتفاق المتابعة». which: 'pending' (ينتظر اختياره — أول الصفحة) أو 'done' (متفق عليه — آخرها).
+   النتيجة/الخطأ تظهر داخل بطاقة المتابعة التي أرسلها (noteFor). بلا سكربت: required يمنع «أوافق» بلا اختيار. */
+function agreeHtml(inbox, note, noteFor, which){
+  if(!inbox || !inbox.followups || !inbox.followups.length) return '';
+  const isDone = fu => !!(fu.agreement && fu.agreement.status === 'agreed');
+  const list = inbox.followups.filter(fu => which === 'done' ? isDone(fu) : (which === 'pending' ? !isDone(fu) : true));
+  if(!list.length) return '';
+  const placed = noteFor && list.some(fu => fu.id === noteFor);
+  return (note && !placed && which !== 'done' ? msgBox(note) : '') + list.map(fu => {
+    const head = `<div class="it-h"><b>${escapeHtml(FA_TITLES[fu.reasonType] || FA_TITLES.other)}</b></div>`;
+    const when = fu.review ? `<div class="ev">نراجع معًا يوم ${arShortDate(fu.review)}</div>` : '';
+    const mine = placed && fu.id === noteFor ? msgBox(note) : '';
+    if(isDone(fu)){
+      return `<div class="card">${head}${mine}<div class="ag"><b>أنا:</b> ${escapeHtml(fu.agreement.commitment)}`
+        + `${fu.agreement.support && fu.agreement.support !== FA_NO_SUPPORT ? '<br><b>معلمي:</b> ' + escapeHtml(fu.agreement.support) : ''}</div>${when}</div>`;
+    }
+    const key = faLibraryKey(fu.reasonType, fu.focus);
+    const lib = FA_LIBRARY[key];
+    const lean = fu.agreement && fu.agreement.status === 'wants_talk' ? fu.agreement.commitment : '';
+    const opts = (name, items) => items.map((t, i) => `<label class="opt"><input type="radio" name="${name}" value="${i}"${i === 0 ? ' required' : ''}${lean && name === 'c' && t === lean ? ' checked' : ''}><span>${escapeHtml(t)}</span></label>`).join('');
+    return `<div class="card">${head}${when}${mine}`
+      + (fu.agreement && fu.agreement.status === 'wants_talk' ? '<div class="ag">طلبتَ الحديث مع معلمك أولًا. إن تحدثتما، اختر هنا متى شئت.</div>' : '')
+      + `<form method="post" action="/m"><input type="hidden" name="a" value="agree"><input type="hidden" name="f" value="${escapeHtml(fu.id)}"><input type="hidden" name="k" value="${escapeHtml(key)}">`
+      + `<p class="sub">ما الخطوة التي ستلتزم بها؟</p>${opts('c', lib.commitments)}`
+      + `<p class="sub">وما الذي تحتاجه من معلمك ليساعدك؟</p>${opts('s', lib.supports)}`
+      + '<button type="submit" name="st" value="agreed">أوافق</button><button type="submit" name="st" value="wants_talk" class="lite" formnovalidate>أريد أن أتحدث مع معلمي أولًا</button></form>'
+      + '<div class="fn">اختيارك يصل لمعلمك، وليس عليه درجة.</div></div>';
+  }).join('');
+}
+
+/* التقييم الذاتي (المرحلة 2-ب): مرآة حرفية لـSA_ITEMS في app-60 ومفاتيح portal_self_assess (اختبار يقارن). */
+const SA_SCALES = {
+  c: ['نادرًا', 'أحيانًا', 'غالبًا', 'دائمًا'],
+  u: ['لم أفهم', 'فهمت قليلًا', 'فهمت أغلبه', 'فهمت كله']
+};
+const SA_ITEMS = [
+  { key: 'c_attend', part: 'c', text: 'أحضر الحصة في موعدها' },
+  { key: 'c_hw', part: 'c', text: 'أسلّم واجباتي في وقتها' },
+  { key: 'c_part', part: 'c', text: 'أشارك وأسأل في الحصة' },
+  { key: 'c_rules', part: 'c', text: 'ألتزم بقواعد الصف' },
+  { key: 'u_lessons', part: 'u', text: 'فهمي لدروس هذا الأسبوع' },
+  { key: 'u_alone', part: 'u', text: 'أحل التمارين وحدي', opts: ['لا أقدر', 'بمساعدة كثيرة', 'بمساعدة قليلة', 'وحدي تمامًا'] },
+  { key: 'u_test', part: 'u', text: 'جاهزيتي للاختبار القادم', opts: ['لست جاهزًا', 'قليلًا', 'غالبًا', 'جاهز تمامًا'] }
+];
+const saOpts = it => it.opts || SA_SCALES[it.part];
+
+/* قيم النموذج ← { answers, note } أو null إن نقص بند (لا يُقبل إلا 1..4 لكل بند معروف) */
+function readSelfForm(f){
+  const answers = {};
+  for(const it of SA_ITEMS){
+    const v = f[it.key];
+    if(typeof v !== 'string' || !/^[1-4]$/.test(v)) return null;
+    answers[it.key] = Number(v);
+  }
+  const note = typeof f.n === 'string' ? f.n.replace(/\r\n?/g, '\n').replace(BIDI_RE, '').trim().slice(0, 300) : '';
+  return { answers, note };
+}
+
+/* قسم «قيّم نفسك هذا الأسبوع»: بنود بأربع درجات (بلا سكربت؛ required في كل بند)، ممتلئ بتقييمه السابق ليعدّله */
+function selfHtml(inbox, note, draft){
+  if(!inbox || !inbox.selfAllowed) return '';
+  const cur = draft || inbox.self || null;
+  const group = part => SA_ITEMS.filter(it => it.part === part).map(it => {
+    const v = cur && cur.answers ? cur.answers[it.key] : 0;
+    const miss = draft && !v; /* رُفض الإرسال لنقص بند: يُعلَّم البند نفسه */
+    return `<fieldset class="sa${miss ? ' miss' : ''}"><legend>${escapeHtml(it.text)}${miss ? ' — لم تختر' : ''}</legend><div class="sa-o">${saOpts(it).map((l, i) =>
+      `<label><input type="radio" name="${it.key}" value="${i + 1}"${i === 0 ? ' required' : ''}${v === i + 1 ? ' checked' : ''}><span>${escapeHtml(l)}</span></label>`).join('')}</div></fieldset>`;
+  }).join('');
+  const form = `<form method="post" action="/m"><input type="hidden" name="a" value="self">`
+    + `<p class="sub">التزامي</p>${group('c')}<p class="sub">فهمي للمادة</p>${group('u')}`
+    + `<label for="sn">ما الذي تريد أن يعيد معلمك شرحه؟ (اختياري)</label><textarea id="sn" name="n" maxlength="300">${escapeHtml(cur && cur.note ? cur.note : '')}</textarea>`
+    + `<button type="submit">${inbox.self ? 'حفظ التعديل' : 'إرسال تقييمي'}</button></form>`;
+  const foot = '<div class="fn">تقييمك يصل لمعلمك ليساعدك، وليس عليه درجة. كن صريحًا.</div>';
+  /* قيّم نفسه ولا مسودة مرفوضة: ملخص قصير، والنموذج مطويّ تحت «عدّل تقييمي» (بلا سكربت) */
+  if(inbox.self && !draft){
+    const a = inbox.self.answers;
+    const avg = part => { const v = SA_ITEMS.filter(it => it.part === part).map(it => a[it.key]).filter(Boolean); return v.length ? Math.round(v.reduce((x, y) => x + y, 0) / v.length * 10) / 10 : '—'; };
+    return msgBox(note) + `<div class="ev">قيّمت نفسك هذا الأسبوع${inbox.self.at ? ' (' + ltr(escapeHtml(inbox.self.at)) + ')' : ''}: التزامي ${ltr(avg('c') + ' من 4')} · فهمي ${ltr(avg('u') + ' من 4')}</div>`
+      + `<details class="sa-ed"><summary>عدّل تقييمي (حتى نهاية الأسبوع)</summary>${form}</details>` + foot;
+  }
+  return msgBox(note) + form + foot;
+}
+
+/* قسم «واجباتي»: واجبات المعلم لشعبته، ورفع صورة أو PDF لكل واجب (حتى 3)، وحالة مراجعة كل ملف وملاحظة المعلم.
+   النموذج يعمل بلا سكربت؛ وسكربت صغير (بالـnonce) يصغّر الصور الكبيرة في الجوال قبل الرفع. */
+const HW_REVIEW = { pending: 'بانتظار مراجعة معلمك', accepted: 'قبله معلمك', returned: 'أعاده معلمك — صحّح وارفع من جديد' };
+function hwHtml(hw, note, noteFor, today){
+  if(!hw || !hw.allowed) return '';
+  if(!hw.list.length) return msgBox(note) + '<p class="ev">لا واجبات حالية من معلمك.</p>';
+  return hw.list.map(h => {
+    const files = h.files.map(f => `<div class="hwf ${f.review}">${f.feedback ? '<b>ملاحظة معلمك: <bdi>' + escapeHtml(f.feedback) + '</bdi></b><br>' : ''}`
+      + `${f.mime === 'application/pdf' ? 'ملف PDF' : 'صورة'} · ${f.day ? arShortDate(f.day) : ''} · ${escapeHtml(HW_REVIEW[f.review] || HW_REVIEW.pending)}`
+      + `${f.note ? '<br><span class="ev">كتبتَ: <bdi>' + escapeHtml(f.note) + '</bdi></span>' : ''}</div>`).join('');
+    const active = h.files.filter(f => f.review !== 'returned').length;
+    const returned = h.files.some(f => f.review === 'returned');
+    const late = today && h.due && h.due < today;
+    const pill = !h.files.length ? (late ? '<span class="hwp w">لم تسلّم — متأخر</span>' : '')
+      : (returned ? '<span class="hwp w">أُعيد للتصحيح</span>' : (h.files.every(f => f.review === 'accepted') ? '<span class="hwp o">مقبول</span>' : '<span class="hwp">سلّمت</span>'));
+    const btn = returned ? 'ارفع التصحيح' : (h.files.length ? 'أضف صفحة' : 'ارفع حلّك');
+    const fields = `<form method="post" action="/m" enctype="multipart/form-data" class="hwform"><input type="hidden" name="a" value="hw"><input type="hidden" name="h" value="${escapeHtml(h.id)}">`
+        + `<label for="hf-${escapeHtml(h.id)}">اختر صورة الحل أو ملف PDF</label>`
+        + `<input type="file" id="hf-${escapeHtml(h.id)}" name="f" accept="image/jpeg,image/png,image/webp,application/pdf" required>`
+        + `<input type="text" name="n" maxlength="300" placeholder="ملاحظة لمعلمك (اختياري)" aria-label="ملاحظة لمعلمك">`
+        + `<button type="submit">${btn}</button></form>`;
+    const form = active >= 3 ? '<div class="fn">رفعت 3 ملفات لهذا الواجب (الحد الأعلى).</div>'
+      : (h.files.length && !returned ? `<details class="hwmore"><summary>+ أضف صفحة أخرى</summary>${fields}</details>` : fields);
+    return `<div class="card" id="hw-${escapeHtml(h.id)}"><div class="it-h"><b>${escapeHtml(h.title)}</b>${pill}</div>`
+      + (h.due ? `<div class="ev">${late ? 'انتهى موعده ' : 'التسليم '}${arShortDate(h.due)}</div>` : '')
+      + (noteFor === h.id ? msgBox(note) : '') + files + form + '</div>';
+  }).join('') + (note && !hw.list.some(h => h.id === noteFor) ? msgBox(note) : '')
+    + '<div class="fn">صوّر حلّك بوضوح. الحد 4 ميجابايت للملف. يصل لمعلمك فقط.</div>';
+}
+
+/* رفع ملف واجب: إذن ومسار من القاعدة ← رفع للحاوية الخاصة ← تسجيله (بنفس الفحوص). أي فشل بعد الرفع يمسح الملف.
+   ثم مسح ما انتهت مدته من ملفات الصفوف المحذوفة (أفضل جهد). يعيد حالة: ok|gone|off|closed|limit|bad|down */
+async function hwUpload(supabase, sess, hid, mime, data, note){
+  let r;
+  try { r = await supabase.rpc('portal_homework_begin', { p_account: sess.account, p_sv: sess.sv, p_homework: hid, p_mime: mime, p_size: data.length }); } catch(e){ return 'down'; }
+  if(r.error || !r.data) return 'down';
+  if(r.data.status !== 'ok') return r.data.status;
+  const path = String(r.data.path || '');
+  if(!/^[0-9a-f-]{36}\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|png|webp|pdf)$/.test(path)) return 'down';
+  const bucket = supabase.storage.from(HW_BUCKET);
+  try {
+    const up = await bucket.upload(path, data, { contentType: mime, upsert: false, cacheControl: '0' });
+    if(up.error) return 'down';
+  } catch(e){ return 'down'; }
+  let a;
+  try { a = await supabase.rpc('portal_homework_attach', { p_account: sess.account, p_sv: sess.sv, p_homework: hid, p_path: path, p_mime: mime, p_size: data.length, p_note: note }); } catch(e){ a = { error: e }; }
+  const st = a && !a.error && a.data ? a.data.status : 'down';
+  if(st !== 'ok'){ try { await bucket.remove([path]); } catch(e){ /* يبقى ملفًا يتيمًا لا يشير إليه صف */ } return st; }
+  try {
+    const due = await supabase.rpc('portal_homework_orphans_due', { p_limit: 20 });
+    const paths = due && !due.error && Array.isArray(due.data) ? due.data.filter(x => typeof x === 'string') : [];
+    if(paths.length){
+      const rm = await bucket.remove(paths);
+      if(!rm.error) await supabase.rpc('portal_homework_orphans_done', { p_paths: paths });
+    }
+  } catch(e){ /* المسح يُعاد مع الرفع التالي */ }
+  return 'ok';
+}
+const HW_BUCKET = 'portal-homework';
+
+/* تاريخ اليوم بتوقيت الرياض (YYYY-MM-DD) */
+function riyadhToday(now){
+  return new Date((now || Date.now()) + 3 * 3600000).toISOString().slice(0, 10);
+}
+
+/* تحويل رد portal_student_homework إلى شكل الصفحة (كل شيء من القاعدة يُفحص ويُقصّ) */
+function normalizeHomework(r){
+  const o = obj(r);
+  if(!o || o.status !== 'ok') return null;
+  if(o.allowed !== true) return { allowed: false, list: [] };
+  const list = (Array.isArray(o.homework) ? o.homework : []).map(x => obj(x)).filter(x => x && UUID_RE.test(String(x.id))).slice(0, 30).map(x => ({
+    id: String(x.id), title: typeof x.title === 'string' ? x.title.slice(0, 200) : 'واجب', due: dateOnly(x.due),
+    files: (Array.isArray(x.files) ? x.files : []).map(f => obj(f)).filter(Boolean).slice(0, 3).map(f => ({
+      mime: f.mime === 'application/pdf' ? 'application/pdf' : 'image', at: msgTime(f.at), day: msgTime(f.at).slice(0, 10),
+      review: HW_REVIEW[f.review] ? f.review : 'pending',
+      note: typeof f.note === 'string' ? f.note.slice(0, 300) : '', feedback: typeof f.feedback === 'string' ? f.feedback.slice(0, 1000) : '' }))
+  }));
+  return { allowed: true, list };
+}
+
+/* تصغير صور الجوال قبل الرفع (أكبر من 1.5MB ← JPEG بعرض 1800 على الأكثر). فشل أي خطوة = يُرفع الملف كما هو. */
+const HW_SCRIPT = "document.querySelectorAll('form.hwform').forEach(function(f){f.addEventListener('submit',function(e){if(f.dataset.busy&&!f.dataset.done){e.preventDefault();return;}f.dataset.busy='1';var b0=f.querySelector('button');if(b0){setTimeout(function(){b0.disabled=true;b0.textContent='جارٍ الرفع...';},0);}var i=f.querySelector('input[type=file]');var x=i&&i.files&&i.files[0];"
+  + "if(!x||!/^image\\//.test(x.type)||x.size<1500000||!window.createImageBitmap||!window.DataTransfer||f.dataset.done)return;e.preventDefault();var k=f.querySelector('button');if(k){k.disabled=true;k.textContent='جارٍ التجهيز...';}"
+  + "createImageBitmap(x).then(function(b){var s=Math.min(1,1800/Math.max(b.width,b.height));var c=document.createElement('canvas');c.width=Math.round(b.width*s);c.height=Math.round(b.height*s);"
+  + "c.getContext('2d').drawImage(b,0,0,c.width,c.height);c.toBlob(function(bl){if(bl){var d=new DataTransfer();d.items.add(new File([bl],'hw.jpg',{type:'image/jpeg'}));i.files=d.files;}f.dataset.done='1';f.submit();},'image/jpeg',0.82);})"
+  + "['catch'](function(){f.dataset.done='1';f.submit();});});});";
+
+/* قسم «رسائلي مع المعلم»: يظهر إن سمح المعلم بالرسائل أو بينهما رسائل سابقة.
+   الأحدث أسفل والقائمة تبدأ من أسفلها (column-reverse، بلا سكربت). */
+function chatHtml(inbox, draft, note){
+  if(!inbox || (!inbox.allowed && !inbox.list.length)) return '';
+  const list = inbox.list.length
+    ? `<div class="chat">${inbox.list.slice().reverse().map(m => `<div class="bub ${m.mine ? 's' : 't'}"><bdi>${escapeHtml(m.body)}</bdi><small>${m.mine ? 'أنت' : 'المعلم'}${m.at ? ' · ' + ltr(escapeHtml(m.at)) : ''}</small></div>`).join('')}</div>`
+    : '<p class="ev">لا رسائل بعد. اكتب لمعلمك سؤالك عن المادة أو أي أمر بينك وبينه.</p>';
+  const form = inbox.allowed
+    ? msgBox(note) + `<form method="post" action="/m"><input type="hidden" name="a" value="msg"><label for="t">رسالة لمعلمك</label>`
+      + `<textarea id="t" name="t" maxlength="2000" required>${escapeHtml(draft || '')}</textarea><button type="submit">إرسال</button></form>`
+      + '<div class="fn">تصل لمعلمك، ويظهر رده هنا عند فتح الصفحة من جديد. اكتب باحترام، ولا ترسل رقم جوال أو كلمة مرور.</div>'
+    : msgBox(note) + '<div class="fn">الإرسال مغلق حاليًا من معلمك.</div>';
+  return list + form;
+}
+
 function buildStudentPage(data, nonce, meta){
   meta = meta || {};
   const d = data;
@@ -306,6 +665,23 @@ function buildStudentPage(data, nonce, meta){
   const nav = [];
   let body = '';
   const add = (id, title, html) => { nav.push([id, title]); body += sec(id, title, html); };
+
+  /* الرسائل: أولًا إن كان آخرها رد المعلم (ينتظر أن يُقرأ)، وإلا بعد الدرجات */
+  const chat = chatHtml(meta.inbox, meta.draft, meta.chatMsg);
+  const last = meta.inbox && meta.inbox.list[meta.inbox.list.length - 1];
+  const chatFirst = !!(chat && last && !last.mine);
+  /* اتفاق ينتظر اختياره: أول الصفحة */
+  const agree = agreeHtml(meta.inbox, meta.agreeMsg, meta.agreeFor, 'pending');
+  if(agree) add('agree', 'اتفاق المتابعة', agree);
+  const agreed = agreeHtml(meta.inbox, agree ? null : meta.agreeMsg, meta.agreeFor, 'done');
+  if(chatFirst) add('chat', 'رسائلي مع المعلم', chat);
+  /* التقييم الذاتي: أعلى الصفحة ما لم يقيّم نفسه هذا الأسبوع، وبعد تقييمه آخرها (ليعدّله) */
+  const selfSec = selfHtml(meta.inbox, meta.selfMsg, meta.selfDraft);
+  const selfFirst = !!(selfSec && !meta.inbox.self);
+  if(selfFirst) add('self', 'قيّم نفسك هذا الأسبوع', selfSec);
+  /* الواجبات: بعد ما ينتظر ردّه وقبل الدرجات */
+  const hwSec = hwHtml(meta.hw, meta.hwMsg, meta.hwFor, meta.today);
+  if(hwSec) add('hw', 'واجباتي', hwSec);
 
   const perf = d.items.filter(i => i.category === 'performance'), tests = d.items.filter(i => i.category === 'tests');
   if(d.items.length){
@@ -379,6 +755,12 @@ function buildStudentPage(data, nonce, meta){
       + `<div>${escapeHtml(c.weakness)}</div>${c.plan ? `<div class="ev">الخطة: ${escapeHtml(c.plan)}</div>` : ''}${c.started ? `<div class="ev">بدأت: ${escapeHtml(c.started)}</div>` : ''}${c.letter ? '<div class="ev">صدر خطاب إحالة</div>' : ''}</div>`).join(''));
   }
 
+  if(chat && !chatFirst) add('chat', 'رسائلي مع المعلم', chat);
+  if(selfSec && !selfFirst) add('self', 'تقييمي لنفسي هذا الأسبوع', selfSec);
+  /* المتفق عليه: آخر الصفحة (يبقى للتذكير). بلا اتفاق معلّق يأخذ رابط #agree فتصل إليه إعادة التوجيه بعد «أوافق» */
+  if(agreed) add(agree ? 'agreed' : 'agree', 'اتفاقي مع معلمي', agreed);
+  if(meta.unpublished) body = '<div class="msg e">لم ينشر معلمك درجاتك بعد. ستظهر هنا حين ينشرها.</div>' + body;
+
   const o = d.overall;
   const ok = o.judged ? levelOf(o.pct, rules) : null;
   const kp = d.items.length ? `<div class="kp"><div><b>${o.pts === null ? '—' : scoreTxt(o.pts, o.max)}</b><small>${o.incomplete ? 'المرصود حتى الآن' : 'المجموع'}</small></div>`
@@ -387,7 +769,7 @@ function buildStudentPage(data, nonce, meta){
   const sub = [d.student.label, d.subject ? 'مادة ' + d.subject : '', d.teacher ? 'المعلم ' + d.teacher : ''].filter(Boolean).join(' · ');
   const tags = [sem && d.term.year ? escapeHtml(sem) + ' ' + ltr(escapeHtml(d.term.year)) : '',
     meta.publishedAt ? 'آخر تحديث من المعلم: ' + ltr(escapeHtml(meta.publishedAt)) : ''].filter(Boolean);
-  const top = `<header class="top"><div class="brand"><img src="/moe-logo.png" alt="وزارة التعليم"><span>${escapeHtml(d.school || 'صفحة الطالب')}<br>للاطلاع فقط</span></div>`
+  const top = `<header class="top"><div class="brand"><img src="/moe-logo.png" alt="وزارة التعليم"><span>${escapeHtml(d.school || 'صفحة الطالب')}</span></div>`
     + `<h1>${escapeHtml(d.student.name || 'صفحتي')}</h1>${sub ? `<p class="who">${escapeHtml(sub)}</p>` : ''}`
     + (tags.length ? `<div class="tags">${tags.map(t => `<span>${t}</span>`).join('')}</div>` : '') + '</header>';
   const navHtml = nav.length > 1 ? `<nav class="nav">${nav.map(([id, t]) => `<a href="#${id}">${escapeHtml(t)}</a>`).join('')}</nav>` : '';
@@ -399,8 +781,8 @@ function buildStudentPage(data, nonce, meta){
     + `<button type="submit">حفظ</button></form></details>`
     + `<form method="post" action="/m"><input type="hidden" name="a" value="logout"><button type="submit" class="lite">خروج من هذا الجهاز</button></form></section>`;
   return head('صفحتي' + (d.subject ? ' — ' + d.subject : ''), nonce)
-    + `<body><main>${top}<div class="wrap">${kp}${msgBox(meta.msg)}${navHtml}${body}${empty}${acc}`
-    + '<p class="foot">ينشر معلمك هذه الصفحة ويحدّثها بنفسه. لأي سؤال عن درجة، كلّم معلمك.</p></div></main></body></html>';
+    + `<body><main>${top}<div class="wrap">${kp}${msgBox(meta.msg || (hwSec ? null : meta.hwMsg))}${navHtml}${body}${empty}${acc}`
+    + `<p class="foot">ينشر معلمك هذه الصفحة ويحدّثها بنفسه.${meta.inbox && meta.inbox.allowed ? ' لأي سؤال، راسله من «رسائلي مع المعلم».' : ' لأي سؤال عن درجة، كلّم معلمك.'}</p></div></main>${hwSec ? `<script nonce="${escapeHtml(nonce)}">${HW_SCRIPT}</script>` : ''}</body></html>`;
 }
 
 /* «2026-11-30» من طابع زمني — بلا مكتبة تواريخ */
@@ -411,7 +793,7 @@ function dateOnly(iso){
 
 /* حساب الجلسة من القاعدة. { ok, data, publishedAt } أو { ok:false, why: 'gone'|'stopped' } ؛ يرمي عند فشل القاعدة */
 async function loadSession(supabase, sess){
-  const a = await supabase.from('student_portal_accounts').select('id, teacher_id, student_id, session_version, disabled').eq('id', sess.account).maybeSingle();
+  const a = await supabase.from('student_portal_accounts').select('id, login_id, teacher_id, student_id, session_version, disabled').eq('id', sess.account).maybeSingle();
   if(a.error) throw a.error;
   const acc = a.data;
   if(!acc || acc.id !== sess.account || Number(acc.session_version) !== sess.sv) return { ok: false, why: 'gone' };
@@ -433,7 +815,7 @@ function securityHeaders(res, nonce){
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Content-Security-Policy', "default-src 'none'; " + `style-src 'nonce-${nonce}'; img-src 'self'; font-src 'self'; `
+  res.setHeader('Content-Security-Policy', "default-src 'none'; " + `style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; img-src 'self'; font-src 'self'; `
     + "base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
 }
 function sendPage(res, status, html, nonce, cookie){
@@ -443,11 +825,12 @@ function sendPage(res, status, html, nonce, cookie){
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(html);
 }
-function redirect(res, cookie){
+const REDIRECTS = ['/m?ok=sent#chat', '/m?ok=agreed#agree', '/m?ok=talk#agree', '/m?ok=self#self', '/m?ok=hw#hw'];
+function redirect(res, cookie, location){
   res.status(303);
   res.setHeader('Cache-Control', 'no-store, max-age=0');
   if(cookie) res.setHeader('Set-Cookie', cookie);
-  res.setHeader('Location', '/m');
+  res.setHeader('Location', REDIRECTS.includes(location) || /^\/m\?ok=hw&h=[0-9a-f-]{36}#hw-[0-9a-f-]{36}$/.test(location) ? location : '/m');
   res.send('');
 }
 
@@ -461,8 +844,116 @@ const MSG = {
   out: { ok: true, text: 'خرجت من هذا الجهاز.' },
   changed: { ok: true, text: 'تغيّرت كلمة المرور، وخرجت أجهزتك الأخرى.' },
   oldBad: { text: 'كلمة المرور الحالية غير صحيحة.' },
-  down: { text: 'الخدمة غير متاحة الآن. حاول لاحقًا.' }
+  down: { text: 'الخدمة غير متاحة الآن. حاول لاحقًا.' },
+  sent: { ok: true, text: 'وصلت رسالتك لمعلمك.' },
+  agreed: { ok: true, text: 'تم اتفاقكما، ووصل اختيارك لمعلمك. بالتوفيق!' },
+  talk: { ok: true, text: 'وصل لمعلمك أنك تريد أن تتحدث معه أولًا.' },
+  self: { ok: true, text: 'وصل تقييمك لمعلمك. شكرًا على صراحتك!' },
+  selfBad: { text: 'اختر إجابة لكل بند، ثم أرسل.' },
+  selfOff: { text: 'التقييم الذاتي مغلق حاليًا من معلمك.' },
+  hw: { ok: true, text: 'وصل ملفك لمعلمك، وستظهر مراجعته هنا.' },
+  hwType: { text: 'ارفع صورة (JPG أو PNG أو WEBP) أو ملف PDF.' },
+  hwBig: { text: 'الملف أكبر من 4 ميجابايت. صوّره بدقة أقل أو قسّمه.' },
+  hwOff: { text: 'رفع الواجبات مغلق حاليًا من معلمك.' },
+  hwClosed: { text: 'هذا الواجب لم يعد مفتوحًا للرفع.' },
+  hwLimit: { text: 'وصلت للحد: 3 ملفات لكل واجب (لا يُحسب ما أعاده معلمك) و15 ملفًا في اليوم.' },
+  agreeBad: { text: 'اختر خطوة تلتزم بها وما تحتاجه من معلمك، ثم «أوافق».' },
+  agreeDone: { text: 'هذه المتابعة متفق عليها مسبقًا. لتغييرها كلّم معلمك.' },
+  agreeGone: { text: 'هذه المتابعة لم تعد مفتوحة للاتفاق.' },
+  agreeChanged: { text: 'عدّل معلمك هذه المتابعة. راجع الخيارات واختر من جديد.' },
+  msgBad: { text: 'اكتب رسالتك (حتى 2000 حرف).' },
+  msgOff: { text: 'الإرسال مغلق حاليًا من معلمك.' },
+  msgLimit: { text: 'أرسلت رسائل كثيرة. انتظر قليلًا ثم أرسل.' },
+  card: { ok: true, text: 'رقم دخولك جاهز. اكتب الرمز الذي على بطاقتك أول مرة، أو كلمة مرورك.' },
+  other: { text: 'هذا الجوال داخل بحساب طالب آخر. ادخل بحساب البطاقة، أو افتح الصفحة من جوالك.' }
 };
+
+/* ---------- اتفاق المتابعة من صفحة الطالب (المرحلة 2-ب) ----------
+   مرآة حرفية لمكتبة app-48 (FA_LIBRARY) — اختبار يقارنهما. الطالب يرسل رقم الخيار، والنص يُؤخذ من هنا لا من الطلب. */
+const FA_NO_SUPPORT = 'لا أحتاج شيئًا الآن';
+const FA_LIBRARY = {
+  grades: {
+    commitments: ['أسلّم الواجبات في موعدها', 'أراجع الدرس عشر دقائق كل يوم', 'أسأل عمّا لا أفهمه أثناء الحصة'],
+    supports: ['أن تعيد لي الشرح', 'أن تذكّرني قبل موعد التسليم', FA_NO_SUPPORT]
+  },
+  absence: {
+    commitments: ['أحضر كل الحصص', 'أخبرك مسبقًا إن تعذّر حضوري', 'أحضر قبل بدء الحصة'],
+    supports: ['أن نتحدث عن سبب الغياب', 'أن تذكّرني بلطف', FA_NO_SUPPORT]
+  },
+  lateness: {
+    commitments: ['أصل قبل بدء الحصة', 'أنظّم وقتي لأصل في موعدي', 'أخبرك إن تأخرت لسبب'],
+    supports: ['أن نتحدث عن سبب التأخر', 'أن تذكّرني بلطف', FA_NO_SUPPORT]
+  },
+  exits: {
+    commitments: ['أجهّز أغراضي قبل الحصة', 'أستأذن مرة واحدة فقط في الحصة', 'أبقى في مكاني أثناء الشرح'],
+    supports: ['أن نتحدث عن سبب خروجي', 'أن تذكّرني بلطف', FA_NO_SUPPORT]
+  },
+  behavior: {
+    commitments: ['أنتبه لطريقة كلامي في الحصة', 'أستأذن قبل الكلام', 'أبقى في مكاني أثناء الشرح'],
+    supports: ['أن تغيّر مكان جلوسي', 'أن تنبّهني بإشارة هادئة', FA_NO_SUPPORT]
+  },
+  /* متابعات التحصيل المقترحة من الدرجات (app-49): مكتبة بحسب نوع الضعف (baseline.focus) */
+  grades_homework: {
+    commitments: ['أسلّم كل واجب في موعده', 'أكتب مواعيد الواجبات في دفتري', 'أسألك قبل الموعد إن لم أفهم الواجب'],
+    supports: ['أن تذكّرني قبل موعد التسليم', 'أن تشرح لي الواجب إن صعب عليّ', FA_NO_SUPPORT]
+  },
+  grades_tahsili: {
+    commitments: ['أراجع الدرس عشر دقائق كل يوم', 'أحلّ التدريبات التي تعطيني إياها', 'أسأل عمّا لا أفهمه أثناء الحصة'],
+    supports: ['أن تعيد لي شرح ما فاتني', 'أن تعطيني تدريبات قبل الاختبار', FA_NO_SUPPORT]
+  },
+  grades_participation: {
+    commitments: ['أشارك في الحصة مرة على الأقل', 'أرفع يدي حين أعرف الإجابة', 'أجهّز سؤالًا عن الدرس كل حصة'],
+    supports: ['أن تسألني سؤالًا سهلًا لأبدأ', 'أن تشجّعني حين أشارك', FA_NO_SUPPORT]
+  },
+  other: {
+    commitments: ['أحافظ على هدوئي وانتباهي في الحصة', 'أشارك في الحصة مرة على الأقل', 'أتواصل معك إن واجهتني صعوبة'],
+    supports: ['أن نتحدث على انفراد', 'أن تتابعني بلطف', FA_NO_SUPPORT]
+  }
+};
+function faLibraryFor(reasonType, focus){
+  if(reasonType === 'grades' && focus && FA_LIBRARY['grades_' + focus]) return FA_LIBRARY['grades_' + focus];
+  return FA_LIBRARY[reasonType] || FA_LIBRARY.other;
+}
+
+/* محارف الاتجاه الخفية (تقلب ترتيب النص المعروض) — تُزال من رسالة الطالب هنا وفي القاعدة */
+const BIDI_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+/* طلب من موقع آخر؟ Sec-Fetch-Site صريحًا، أو Origin بمضيف غير مضيف الطلب */
+function crossSite(req){
+  const h = req.headers || {};
+  const sfs = h['sec-fetch-site'];
+  if(sfs && sfs !== 'same-origin' && sfs !== 'none') return true;
+  const origin = h.origin;
+  if(!origin || origin === 'null') return origin === 'null';
+  try { return new URL(origin).host !== String(h.host || ''); } catch(e){ return true; }
+}
+
+/* ?ok=sent|agreed|talk بعد إرسال رسالة أو اتفاق (إعادة توجيه بعد POST، فلا يُعاد الإرسال بتحديث الصفحة) */
+function queryOk(req){
+  let v = req.query && req.query.ok;
+  if(v === undefined){
+    try { v = new URL(String(req.url || ''), 'http://x').searchParams.get('ok'); } catch(e){ v = null; }
+  }
+  return v === 'sent' || v === 'agreed' || v === 'talk' || v === 'self' || v === 'hw' ? v : '';
+}
+
+/* الواجب الذي رُفع له للتو (?h=) — لعرض النتيجة على بطاقته */
+function queryHw(req){
+  let v = req.query && req.query.h;
+  if(v === undefined){ try { v = new URL(String(req.url || ''), 'http://x').searchParams.get('h'); } catch(e){ v = null; } }
+  return typeof v === 'string' && UUID_RE.test(v) ? v : '';
+}
+
+/* رقم الدخول من رابط البطاقة (?u=) — يُقبل بشكله الصارم فقط، وإلا يُهمل بصمت */
+function queryLogin(req){
+  let v = req.query && req.query.u;
+  if(v === undefined){
+    try { v = new URL(String(req.url || ''), 'http://x').searchParams.get('u'); } catch(e){ v = null; }
+  }
+  if(Array.isArray(v)) v = v[0];
+  const login = normLogin(typeof v === 'string' ? v : '');
+  return LOGIN_RE.test(login) ? login : '';
+}
 
 /* opts: { createClient, url, key, limiter, now } للاختبار؛ الافتراضي: متغيرات البيئة والحزمة تُحمَّل عند الطلب فقط. */
 function createHandler(opts){
@@ -486,25 +977,134 @@ function createHandler(opts){
     const sess = verifySession(skey, readCookie(req, COOKIE), now);
     const ip = clientIp(req);
 
-    const showStudent = async (msg, cookie) => {
+    /* cardLogin: رقم دخول من رابط بطاقة QR (GET /m?u=…) — يملأ نموذج الدخول فقط، ولا يدخل به أحدًا */
+    /* chatMsg: نتيجة إرسال رسالة — تُعرض داخل قسم الرسائل لا أعلى الصفحة */
+    const showStudent = async (msg, cookie, cardLogin, draft, chatMsg, agreeMsg, agreeFor, selfMsg, selfDraft, hwMsg, hwFor) => {
       let r;
-      try { r = await loadSession(supabase, sess); } catch(e){ return sendPage(res, 503, buildLoginPage(nonce, MSG.down), nonce); }
-      if(!r.ok) return sendPage(res, 200, buildLoginPage(nonce, r.why === 'stopped' ? MSG.stopped : null), nonce, clear);
-      if(!r.data) return sendPage(res, 200, buildMessagePage('صفحتك جاهزة', 'لم ينشر معلمك درجاتك بعد. عُد لاحقًا.', nonce), nonce, cookie);
-      return sendPage(res, 200, buildStudentPage(r.data, nonce, { publishedAt: r.publishedAt, msg }), nonce, cookie);
+      try { r = await loadSession(supabase, sess); } catch(e){ return sendPage(res, 503, buildLoginPage(nonce, MSG.down, cardLogin), nonce); }
+      if(!r.ok) return sendPage(res, 200, buildLoginPage(nonce, r.why === 'stopped' ? MSG.stopped : null, cardLogin), nonce, clear);
+      /* بطاقة طالب آخر على جوال داخل بحساب (أخوان بجوال واحد): نموذج دخول برقم البطاقة بدل صفحة صاحب الجلسة */
+      if(cardLogin && r.account.login_id !== cardLogin) return sendPage(res, 200, buildLoginPage(nonce, MSG.other, cardLogin), nonce);
+      /* الرسائل (المرحلة 2): فشلها أو غياب الدالة قبل تحديث القاعدة لا يمنع عرض الدرجات */
+      let inbox = null;
+      if(method !== 'HEAD') try { /* HEAD لا يعلّم رسائل المعلم مقروءة */
+        const ib = await supabase.rpc('portal_student_inbox', { p_account: sess.account, p_sv: sess.sv });
+        inbox = ib && !ib.error ? normalizeInbox(ib.data) : null;
+      } catch(e){ inbox = null; }
+      let hw = null;
+      if(method !== 'HEAD') try {
+        const hr = await supabase.rpc('portal_student_homework', { p_account: sess.account, p_sv: sess.sv });
+        hw = hr && !hr.error ? normalizeHomework(hr.data) : null;
+      } catch(e){ hw = null; }
+      const shown = (inbox && (inbox.allowed || inbox.list.length || inbox.followups.length || inbox.selfAllowed)) || (hw && hw.allowed);
+      if(!r.data && !shown){
+        const m = chatMsg || agreeMsg || selfMsg || hwMsg || msg;
+        return sendPage(res, 200, buildMessagePage('صفحتك جاهزة', (m && !m.ok ? m.text + ' ' : '') + 'لم ينشر معلمك درجاتك بعد. عُد لاحقًا.', nonce), nonce, cookie);
+      }
+      const data = r.data || normalizePayload({ v: 1 });
+      return sendPage(res, 200, buildStudentPage(data, nonce, { publishedAt: r.publishedAt, msg, inbox, draft, chatMsg, agreeMsg, agreeFor, selfMsg, selfDraft, hw, hwMsg, hwFor, today: riyadhToday(now), unpublished: !r.data }), nonce, cookie);
     };
 
     if(method !== 'POST'){
-      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, readCookie(req, COOKIE) ? clear : null);
-      return showStudent(null, null);
+      const cardLogin = queryLogin(req);
+      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, cardLogin ? MSG.card : null, cardLogin), nonce, readCookie(req, COOKIE) ? clear : null);
+      const ok = queryOk(req);
+      return showStudent(null, null, cardLogin, '', ok === 'sent' ? MSG.sent : null, ok === 'agreed' ? MSG.agreed : (ok === 'talk' ? MSG.talk : null), null, ok === 'self' ? MSG.self : null, null, ok === 'hw' ? MSG.hw : null, ok === 'hw' ? queryHw(req) : '');
     }
 
-    let f;
-    try { f = await readForm(req); }
+    let f, upload = null;
+    const isMultipart = /^multipart\/form-data/i.test(String((req.headers && req.headers['content-type']) || ''));
+    try {
+      if(isMultipart){ const mp = await readMultipart(req); f = mp.fields; upload = mp.file; if(f.a !== 'hw') throw new BodyError(400); }
+      else f = await readForm(req);
+    }
     catch(e){ return sendPage(res, e instanceof BodyError ? e.status : 400, buildLoginPage(nonce, MSG.bad), nonce); }
     const act = f.a;
+    /* دفاع إضافي فوق SameSite=Lax: أوامر الجلسة لا تُقبل من موقع آخر */
+    if((act === 'msg' || act === 'agree' || act === 'self' || act === 'hw' || act === 'password' || act === 'logout') && crossSite(req)){
+      return sendPage(res, 403, buildMessagePage('غير مسموح', 'أرسل من صفحتك نفسها.', nonce), nonce);
+    }
 
     if(act === 'logout') return sendPage(res, 200, buildLoginPage(nonce, MSG.out), nonce, clear);
+
+    if(act === 'msg'){
+      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      const text = typeof f.t === 'string' ? f.t.replace(/\r\n?/g, '\n').replace(BIDI_RE, '').slice(0, 2100) : '';
+      if(!text.trim()) return showStudent(null, null, '', text, MSG.msgBad);
+      let r;
+      try { r = await supabase.rpc('portal_send_message', { p_account: sess.account, p_sv: sess.sv, p_body: text }); } catch(e){ r = { error: e }; }
+      if(r.error || !r.data) return showStudent(null, null, '', text, MSG.down);
+      const st = r.data.status;
+      if(st === 'ok') return redirect(res, null, '/m?ok=sent#chat');
+      if(st === 'gone') return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      if(st === 'off') return showStudent(null, null, '', text, MSG.msgOff);
+      if(st === 'limit') return showStudent(null, null, '', text, MSG.msgLimit);
+      return showStudent(null, null, '', text, MSG.msgBad);
+    }
+
+    if(act === 'agree'){
+      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      const fid = String(f.f || ''), status = f.st === 'wants_talk' ? 'wants_talk' : (f.st === 'agreed' ? 'agreed' : '');
+      if(!UUID_RE.test(fid) || !status) return showStudent(null, null, '', '', null, MSG.agreeBad, fid);
+      /* الخيارات من مكتبة نوع هذه المتابعة نفسها (تُقرأ من القاعدة بجلسته) — النص لا يأتي من الطلب */
+      let ib;
+      try { ib = await supabase.rpc('portal_student_inbox', { p_account: sess.account, p_sv: sess.sv }); } catch(e){ ib = { error: e }; }
+      const box = ib && !ib.error ? normalizeInbox(ib.data) : null;
+      if(!box) return showStudent(null, null, '', '', null, MSG.down, fid);
+      const fu = box.followups.find(x => x.id === fid);
+      if(!fu) return showStudent(null, null, '', '', null, MSG.agreeGone, fid);
+      const key = faLibraryKey(fu.reasonType, fu.focus);
+      if(f.k !== key) return showStudent(null, null, '', '', null, MSG.agreeChanged, fid);
+      const lib = FA_LIBRARY[key];
+      const pick = (list, v) => (typeof v === 'string' && /^\d$/.test(v) && Number(v) < list.length) ? list[Number(v)] : '';
+      const commitment = pick(lib.commitments, f.c), support = pick(lib.supports, f.s);
+      if(status === 'agreed' && (!commitment || !support)) return showStudent(null, null, '', '', null, MSG.agreeBad, fid);
+      let r;
+      try { r = await supabase.rpc('portal_followup_agree', { p_account: sess.account, p_sv: sess.sv, p_followup: fid, p_status: status, p_commitment: commitment, p_support: support }); } catch(e){ r = { error: e }; }
+      if(r.error || !r.data) return showStudent(null, null, '', '', null, MSG.down, fid);
+      const st = r.data.status;
+      if(st === 'ok') return redirect(res, null, status === 'agreed' ? '/m?ok=agreed#agree' : '/m?ok=talk#agree');
+      if(st === 'gone') return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      if(st === 'done') return showStudent(null, null, '', '', null, MSG.agreeDone, fid);
+      if(st === 'closed' || st === 'off') return showStudent(null, null, '', '', null, MSG.agreeGone, fid);
+      return showStudent(null, null, '', '', null, MSG.agreeBad, fid);
+    }
+
+    if(act === 'self'){
+      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      const sf = readSelfForm(f);
+      /* نقص بند: يُعاد النموذج بما اختاره (لا يضيع) */
+      if(!sf){
+        const part = { answers: Object.fromEntries(SA_ITEMS.map(it => [it.key, /^[1-4]$/.test(String(f[it.key] || '')) ? Number(f[it.key]) : 0])), note: typeof f.n === 'string' ? f.n.slice(0, 300) : '' };
+        return showStudent(null, null, '', '', null, null, null, MSG.selfBad, part);
+      }
+      let r;
+      try { r = await supabase.rpc('portal_self_assess', { p_account: sess.account, p_sv: sess.sv, p_answers: sf.answers, p_note: sf.note }); } catch(e){ r = { error: e }; }
+      if(r.error || !r.data) return showStudent(null, null, '', '', null, null, null, MSG.down, sf);
+      const st = r.data.status;
+      if(st === 'ok') return redirect(res, null, '/m?ok=self#self');
+      if(st === 'gone') return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      if(st === 'off') return showStudent(null, null, '', '', null, null, null, MSG.selfOff);
+      return showStudent(null, null, '', '', null, null, null, MSG.selfBad, sf);
+    }
+
+    if(act === 'hw'){
+      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      const hid = String(f.h || '');
+      const show = m => showStudent(null, null, '', '', null, null, null, null, null, m, hid);
+      if(!isMultipart || !UUID_RE.test(hid)) return show(MSG.hwType);
+      if(!upload || !upload.data.length) return show(MSG.hwType);
+      if(upload.data.length > HW_MAX_FILE) return show(MSG.hwBig);
+      const mime = sniffMime(upload.data);
+      if(!mime) return show(MSG.hwType);
+      const clean = stripImageMeta(upload.data, mime);
+      if(!clean || !clean.length) return show(MSG.hwType);
+      const note = typeof f.n === 'string' ? f.n.replace(/\r\n?/g, '\n').replace(BIDI_RE, '').trim().slice(0, 300) : '';
+      const st = await hwUpload(supabase, sess, hid, mime, clean, note);
+      if(st === 'ok') return redirect(res, null, '/m?ok=hw&h=' + hid + '#hw-' + hid);
+      if(st === 'gone') return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      return show({ off: MSG.hwOff, closed: MSG.hwClosed, limit: MSG.hwLimit, bad: MSG.hwType }[st] || MSG.down);
+    }
 
     if(act === 'password'){
       if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
@@ -586,3 +1186,19 @@ module.exports.normLogin = normLogin;
 module.exports.normSecret = normSecret;
 module.exports.loadSession = loadSession;
 module.exports.LOGIN_RE = LOGIN_RE;
+module.exports.queryLogin = queryLogin;
+module.exports.normalizeInbox = normalizeInbox;
+module.exports.chatHtml = chatHtml;
+module.exports.crossSite = crossSite;
+module.exports.FA_LIBRARY = FA_LIBRARY;
+module.exports.FA_NO_SUPPORT = FA_NO_SUPPORT;
+module.exports.SA_ITEMS = SA_ITEMS;
+module.exports.hwHtml = hwHtml;
+module.exports.normalizeHomework = normalizeHomework;
+module.exports.sniffMime = sniffMime;
+module.exports.stripImageMeta = stripImageMeta;
+module.exports.readMultipart = readMultipart;
+module.exports.SA_SCALES = SA_SCALES;
+module.exports.selfHtml = selfHtml;
+module.exports.readSelfForm = readSelfForm;
+module.exports.agreeHtml = agreeHtml;

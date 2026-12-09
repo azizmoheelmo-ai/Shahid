@@ -84,9 +84,10 @@ function faBuildAgreement(reasonType, input, todayIso, focus){
 /* سطر قصير للعرض بملف الطالب وشاشة المراجعة (النص يُهرَّب عند الإدراج) */
 function faSummaryLine(a){
   if(!a || typeof a !== 'object') return '';
-  if(a.status === 'wants_talk') return 'طلب الطالب أن يتحدث معك أولًا' + (a.commitment ? ' — مال إلى: ' + a.commitment : '');
+  const src = a.mode === 'portal' ? ' (من صفحته)' : '';
+  if(a.status === 'wants_talk') return 'طلب الطالب أن يتحدث معك أولًا' + (a.commitment ? ' — مال إلى: ' + a.commitment : '') + src;
   if(a.status !== 'agreed') return '';
-  return 'اتفقنا: ' + a.commitment + (a.support && a.support !== FA_NO_SUPPORT ? ' — ودعمك له: ' + a.support : '');
+  return 'اتفقنا: ' + a.commitment + (a.support && a.support !== FA_NO_SUPPORT ? ' — ودعمك له: ' + a.support : '') + src;
 }
 
 function faFirstName(fullName){

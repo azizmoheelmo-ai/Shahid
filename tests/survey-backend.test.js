@@ -179,7 +179,9 @@ test('surveyNewCode: 10 أحرف من الأبجدية بلا الملتبسة،
 
 /* ================= SQL: مساعدات ================= */
 const SQL = fs.readFileSync(path.join(root, 'sql-updates-run-in-supabase.sql'), 'utf8');
-const BLOCK = SQL.slice(SQL.indexOf('-- ============ استبانة رضا المستفيدين (SURVEYS.md) ============'));
+const BLOCK_START = SQL.indexOf('-- ============ استبانة رضا المستفيدين (SURVEYS.md) ============');
+/* الكتلة وحدها (حتى الكتلة التالية) — لا ما أُضيف بعدها من كتل أخرى */
+const BLOCK = SQL.slice(BLOCK_START, SQL.indexOf('-- ============ متابعة مؤشرات القيادة المدرسية', BLOCK_START));
 function tableBody(name){
   const i = BLOCK.indexOf(`create table if not exists public.${name} (`);
   assert.ok(i > -1, 'الجدول موجود: ' + name);
