@@ -42,4 +42,11 @@
     <!-- تصوير الشواهد والإيصالات من النماذج (<input capture>) -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- «الكاميرا» في النماذج (<input capture>): يسأل Capacitor أندرويد هل يوجد تطبيق كاميرا قبل فتحه، ومن أندرويد 11
+         لا يرى التطبيق غيره إلا بإعلان هنا؛ وبدونه يرجع بصمت إلى اختيار الصور (المعرض) بدل الكاميرا (2026-12-15) -->
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
 </manifest>
