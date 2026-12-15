@@ -105,3 +105,14 @@ test('الدخول بالبصمة: كلمة المرور في Keystore لا تُ
   assert.ok(!/innerHTML/.test(shim.slice(shim.indexOf('function bioRender'), shim.indexOf('function bioRefresh'))), 'البريد نص لا HTML');
   assert.match(shim, /finally\{ bioViaPrompt = false; \$\('authPassword'\)\.value = ''; \}/, 'كلمة المرور لا تبقى في الحقل');
 });
+
+test('«الكاميرا» تفتح الكاميرا لا المعرض: إعلان IMAGE_CAPTURE ومسار الصورة الملتقطة (2026-12-15)', () => {
+  /* Capacitor (BridgeWebChromeClient) يفتح الكاميرا لـ<input capture> فقط إن رأى تطبيق كاميرا (resolveActivity)
+     واستطاع إنشاء رابط للصورة في getExternalFilesDir(Pictures) عبر FileProvider؛ وإن تعذّر أحدهما رجع بصمت
+     إلى اختيار الصور (المعرض). من أندرويد 11 لا يُرى تطبيق الكاميرا بلا <queries>، ومسار Pictures/ لم يكن في file_paths. */
+  const man = read('android-app/android/app/src/main/AndroidManifest.xml');
+  assert.match(man, /<queries>[\s\S]*<action android:name="android\.media\.action\.IMAGE_CAPTURE" \/>[\s\S]*<\/queries>/);
+  const paths = read('android-app/android/app/src/main/res/xml/file_paths.xml');
+  assert.match(paths, /<external-files-path name="[^"]+" path="Pictures\/" \/>/);
+  assert.match(man, /android:authorities="\$\{applicationId\}\.fileprovider"/, 'السلطة التي يطلبها Capacitor');
+});
