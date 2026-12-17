@@ -365,3 +365,29 @@ test('اختبار السلّم (معيار): يظهر بجانب «رصد» و�
   assert.equal(app.__calls[0][3], 'test');
   assert.equal(app.__calls[0][4], 'rb', 'يُفتح على هذا الاختبار لا آخر اختبار');
 });
+
+/* انحدار (3.x): بعد حفظ خانة أو ترحيل رصيد من صفحة الطالب لا يتغيّر الرقم الظاهر حتى تحديث الصفحة —
+   repaintCrmGradesKeepScroll كانت تشترط وجود الجدول (.crm-grade-wrap) وهو لا يظهر إلا في عرض الفترة */
+test('انحدار: إعادة الرسم بعد التعديل تشمل صفحة الطالب والقائمة (بلا جدول)، ولا تكتب فوق الملخص أو الإعداد', () => {
+  const app = loadApp({ currentUser: { id: 'u1' } });
+  app.__g = G(COLS, [S('t1', 'a', 4)]);
+  runInAppContext(app, `
+    crmStudents = [{ id: 'a', full_name: 'سامي', section_id: 'S' }, { id: 'b', full_name: 'فهد', section_id: 'S' }];
+    crmSectionLabel = () => 'ثاني/٦'; crmGradesSectionId = () => 'S'; crmGradeScrollHint = () => {};
+    /* حاوية بـquerySelector حقيقي على نصها (الـDOM الوهمي يرجع عنصرًا لأي محدِّد فيخفي الخلل) */
+    window.__box = { innerHTML: '', querySelector(sel){ const m = sel[0] === '#' ? 'id="' + sel.slice(1) + '"' : 'class="' + sel.slice(1) + '"';
+      return this.innerHTML.indexOf(m) === -1 ? null : { scrollLeft: 0, scrollTop: 0 }; } };
+    const __gid = document.getElementById.bind(document);
+    document.getElementById = id => id === 'crmGradesBody' ? window.__box : __gid(id);
+    crmGrades = __g; crmGradeStudentId = 'a'; paintCrmGradesCached();`);
+  const body = () => runInAppContext(app, 'window.__box.innerHTML');
+  assert.doesNotMatch(body(), /crm-grade-wrap/, 'صفحة الطالب بلا جدول');
+  const before = body();
+  /* تعديل الدرجة (كما يفعل حفظ الخانة أو إعادة التحميل بعد الترحيل) ثم إعادة الرسم */
+  runInAppContext(app, `crmGrades.scores = [{ column_id: 't1', student_id: 'a', score: 9 }]; repaintCrmGradesKeepScroll();`);
+  assert.notEqual(body(), before, 'الصفحة أُعيد رسمها بالدرجة الجديدة');
+  assert.match(body(), /id="crmGsPage"/);
+  /* الملخص/الإعداد معروض: لا يُكتب فوقه */
+  runInAppContext(app, `window.__box.innerHTML = '<div id="sumX">ملخص</div>'; repaintCrmGradesKeepScroll();`);
+  assert.equal(body(), '<div id="sumX">ملخص</div>');
+});

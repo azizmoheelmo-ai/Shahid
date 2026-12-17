@@ -541,7 +541,12 @@ function paintCrmGradesCached(){
   crmGradeScrollHint();
 }
 
+/* الغلاف #crmGsPage علامة «الكشف هو المعروض» (لا الملخص ولا الإعداد ولا التحميل) — تعتمد عليها repaintCrmGradesKeepScroll */
 function crmGradesPageHtml(g){
+  return '<div id="crmGsPage">' + crmGradesPageInnerHtml(g) + '</div>';
+}
+
+function crmGradesPageInnerHtml(g){
   if(crmGradeStudentId){
     const page = crmGradeStudentPageHtml(g, crmGradeStudentId);
     if(page) return page;
@@ -836,15 +841,17 @@ function crmGradeScrollHint(){
   upd();
 }
 
-/* إعادة رسم الصفحة المحمّلة مع حفظ موضع تمرير الجدول (بعد حفظ خانة) */
+/* إعادة رسم الصفحة المحمّلة (بعد حفظ خانة أو ترحيل رصيد) مع حفظ موضع تمرير الجدول إن وُجد.
+   انحدار: كان الشرط وجود الجدول (.crm-grade-wrap)، والجدول لا يظهر إلا في عرض الفترة — فصفحة الطالب
+   والقائمة لا تُعاد رسمًا ويبقى الرقم القديم حتى تحديث الصفحة. الشرط الآن: الكشف هو المعروض (#crmGsPage) */
 function repaintCrmGradesKeepScroll(){
   const box = document.getElementById('crmGradesBody');
-  const wrap = box && box.querySelector('.crm-grade-wrap');
-  if(!wrap) return; /* لا جدول معروض (انتقل لشاشة أخرى) */
-  const left = wrap.scrollLeft, top = wrap.scrollTop;
+  if(!box || !box.querySelector('#crmGsPage')) return; /* المعروض ملخص أو إعداد أو تحميل: لا نكتب فوقه */
+  const wrap = box.querySelector('.crm-grade-wrap');
+  const left = wrap ? wrap.scrollLeft : 0, top = wrap ? wrap.scrollTop : 0;
   paintCrmGradesCached();
   const now = box.querySelector('.crm-grade-wrap');
-  if(now){ now.scrollLeft = left; now.scrollTop = top; }
+  if(wrap && now){ now.scrollLeft = left; now.scrollTop = top; }
 }
 
 /* ============ تعديل درجة خانة واحدة ============ */
