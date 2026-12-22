@@ -74,7 +74,7 @@ test('التحقق: تشفير bcrypt، عدّاد أخطاء وقفل متصا�
   assert.ok(d.indexOf("'stopped'") > d.indexOf('if not (v_ok or v_setup) then'));
   const iss = fnDef('portal_issue_codes');
   assert.match(iss, /password_hash = null, session_version = a\.session_version \+ 1/, 'الرمز الجديد يُبطل كلمة المرور والجلسات');
-  assert.match(iss, /extensions\.crypt\(v_code, extensions\.gen_salt\('bf', 8\)\)/, 'الرمز لا يُخزَّن نصًا');
+  assert.match(iss, /extensions\.crypt\(v_code, extensions\.gen_salt\('bf', 8\)\)/, 'التحقق من الرمز بالتشفير وحده');
   assert.match(fnDef('portal_activate'), /char_length\(p_password\) < 6 or octet_length\(p_password\) > 72/);
 });
 
@@ -481,6 +481,8 @@ test('spNeedsCode: «لا رمز له» = بلا حساب أو برمز انته
    لا تُستعاد، و«رموز لمن لا حساب له» كان يتجاهلهم، و«طباعة للجميع» كان يتخطاهم. */
 function cardsClient(log, accounts){
   const c = portalClient(log);
+  c.rpc = async (name, args) => { log.push({ rpc: name, args }); await new Promise(r => setTimeout(r, 5));
+    return { data: args.p_student_ids.map(id => ({ student_id: id, login_id: 'L' + id, code: '123456', expires_at: '2099-01-21T00:00:00Z' })), error: null }; };
   const from = c.from;
   c.from = table => {
     const api = from(table);
@@ -529,7 +531,7 @@ test('بطاقات الدخول: «لمن لا رمز له» بلا تأكيد �
   log.filter(l => l.table === 'student_portal_accounts').forEach(l => assert.ok(l.filters.some(([c, v]) => c === 'teacher_id' && v === 'u1')));
 });
 
-/* ============ رموز البطاقات على جهاز المعلم (4.14) ============ */
+/* ============ رموز البطاقات في حساب المعلم (4.15) ============ */
 const EXP = '2027-01-21T00:00:00+00:00', NOW = Date.parse('2026-12-23T00:00:00Z');
 
 test('spCodeState: يُطبع الرمز المطابق لحساب الطالب الآن فقط', () => {
@@ -548,34 +550,71 @@ test('spCodeState: يُطبع الرمز المطابق لحساب الطالب 
   assert.equal(s({}, acc()), 'drop');
 });
 
-test('الرموز محفوظة على الجهاز: تعود بعد مغادرة الشاشة، وتُمحى بدخول الطالب وبحساب آخر وبالخروج، وتخزين تالف لا يكسر الشاشة', async () => {
-  const log = [];
-  let rows = [];
-  const app = loadApp({ supabaseClient: cardsClient(log, () => rows), currentUser: { id: 'u1' } });
-  runInAppContext(app, `showToast = () => {}; crmSectionById = id => ({ id, name: '1' }); crmSectionLabel = () => 'ش'; spPublish = async () => {}; spPrintCards = async () => {};
+test('الرموز محفوظة في الحساب: تظهر على جهاز آخر، بتصفية المعلم صراحةً، وتسقط بدخول الطالب، وتعذّر قراءتها لا يعرض «رموز جديدة»', async () => {
+  const log = [], exp = new Date(Date.now() + 29 * 864e5).toISOString();
+  const acc = id => ({ student_id: id, login_id: 'L' + id, setup_expires_at: exp });
+  const db = { student_portal_accounts: [acc('a'), acc('b')], student_portal_snapshots: ['a', 'b'].map(id => ({ student_id: id, published_at: '2026-12-22' })),
+    student_portal_card_codes: ['a', 'b'].map((id, i) => ({ student_id: id, login_id: 'L' + id, code: '11111' + i, expires_at: exp, printed_at: null })) };
+  let fail = null, keep = null;
+  const client = { auth: portalClient([]).auth, rpc: async (name, args) => { log.push({ rpc: name, args }); return { data: 1, error: keep }; }, from: table => {
+    const q = { table, eq: [], op: 'select' }; log.push(q); const api = {};
+    ['select', 'in', 'order', 'limit', 'is', 'range', 'gt', 'gte', 'neq', 'not', 'lt'].forEach(m => { api[m] = () => api; });
+    api.eq = (c, v) => { q.eq.push([c, v]); return api; }; api.update = v => { q.op = 'update'; q.values = v; return api; };
+    api.then = (x, y) => Promise.resolve(fail === table ? { data: null, error: { message: 'x' } } : { data: db[table] || [], error: null }).then(x, y); return api; } };
+  const app = loadApp({ supabaseClient: client, currentUser: { id: 'u1' } });
+  runInAppContext(app, `showToast = () => {}; crmSectionById = id => ({ id, name: '1' }); crmSectionLabel = () => 'ش';
     crmStudentsOfSection = () => ['a', 'b'].map(id => ({ id, full_name: id, section_id: 'sec1' }));`);
-  const kept = u => app.localStorage.getItem('sp_codes_' + u);
   const body = () => runInAppContext(app, `document.getElementById('spBody').innerHTML`);
-  const exp = new Date(Date.now() + 29 * 864e5).toISOString();
-  runInAppContext(app, `spCodesKeep('u1', [{ student_id: 'a', login_id: 'La', code: '111111', expires_at: '${exp}' }, { student_id: 'b', login_id: 'Lb', code: '222222', expires_at: '${exp}' }])`);
-  rows = [{ student_id: 'a', login_id: 'La', setup_expires_at: exp }, { student_id: 'b', login_id: 'Lb', setup_expires_at: exp }];
   await runInAppContext(app, `openStudentPortal('sec1')`);
-  assert.equal(runInAppContext(app, 'spState.issued.size'), 2, 'شاشة جديدة: الرموز حاضرة للطباعة');
-  assert.doesNotMatch(body(), /تعذّر حفظ الرموز/);
-  rows[0] = { student_id: 'a', login_id: 'La', activated_at: new Date().toISOString() };
+  assert.match(body(), /طباعة بطاقات الدخول \(2\)/, 'جهاز لم يُصدر شيئًا');
+  log.filter(q => q.table === 'student_portal_card_codes').forEach(q => assert.ok(q.eq.some(([c, v]) => c === 'teacher_id' && v === 'u1')));
+  log.length = 0;
+  runInAppContext(app, `spCodesPrinted(spState, 'u1', ['a', 'b'])`);
+  const up = log.find(q => q.op === 'update');
+  assert.deepEqual([up.table, Object.keys(up.values), up.eq[0].join()], ['student_portal_card_codes', ['printed_at'], 'teacher_id,u1']);
+  /* انقطاع أثناء القراءة: تبقى الطباعة ولا يُدعى المعلم لإلغاء بطاقات تعمل */
+  fail = 'student_portal_card_codes';
   await runInAppContext(app, 'spLoad()');
-  assert.deepEqual(Object.keys(JSON.parse(kept('u1'))), ['b'], 'دخل الطالب: يُمحى رمزه');
-  runInAppContext(app, `spCodesKeep('u2', [{ student_id: 'z', login_id: 'Lz', code: '9', expires_at: '${exp}' }])`);
-  assert.equal(kept('u2'), null, 'نتيجة وصلت بعد تبديل الحساب لا تُحفظ');
+  assert.match(body(), /طباعة بطاقات الدخول \(2\)/); assert.match(body(), /تعذّر التحميل/);
+  await runInAppContext(app, `openStudentPortal('sec1')`);
+  assert.doesNotMatch(body(), /id="spNewBtn"/, 'فتح جديد مع تعذّر القراءة');
+  fail = null;
+  db.student_portal_accounts[0] = { student_id: 'a', login_id: 'La', activated_at: new Date().toISOString() };
+  await runInAppContext(app, 'spLoad()');
+  assert.deepEqual([...runInAppContext(app, '[...spState.issued.keys()]')], ['b'], 'دخل: لا تُطبع بطاقته ولو تأخّر حذفها');
+
+  /* نقل ما حفظه 4.14 على الجهاز: يبقى عند الفشل، ويُمحى بعد النجاح، ولا يُكتب جديد */
+  const kept = u => app.localStorage.getItem('sp_codes_' + u);
+  db.student_portal_card_codes = [];
+  app.localStorage.setItem('sp_codes_u1', JSON.stringify({ b: { login: 'Lb', code: '222222', exp, printed: true } }));
+  keep = { message: 'x' };
+  await runInAppContext(app, 'spLoad()'); await new Promise(r => setTimeout(r, 5));
+  assert.ok(kept('u1')); assert.match(body(), /طباعة بطاقات الباقين \(1\)|طباعة البطاقات المحفوظة \(1\)/);
+  keep = null; log.length = 0;
+  await runInAppContext(app, 'spLoad()'); await new Promise(r => setTimeout(r, 5));
+  assert.deepEqual(JSON.parse(JSON.stringify(log.find(l => l.rpc).args)), { p_codes: [{ student_id: 'b', code: '222222', printed: true }] });
+  assert.equal(kept('u1'), null);
   app.localStorage.setItem('sp_codes_u1', '{تالف');
   await runInAppContext(app, 'spLoad()');
   assert.match(body(), /tlx-status/);
-  app.localStorage.setItem('sp_codes_u1', '{"b":{}}'); app.localStorage.setItem('sp_codes_u2', '{"b":{}}');
-  await runInAppContext(app, `currentUser = { id: 'u2' }; spCodesForget('u2')`);
-  assert.equal(kept('u1'), null, 'حساب آخر على الجهاز نفسه');
-  assert.notEqual(kept('u2'), null);
+  app.localStorage.setItem('sp_codes_u2', '{"b":{}}'); app.localStorage.setItem('sp_codes_u1', '{}');
   await runInAppContext(app, 'sb.auth.signOut = async () => ({}); handleLogout()');
-  assert.equal(kept('u2'), null, 'الخروج يمحو الكل');
+  assert.equal(kept('u1'), null); assert.equal(kept('u2'), null, 'الخروج يمحو نسخة الجهاز');
+});
+
+test('جدول رموز البطاقات: لصاحبه وحده، بلا كتابة مباشرة، ويُحذف الرمز حين يبطل، والملفان متطابقان', () => {
+  const sql = fs.readFileSync(path.join(root, 'sql-updates-run-in-supabase.sql'), 'utf8');
+  const cut = s => s.slice(s.indexOf('-- رموز بطاقات الدخول كما صدرت (4.15'), s.indexOf('create table if not exists public.student_portal_snapshots ('));
+  const blk = cut(sql);
+  assert.equal(cut(runInAppContext(loadApp(), 'buildSchemaSql()')), blk);
+  assert.match(blk, /for select using \(auth\.uid\(\) = teacher_id and expires_at > now\(\)\)/);
+  assert.doesNotMatch(blk, /is_admin|grant (insert|delete|all)|to anon/);
+  assert.match(blk, /revoke all on public\.student_portal_card_codes from anon, authenticated;/);
+  assert.match(blk, /grant update \(printed_at\) on/);
+  assert.match(blk, /after update of setup_hash on public\.student_portal_accounts/);
+  assert.match(sql, /revoke execute on function public\.portal_keep_codes\(jsonb\) from public, anon;/);
+  const k = sql.slice(sql.indexOf('function public.portal_keep_codes'), sql.indexOf('revoke execute on function public.portal_keep_codes'));
+  assert.match(k, /am_disabled\(\)/); assert.match(k, /t\.teacher_id = v_uid/); assert.match(k, /crypt\(r\.code, a\.setup_hash\) <> a\.setup_hash/);
 });
 
 test('phSetupPlan: خطوة الشعبة وزرها الرئيسي في كل حالة', () => {
