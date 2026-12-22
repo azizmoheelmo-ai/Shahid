@@ -64,6 +64,10 @@ test('المقارنة: لا تغيير قبل «نفّذ»، ثم إضافة و
   expect(await db(page)).toEqual(before);
   await page.getByLabel('راكان وهمي التجريبي').selectOption('move:B');
   await page.getByLabel('زائد وهمي قديم').selectOption('same:M8');                       /* هو نفسه: فلا يُضاف M8 */
+  const m8 = page.getByLabel('غيث جديد وهمي', { exact: true });
+  await expect(m8).not.toBeChecked(); await expect(m8).toBeDisabled(); await expect(page.locator('#mdrNew')).toContainText('لن يُضاف: اخترت أنه «زائد وهمي قديم»');
+  await page.getByLabel('زائد وهمي قديم').selectOption(''); await expect(m8).toBeChecked(); await expect(m8).toBeEnabled();      /* التراجع عن الاختيار يعيده */
+  await page.getByLabel('زائد وهمي قديم').selectOption('same:M8');
   await page.getByLabel('هادي ناصر فواز وهمي').selectOption('move:s3');
   await page.getByLabel('بندر ساهر - التجريبي').selectOption('restore:s4');
   await page.getByLabel('وليد سالم فواز مضفر').check();

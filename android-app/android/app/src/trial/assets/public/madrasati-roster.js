@@ -124,8 +124,8 @@
     var line = 'border-bottom:1px solid var(--ui-divider);padding:9px 0;font-size:14px;';
     var tick = function(item, on, main, sub){
       var c = el('input'); c.type = 'checkbox'; c.checked = on; c.style.cssText = 'width:20px;height:20px;flex:none;'; c.setAttribute('aria-label', main); c.addEventListener('change', sum);
-      item.on = c; checks.push(item);
-      return el('label', null, line + 'display:flex;gap:10px;align-items:center;', [c, el('div', null, '', [el('b', main), sub ? el('div', sub, 'font-size:12px;color:var(--ui-body);') : null])]);
+      item.on = c; checks.push(item); item.note = el('div', sub || '', 'font-size:12px;color:var(--ui-body);');
+      return el('label', null, line + 'display:flex;gap:10px;align-items:center;', [c, el('div', null, '', [el('b', main), item.note])]);
     };
     var choose = function(list, item, main, sub, options){
       var x = el('select'); x.className = 'tlx-inp'; x.setAttribute('aria-label', main); x.style.marginTop = '6px';
@@ -185,7 +185,17 @@
       return o;
     }
     function sum(){
-      var o = ops(), t = [];
+      var o = ops(), t = [], taken = {};
+      // من اختير أنه «هو نفسه» لا يبقى بعلامة تحت «طلاب جدد» (صورة المالك 2026-12-22)
+      misses.forEach(function(m){ if(m.pick.value.indexOf('same:') === 0) taken[m.pick.value.slice(5)] = m.s.name; });
+      checks.forEach(function(c){
+        if(c.t !== 'new') return;
+        var by = taken[c.r.id];
+        if(by && !c.on.disabled){ c.was = c.on.checked; c.on.checked = false; c.on.disabled = true; }
+        else if(!by && c.on.disabled && !busy){ c.on.disabled = false; c.on.checked = c.was; }
+        c.note.textContent = by ? 'لن يُضاف: اخترت أنه «' + by + '»' : '';
+      });
+      o = ops();
       [['add', 'يُضاف'], ['move', 'يُنقل'], ['restore', 'يعود من الأرشيف'], ['archive', 'يؤرشف'], ['same', 'يُعتمد اسمه']].forEach(function(x){ if(o[x[0]].length) t.push(x[1] + ' ' + o[x[0]].length); });
       note.textContent = o.clash ? 'اخترت الطالب نفسه مرتين. عدّل الاختيار.' : o.n ? t.join(' · ') : 'لا شيء محدد.';
       note.style.color = o.clash ? 'var(--ui-danger)' : ''; go.disabled = busy || o.clash || !o.n;
