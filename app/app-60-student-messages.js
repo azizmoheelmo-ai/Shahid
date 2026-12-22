@@ -80,25 +80,31 @@ async function portalLoadInteract(uid, ids){
   const out = { perms: [], unread: new Map(), agreed: new Map(), selfWeek: new Map(), hwPending: new Map(), ready: true };
   const week = piWeekStart();
   try{
-    const p = await sb.from('student_portal_permissions').select('id, teacher_id, scope, scope_id, messages, self_assess, followup, homework').eq('teacher_id', uid);
+    const of = (table, cols, part) => sb.from(table).select(cols).eq('teacher_id', uid).in('student_id', part);
+    /* كل الطلبات معًا (spLoad) */
+    const [p, ...groups] = await Promise.all([
+      sb.from('student_portal_permissions').select('id, teacher_id, scope, scope_id, messages, self_assess, followup, homework').eq('teacher_id', uid),
+      ...chunkArray(ids, 100).map(part => Promise.all([
+        of('student_portal_messages', 'student_id', part).eq('sender', 'student').is('read_at', null),
+        /* ما اختاره الطالب من صفحته في متابعاته المفتوحة (ليعرف المعلم أن طالبه اتفق أو يريد الحديث) */
+        of('classroom_followups', 'student_id, agreement', part).eq('status', 'open').is('group_id', null),
+        /* من قيّم نفسه هذا الأسبوع (قبل تحديث القاعدة لا جدول: يُهمل بصمت) */
+        of('student_portal_self_assessments', 'student_id, answers, note', part).eq('week_start', week),
+        of('student_portal_homework_files', 'student_id', part).eq('review_status', 'pending')
+      ]))
+    ]);
     if(p.error) throw p.error;
     out.perms = p.data || [];
-    for(const part of chunkArray(ids, 100)){
-      const u = await sb.from('student_portal_messages').select('student_id').eq('teacher_id', uid).eq('sender', 'student').is('read_at', null).in('student_id', part);
+    groups.forEach(([u, a, sa, hp]) => {
       if(u.error) throw u.error;
       (u.data || []).forEach(r => out.unread.set(r.student_id, (out.unread.get(r.student_id) || 0) + 1));
-      /* ما اختاره الطالب من صفحته في متابعاته المفتوحة (ليعرف المعلم أن طالبه اتفق أو يريد الحديث) */
-      const a = await sb.from('classroom_followups').select('student_id, agreement').eq('teacher_id', uid).eq('status', 'open').is('group_id', null).in('student_id', part);
       if(!a.error) (a.data || []).forEach(r => {
         const g = r.agreement;
         if(g && g.mode === 'portal' && (g.status === 'agreed' || g.status === 'wants_talk') && out.agreed.get(r.student_id) !== 'wants_talk') out.agreed.set(r.student_id, g.status);
       });
-      /* من قيّم نفسه هذا الأسبوع (قبل تحديث القاعدة لا جدول: يُهمل بصمت) */
-      const sa = await sb.from('student_portal_self_assessments').select('student_id, answers, note').eq('teacher_id', uid).eq('week_start', week).in('student_id', part);
       if(!sa.error) (sa.data || []).forEach(r => out.selfWeek.set(r.student_id, r));
-      const hp = await sb.from('student_portal_homework_files').select('student_id').eq('teacher_id', uid).eq('review_status', 'pending').in('student_id', part);
       if(!hp.error) (hp.data || []).forEach(r => out.hwPending.set(r.student_id, (out.hwPending.get(r.student_id) || 0) + 1));
-    }
+    });
   } catch(e){
     out.ready = false;
     out.missing = piMissing(e);

@@ -224,3 +224,56 @@ test('قبل تحديث القاعدة بجدول الحلول: الرسائل �
   assert.match(body(app), /يحتاجك الآن \(1\)/);
   assert.match(body(app), /سؤال/);
 });
+
+/* فيديو المالك 2026-12-22: 17 طلبًا متتاليًا (7 ثوانٍ)، وتُعاد كلها عند كل تبديل شعبة */
+function countRounds(client){
+  /* أعمق سلسلة طلبات متتالية: الطلب يبدأ بعد انتهاء آخر طلب قبله */
+  const s = { now: 0, max: 0, total: 0 }, from = client.from;
+  client.from = t => { const api = from(t), then = api.then; api.then = (a, b) => { const d = s.now + 1; s.total++; s.max = Math.max(s.max, d); return then(v => { s.now = Math.max(s.now, d); return v; }).then(a, b); }; return api; };
+  return s;
+}
+test('السرعة: كل الطلبات معًا (جولتان على الأكثر) لا واحدًا بعد الآخر، ولو زاد الطلاب عن 100', async () => {
+  const log = [], client = hubClient(log, { student_portal_homework_files: [{ id: 'f1', student_id: ST1, homework_id: 'h1', created_at: '2026-12-08T11:00:00Z', review_status: 'pending' }] });
+  const app = loadApp({ supabaseClient: client, currentUser: { id: 'u1' } });
+  setup(app);
+  runInAppContext(app, `for(let i = 0; i < 160; i++) crmStudents.push({ id: 'x' + i, full_name: 'ط' + i, section_id: '${SEC2}' });`);
+  const c = countRounds(client);
+  await runInAppContext(app, `showPortalHub(null, 'inbox')`);
+  assert.ok(c.total >= 15, 'كل القراءات تمّت: ' + c.total);
+  assert.ok(c.max <= 2, 'جولات متتالية: ' + c.max);
+});
+
+test('تبديل الشعبة: تُرسم فورًا من المحمّل بطلابها وحدهم، ثم تُحدَّث من القاعدة؛ ولا يُستعمل محمّل مستخدم آخر', async () => {
+  const log = [], data = { student_portal_accounts: [{ student_id: ST1, activated_at: '2026-12-01', login_id: 'A' }, { student_id: ST3, activated_at: '2026-12-01', login_id: 'B' }],
+    student_portal_messages: [{ id: 'm1', student_id: ST3, sender: 'student', body: 'سؤال خالد', created_at: '2026-12-08T08:00:00Z', read_at: null }] };
+  const app = loadApp({ supabaseClient: hubClient(log, data), currentUser: { id: 'u1' } });
+  setup(app);
+  await runInAppContext(app, `showPortalHub(null, 'inbox')`);
+  data.student_portal_messages.push({ id: 'm2', student_id: ST1, sender: 'student', body: 'وصلت الآن', created_at: '2026-12-08T09:00:00Z', read_at: null });
+  const p = runInAppContext(app, `phSetSection('${SEC}')`);
+  assert.doesNotMatch(body(app), /جارِ التحميل|سؤال خالد/, 'فورًا، وبلا رسالة طالب من شعبة أخرى');
+  assert.match(body(app), /لا شيء ينتظرك/);
+  assert.deepEqual(JSON.parse(runInAppContext(app, `JSON.stringify([...spState.accounts.keys()])`)), [ST1]);
+  await p;
+  assert.match(body(app), /وصلت الآن/, 'التحديث من القاعدة بعدها');
+  const back = runInAppContext(app, `phSetSection(null)`);
+  assert.doesNotMatch(body(app), /جارِ التحميل/);
+  assert.match(body(app), /سؤال خالد/, 'العودة لكل الشعب فورية');
+  assert.match(body(app), /وصلت الآن/, 'وفيها ما حُدّث في الشعبة');
+  await back;
+  const other = runInAppContext(app, `currentUser = { id: 'u2' }; showPortalHub(null, 'inbox', spState.cache)`);
+  assert.match(body(app), /جارِ التحميل/);
+  await other;
+});
+
+test('تعذّر التحديث بعد تحميل سابق: تبقى حالات الطلاب مع تنبيه، ولا يظهرون «لا رمز له»', async () => {
+  const log = [], data = { student_portal_accounts: [{ student_id: ST1, activated_at: '2026-12-01', login_id: 'A' }, { student_id: ST2, activated_at: '2026-12-01', login_id: 'B' }] };
+  const app = loadApp({ supabaseClient: hubClient(log, data), currentUser: { id: 'u1' } });
+  setup(app);
+  await runInAppContext(app, `showPortalHub('${SEC}', 'setup')`);
+  data.__err = 'student_portal_accounts';
+  await runInAppContext(app, `spLoad()`);
+  assert.match(body(app), /tlx-note/);
+  assert.match(body(app), /لا رمز له<b>0<\/b>/);
+  assert.equal(runInAppContext(app, 'spState.cache'), null);
+});
