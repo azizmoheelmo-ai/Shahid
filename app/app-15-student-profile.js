@@ -152,6 +152,13 @@ function closeCrmStudentProfile(){
   }
 }
 
+/* الحصص التي كان الطالب في قائمتها: ما أُنشئ رصده بعد إضافته، وما رُصد له فيه استثناء. يُخزَّن الغياب وحده، فبدون هذا
+   يُحسب طالب أُضيف في منتصف الفصل «حاضرًا» في حصص سبقته (قرار المالك 2026-12-22). بلا تاريخ إضافة: كل الحصص. */
+function lessonsBeforeStudent(oldLessonIds, attendance){
+  const mine = new Set((attendance || []).map(a => a.lesson_id));
+  return (oldLessonIds || []).filter(id => !mine.has(id)).length;
+}
+
 async function loadCrmStudentProfileData(student){
   const uid = currentUser.id;
   const queries = [
@@ -163,10 +170,13 @@ async function loadCrmStudentProfileData(student){
     sb.from('classroom_followups').select('id, group_id, reason_type, reason_text, review_date, status, outcome, next_step, closed_at, created_at, agreement, result').eq('teacher_id', uid).eq('student_id', student.id),
     student.section_id
       ? sb.from('classroom_lessons').select('id', { count: 'exact', head: true }).eq('teacher_id', uid).eq('section_id', student.section_id)
-      : Promise.resolve({ count: 0, error: null })
+      : Promise.resolve({ count: 0, error: null }),
+    student.section_id && student.created_at
+      ? sb.from('classroom_lessons').select('id').eq('teacher_id', uid).eq('section_id', student.section_id).lt('created_at', student.created_at)
+      : Promise.resolve({ data: [], error: null })
   ];
-  const [attRes, incRes, posRes, privRes, fuRes, lessonsRes] = await Promise.all(queries);
-  const failed = [attRes, incRes, posRes, privRes, fuRes, lessonsRes].find(r => r && r.error);
+  const [attRes, incRes, posRes, privRes, fuRes, lessonsRes, oldRes] = await Promise.all(queries);
+  const failed = [attRes, incRes, posRes, privRes, fuRes, lessonsRes, oldRes].find(r => r && r.error);
   if(failed) throw failed.error;
 
   const attendance = attRes.data || [];
@@ -210,7 +220,7 @@ async function loadCrmStudentProfileData(student){
   /* المهام الأدائية المكلَّف بها في الفصل المعروض */
   let tasks = [];
   if(typeof loadStudentTasks === 'function' && typeof crmCurrentTerm === 'function' && appToolOn('tasks')) tasks = await loadStudentTasks(student.id, crmCurrentTerm());
-  return Object.assign(crmProfileRecord(student, { attendance, lessonDates, lessons: lessonsRes.count, incidents: incRes.data, positives: posRes.data, followups: fuRes.data, tasks }),
+  return Object.assign(crmProfileRecord(student, { attendance, lessonDates, lessons: lessonsRes.count, oldLessons: (oldRes.data || []).map(l => l.id), incidents: incRes.data, positives: posRes.data, followups: fuRes.data, tasks }),
     { grades, privateNotes: privRes.data || [] });
 }
 
@@ -218,7 +228,7 @@ async function loadCrmStudentProfileData(student){
 function crmProfileRecord(student, d){
   return {
     attendance: d.attendance.map(a => Object.assign({}, a, { lesson: d.lessonDates.get(a.lesson_id) || null })),
-    recordedLessons: d.lessons || 0,
+    recordedLessons: Math.max(0, (d.lessons || 0) - lessonsBeforeStudent(d.oldLessons, d.attendance)),
     currentSectionId: student.section_id || null,
     studentId: student.id,
     tasks: d.tasks,
@@ -259,11 +269,12 @@ async function loadCrmSectionProfiles(sectionId, students){
     all('classroom_incidents', 'id, incident_date, occurrence_number, current_stage, incident_type_id, notes, referral_letter_generated, referral_receipt_photo_url'),
     all('classroom_positive_notes', 'id, note_date, note_text'),
     all('classroom_followups', 'id, group_id, reason_type, reason_text, review_date, status, outcome, next_step, closed_at, created_at, agreement, result'),
-    sb.from('classroom_lessons').select('id', { count: 'exact', head: true }).eq('teacher_id', uid).eq('section_id', sectionId),
+    fetchAllRows((from, to) => sb.from('classroom_lessons').select('id, created_at').eq('teacher_id', uid).eq('section_id', sectionId).order('id', { ascending: true }).range(from, to)),
     typeof loadTasksOfStudents === 'function' && typeof crmCurrentTerm === 'function' && appToolOn('tasks') ? loadTasksOfStudents(students.map(s => s.id), crmCurrentTerm()) : new Map()
   ]);
   if(held.error) throw held.error;
-  return new Map(students.map(s => [s.id, crmProfileRecord(s, { attendance: att.get(s.id) || [], lessonDates, lessons: held.count, incidents: inc.get(s.id), positives: pos.get(s.id), followups: fu.get(s.id), tasks: tasks.get(s.id) || [] })]));
+  return new Map(students.map(s => [s.id, crmProfileRecord(s, { attendance: att.get(s.id) || [], lessonDates, lessons: held.data.length,
+    oldLessons: s.created_at ? held.data.filter(l => Date.parse(l.created_at) < Date.parse(s.created_at)).map(l => l.id) : [], incidents: inc.get(s.id), positives: pos.get(s.id), followups: fu.get(s.id), tasks: tasks.get(s.id) || [] })]));
 }
 
 async function renderCrmStudentProfile(){

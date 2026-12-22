@@ -533,7 +533,7 @@ test('بطاقات الدخول: «لمن لا رمز له» بلا تأكيد �
 function sectionDb(n){
   const ids = Array.from({ length: n }, (_, i) => 'st' + i);
   const db = {
-    classroom_lessons: [1, 2, 3].map(i => ({ id: 'L' + i, section_id: i === 3 ? 'old' : 'sec1', lesson_date: '2026-10-0' + i, period: i })),
+    classroom_lessons: [1, 2, 3].map(i => ({ id: 'L' + i, section_id: i === 3 ? 'old' : 'sec1', lesson_date: '2026-10-0' + i, period: i, created_at: '2026-10-0' + i + 'T08:00:00Z' })),
     classroom_attendance: ids.flatMap((id, i) => [{ lesson_id: 'L1', status: 'absent' }, { lesson_id: 'L3', status: 'late' }].slice(0, i % 3).map(a => ({ ...a, student_id: id }))),
     classroom_incidents: [{ id: 'i1', student_id: 'st1', incident_type_id: 'T', incident_date: '2026-10-01', notes: 'x' }],
     classroom_incident_types: [{ id: 'T', problem_name: 'تأخر' }],
@@ -554,6 +554,7 @@ function sectionDb(n){
     ['select', 'order', 'limit', 'is'].forEach(m => { q[m] = () => q; });
     q.eq = (k, v) => { rows = rows.filter(r => r[k] === undefined || r[k] === v); return q; };
     q.in = (k, v) => { rows = rows.filter(r => r[k] === undefined || v.includes(r[k])); return q; };
+    q.lt = (k, v) => { rows = rows.filter(r => r[k] < v); return q; };
     q.range = (a, b) => { rows = rows.slice(a, Math.min(b + 1, a + 1000)); return q; };
     q.upsert = r => { up = r; return q; };
     q.then = (ok, no) => { const d = s.now + 1; s.reads++; s.rounds = Math.max(s.rounds, d); return new Promise(r => setTimeout(r, 2)).then(() => { s.now = Math.max(s.now, d); if(up) s.up.push(...up); return { data: up ? null : rows.slice(0, 1000).map(r => ({ ...r })), count: rows.length, error: null }; }).then(ok, no); };
@@ -562,7 +563,7 @@ function sectionDb(n){
   return Object.assign(s, { ids, db });
 }
 const publishSetup = (app, ids) => runInAppContext(app, `showToast = () => {};
-  crmGradeLevels = []; crmSections = []; crmStudents = ${JSON.stringify(ids.map(id => ({ id, full_name: id, section_id: 'sec1' })))};
+  crmGradeLevels = []; crmSections = []; crmStudents = ${JSON.stringify(ids.map(id => ({ id, full_name: id, section_id: 'sec1', created_at: id === 'st3' ? '2026-10-02T00:00:00Z' : '2026-09-01T00:00:00Z' })))};
   crmStudentsOfSection = () => crmStudents; crmCurrentTerm = () => ({ year: '1447', semester: 1 });
   followupsOn = () => true; appToolOn = () => true; rubricOn = () => true; rubricIsColumn = () => true; rubricCriteriaOf = () => [{ id: 'r1', name: 'المعيار', points: 10 }];
   studentClassLabel = () => ({ grade: 'الثاني', section: '3' });
@@ -579,6 +580,7 @@ test('النشر: قراءة الشعبة دفعة واحدة تعطي صفحة 
   const pick = p => ({ a: p.attendance, i: p.incidents, p: p.positives, f: p.followups, t: p.tasks, d: p.dx, r: (p.rubric || []).map(x => [x.name, x.score, x.criteria]), n: p.student.name, o: p.overall });
   const got = JSON.parse(JSON.stringify(s.up.map(r => r.payload)));
   assert.equal(got.length, 4);
+  assert.deepEqual(got.map(p => p.attendance && p.attendance.recorded), [2, 2, 2, 1], 'أُضيف بعد الحصة الأولى: لا تُحسب له');
   got.forEach((p, i) => assert.deepEqual(pick(p), pick(single[i])));
   assert.equal(got[1].incidents.length, 1); assert.equal(got[1].incidents[0].type, 'تأخر');
   assert.deepEqual(got[0].tasks.map(t => t.title), ['مشروع (جماعية · المجموعة 2)']); assert.equal(got[2].followups.length, 1);

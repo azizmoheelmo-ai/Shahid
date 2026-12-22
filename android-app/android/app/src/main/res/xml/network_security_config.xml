@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- خوادم madrasati.sa ترسل شهادتها بلا الشهادة الوسيطة، فيرفضها WebView (خطأ 3، تجربة المالك 2026-12-22) مع أنها سليمة.
+     الوسيطة الرسمية من DigiCert (المسار المكتوب داخل شهادة مدرستي نفسها) مضمّنة هنا، لنطاق madrasati.sa وحده.
+     التحقق يبقى كاملًا: الاسم والتاريخ والتوقيع. لا يُستبدل هذا أبدًا بـproceed() عند خطأ الشهادة.
+     إن غيّرت الوزارة جهة الإصدار وعاد الخطأ: تُضاف الوسيطة الجديدة بالطريقة نفسها. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">madrasati.sa</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/digicert_g2_tls_2020_ca1" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

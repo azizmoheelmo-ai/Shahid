@@ -7,6 +7,7 @@ const ROOT = path.join(__dirname, '..'), OUT = path.join(__dirname, 'www');
 
 const FILES = ['index.html', 'style.css', 'manifest.json', 'version.json', 'survey-templates.js', 'leader-kit.js',
   'icon-180.png', 'icon-192.png', 'icon-512.png', 'moe-logo.png'];
+const NATIVE = ['android-shim.js', 'madrasati-match.js', 'madrasati-roster.js']; // في التطبيق وحده، لا الموقع
 const DIRS = ['app', 'vendor', 'fonts'];
 
 function build(){
@@ -14,7 +15,7 @@ function build(){
   fs.mkdirSync(OUT, { recursive: true });
   for(const f of FILES) fs.copyFileSync(path.join(ROOT, f), path.join(OUT, f));
   for(const d of DIRS) fs.cpSync(path.join(ROOT, d), path.join(OUT, d), { recursive: true });
-  fs.copyFileSync(path.join(__dirname, 'android-shim.js'), path.join(OUT, 'android-shim.js'));
+  for(const f of NATIVE) fs.copyFileSync(path.join(__dirname, f), path.join(OUT, f));
   fs.writeFileSync(path.join(OUT, 'index.html'), injectShim(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')));
   return OUT;
 }
@@ -28,5 +29,5 @@ function injectShim(html){
   return html.slice(0, head) + '<head>\n<script src="android-shim.js"></script>' + html.slice(head + '<head>'.length);
 }
 
-module.exports = { FILES, DIRS, injectShim, build };
+module.exports = { FILES, DIRS, NATIVE, injectShim, build };
 if(require.main === module) console.log('www ready:', build());

@@ -16,7 +16,7 @@
   if(!C || !C.isNativePlatform || !C.isNativePlatform() || typeof C.nativePromise !== 'function') return;   // بلا جسر: الموقع كما هو تمامًا
   // الـAPK فيه جسر Capacitor الأصلي وحده (nativePromise)، لا @capacitor/core، فلا registerPlugin (درس مُصحّح 2026-12-02).
   var N = {};
-  ['begin', 'chunk', 'finish', 'abort', 'print', 'openExternal', 'bars', 'authGet', 'authSet', 'authRemove', 'bioStatus', 'bioSave', 'bioUnlock', 'bioClear'].forEach(function(m){
+  ['begin', 'chunk', 'finish', 'abort', 'print', 'openExternal', 'bars', 'authGet', 'authSet', 'authRemove', 'bioStatus', 'bioSave', 'bioUnlock', 'bioClear', 'madrasatiStatus', 'madrasatiState', 'madrasatiNames', 'madrasatiOpen'].forEach(function(m){
     N[m] = function(a){ return C.nativePromise('ShahidNative', m, a || {}); };
   });
   var say = function(m, t){ try{ if(typeof window.showToast === 'function') window.showToast(m, t); else alert(m); }catch(e){} };
@@ -350,6 +350,96 @@
       })();
     });
   });
+
+  // ---- مدرستي (تطبيق الأندرويد وحده) ------------------------------------------------------
+  // زر في قائمة الحساب يفتح منصة مدرستي في شاشة منفصلة (MadrasatiActivity). لا يُرسَل إليها شيء من شاهد.
+  document.addEventListener('DOMContentLoaded', function(){
+    N.madrasatiStatus().then(function(r){
+      var settings = document.querySelector('#acctMenu button[onclick*="showSettings"]');
+      if(!r || r.available !== true || !settings || $('madrasatiMenuBtn')) return;
+      var b = document.createElement('button');
+      b.type = 'button'; b.id = 'madrasatiMenuBtn'; b.className = 'ghost'; b.textContent = '🏫 فتح مدرستي';
+      b.addEventListener('click', function(){
+        try{ if(typeof window.closeAcctMenu === 'function') window.closeAcctMenu(); }catch(e){}
+        N.madrasatiOpen({user: mdrUser()}).catch(function(){ say('تعذّر فتح مدرستي', 'error'); });
+      });
+      settings.insertAdjacentElement('beforebegin', b);
+      mdrSheetButton();
+      // ملفا قائمة الفصل: في التطبيق وحده (build-www.js)
+      ['madrasati-match.js', 'madrasati-roster.js'].forEach(function(f){ var x = document.createElement('script'); x.src = f; x.async = false; document.head.appendChild(x); });
+    }, function(){});
+  });
+
+  // «نقل إلى مدرستي» في ورقة الحضور بعد حفظها. شاشة شاهد نفسها لا تتغيّر: زر يُضاف تحت شريطها.
+  // يُنقل حالتان فقط (قرار المالك): حاضر ومتأخر ← حاضر، غائب ومستأذن ← غائب (SEND بـmadrasati-page.js).
+  function mdrUser(){ try{ return (currentUser && currentUser.id) || ''; }catch(e){ return ''; } }   // جلسة مدرستي لصاحبها وحده
+  function mdrSheet(){ try{ return crmSheet; }catch(e){ return null; } }
+  function mdrSig(s){ return Object.keys(s.states).sort().map(function(id){ return id + ':' + s.states[id]; }).join(','); }
+  function mdrHash(t){ var h = 5381; for(var i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return t.length + '-' + h.toString(36); }
+  function mdrSheetButton(){
+    var draw0 = window.renderCrmLessonSheet;
+    if(typeof draw0 !== 'function') return;
+    var paint = function(){
+      var s = mdrSheet(), save = $('crmSheetSaveBtn'), old = $('madrasatiSendBox');
+      if(old) old.remove();
+      if(!s || !save || !s.lessonId || !s.period) return;
+      var wrap = document.createElement('div'); wrap.id = 'madrasatiSendBox'; wrap.style.cssText = 'margin-top:10px;text-align:center;';
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'btn btn-outline'; b.id = 'madrasatiSendBtn'; b.style.width = '100%';
+      b.textContent = '🏫 نقل إلى مدرستي';
+      var t = document.createElement('div'); t.id = 'madrasatiSendState'; t.style.cssText = 'font-size:12px;color:var(--muted);margin-top:4px;'; t.textContent = 'لم يُنقل';
+      b.addEventListener('click', function(){ mdrSend(b); });
+      wrap.appendChild(b); wrap.appendChild(t); save.parentElement.insertAdjacentElement('afterend', wrap);
+      N.madrasatiState({lessonId: s.lessonId}).then(function(r){
+        var o = null; try{ o = JSON.parse(r.state); }catch(e){}
+        if(!o || mdrSheet() !== s) return;
+        t.textContent = o.sig !== mdrHash(mdrSig(s)) ? 'لم يُنقل (تغيّر الحضور بعد آخر نقل)'
+          : (o.phase === 'saved' ? 'تم الحفظ' : 'عُبّئ ولم يُحفظ') + (o.left ? '، وبقي ' + o.left + ' يحتاج انتباهك' : '');
+      }).catch(function(){});
+    };
+    window.renderCrmLessonSheet = function(){ var r = draw0.apply(this, arguments); try{ paint(); }catch(e){} return r; };
+    document.addEventListener('visibilitychange', function(){ if(document.hidden) return; if($('madrasatiSendBox')) try{ paint(); }catch(e){} mdrNames(); });
+  }
+  // اسم مدرستي هو المعتمد: بعد الربط والعودة إلى شاهد، يأخذ شاهد الأسماء الكاملة بتأكيد واحد. الاسم فقط، والسجلات مربوطة بالمعرّف.
+  var mdrNaming = false;
+  async function mdrNames(){
+    if(mdrNaming) return;
+    mdrNaming = true;
+    try{
+      var got = JSON.parse((await N.madrasatiNames()).names || '{}'), uid = currentUser && currentUser.id;
+      if(!uid) return;
+      var list = crmStudents.map(function(s){
+        var n = Object.prototype.hasOwnProperty.call(got, s.id) && typeof got[s.id] === 'string' ? got[s.id].trim() : '';
+        return {id: s.id, old: s.full_name, now: n};
+      }).filter(function(x){ return x.now && x.now.length <= 120 && x.now !== x.old; });
+      if(!list.length) return;
+      var key = 'mdr_names_no_' + uid, sig = mdrHash(JSON.stringify(list));
+      if(localStorage.getItem(key) === sig) return;   // رفضها سابقًا: لا يُسأل عن القائمة نفسها ثانية
+      var ok = await showConfirm('اعتماد أسماء مدرستي في شاهد؟ عدد الأسماء: ' + list.length + '. مثال: «' + list[0].old + '» يصبح «' + list[0].now + '». الدرجات والحضور والسجلات لا تتغيّر.');
+      if(!ok){ localStorage.setItem(key, sig); return; }
+      if(!currentUser || currentUser.id !== uid) return;
+      var done = 0;
+      for(var i = 0; i < list.length; i += 6) (await Promise.all(list.slice(i, i + 6).map(function(x){
+        // شرط الاسم القديم: لا يُكتب فوق تعديل جرى من جهاز آخر
+        return sb.from('classroom_students').update({full_name: x.now}).eq('teacher_id', uid).eq('id', x.id).eq('full_name', x.old).select('id')
+          .then(function(r){ return !r.error && r.data && r.data.length === 1; }, function(){ return false; });
+      }))).forEach(function(good){ if(good) done++; });
+      if(!currentUser || currentUser.id !== uid) return;
+      await loadCrmStudents();
+      if($('crmSheetSaveBtn') && mdrSheet()) window.renderCrmLessonSheet();
+      say(done === list.length ? 'اعتمد شاهد أسماء مدرستي (' + done + ')' : 'اعتُمد ' + done + ' من ' + list.length + '. الباقي يُعاد عند النقل القادم', done === list.length ? 'ok' : 'error');
+    }catch(e){} finally{ mdrNaming = false; }
+  }
+  function mdrSend(b){
+    var s = mdrSheet(); if(!s) return;
+    if(s.dirty){ say('احفظ الرصد في شاهد أولًا، ثم انقله', 'error'); return; }
+    var sec = crmSectionById(s.sectionId), g = sec && crmGradeLevels.find(function(x){ return x.id === sec.grade_level_id; });
+    if(!sec || !g){ say('حدّد الصف والشعبة لهذا الفصل أولًا', 'error'); return; }
+    b.disabled = true;
+    N.madrasatiOpen({user: mdrUser(), job: {
+      lessonId: s.lessonId, sectionId: s.sectionId, dateIso: s.dateIso, period: s.period, grade: g.name, section: String(sec.name), label: crmSectionLabel(s.sectionId), sig: mdrHash(mdrSig(s)),
+      students: crmStudentsOfSection(s.sectionId).map(function(x){ return {id: x.id, name: x.full_name, status: s.states[x.id] || 'present'}; })
+    }}).catch(function(){ say('تعذّر فتح مدرستي', 'error'); }).then(function(){ b.disabled = false; });
+  }
 
   // ---- الدخول عبر Google ----------------------------------------------------------------------------
   window.addEventListener('click', function(e){

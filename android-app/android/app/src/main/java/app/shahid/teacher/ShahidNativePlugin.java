@@ -303,6 +303,81 @@ public class ShahidNativePlugin extends Plugin {
         }
     }
 
+    // ---- مدرستي (MadrasatiActivity) ------------------------------------------------------------------------
+
+    @PluginMethod
+    public void madrasatiStatus(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("available", true);
+        call.resolve(r);
+    }
+
+    /** حالة نقل حصة (بلا أسماء): MadrasatiActivity.remember */
+    @PluginMethod
+    public void madrasatiState(PluginCall call) {
+        JSObject r = new JSObject();
+        String s = getContext().getSharedPreferences(MadrasatiActivity.PREFS, Context.MODE_PRIVATE)
+            .getString("st_" + call.getString("lessonId", ""), null);
+        r.put("state", s == null ? JSObject.NULL : s);
+        call.resolve(r);
+    }
+
+    /** أسماء مدرستي للطلاب المربوطين (مرة واحدة ثم تُمحى من الذاكرة) */
+    @PluginMethod
+    public void madrasatiNames(PluginCall call) {
+        JSObject r = new JSObject();
+        String s = MadrasatiActivity.takeNames();
+        r.put("names", s == null ? JSObject.NULL : s);
+        call.resolve(r);
+    }
+
+    /** قائمة فصل قُرئت من مدرستي (مرة واحدة ثم تُمحى من الذاكرة) */
+    @PluginMethod
+    public void madrasatiRoster(PluginCall call) {
+        JSObject r = new JSObject();
+        String s = MadrasatiActivity.takeRoster();
+        r.put("roster", s == null ? JSObject.NULL : s);
+        call.resolve(r);
+    }
+
+    /** ربط طلاب شاهد بمعرّفات مدرستي (بلا أسماء): يقرأ الكل، ويضيف ما أكّده المعلم في شاهد */
+    @PluginMethod
+    public void madrasatiLinks(PluginCall call) {
+        try {
+            android.content.SharedPreferences p = getContext().getSharedPreferences(MadrasatiActivity.PREFS, Context.MODE_PRIVATE);
+            org.json.JSONObject all = new org.json.JSONObject(p.getString("links", "{}"));
+            JSObject add = call.getObject("add", null);
+            if (add != null && add.length() > 0) {
+                for (java.util.Iterator<String> i = add.keys(); i.hasNext(); ) {
+                    String k = i.next(), v = add.getString(k);
+                    if (k.length() <= 64 && v != null && v.length() <= 100) all.put(k, v);
+                }
+                p.edit().putString("links", all.toString()).commit();
+            }
+            JSObject r = new JSObject();
+            r.put("links", all.toString());
+            call.resolve(r);
+        } catch (org.json.JSONException e) { call.reject("bad links"); }
+    }
+
+    @PluginMethod
+    public void madrasatiOpen(PluginCall call) {
+        String user = call.getString("user", "");
+        if (user == null || user.isEmpty()) { call.reject("no user"); return; }
+        Intent i = new Intent(getActivity(), MadrasatiActivity.class);
+        i.putExtra(MadrasatiActivity.EXTRA_USER, user);
+        i.putExtra(MadrasatiActivity.EXTRA_APP_HOST, getBridge().getHost());
+        JSObject job = call.getObject("job", null);
+        if (job != null) {
+            String s = job.toString();
+            if (s.length() > 100 * 1024) { call.reject("too big"); return; }
+            i.putExtra(MadrasatiActivity.EXTRA_JOB, s);
+        }
+        i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);   // نقرة مزدوجة لا تفتح شاشتين
+        getActivity().startActivity(i);
+        call.resolve();
+    }
+
     // ---- helpers --------------------------------------------------------------------------------
 
     private Pending get(PluginCall call) {
