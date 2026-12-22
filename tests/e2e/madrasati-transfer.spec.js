@@ -47,24 +47,25 @@ async function open(page, pages, start = '/Lessons/1'){
 const run = (page, j) => page.evaluate(JS + '\n;window.__shMdr.start(' + JSON.stringify(JSON.stringify(j)) + ');');
 const state = page => page.evaluate(() => JSON.parse(window.__shMdr.state()));
 const mains = page => page.evaluate(() => [...document.querySelectorAll('tr.attend-row')].map(t => { const c = t.querySelector('input[name^="Attend["]:checked'); return c ? +c.value : null; }));
-const approve = async page => { await page.locator('#ack').check(); await page.locator('#fill').click(); };
+const approve = async page => { await page.locator('#fill').click(); };
+/* الربط أول مرة ثم المراجعة */
+const linkThen = async page => { await phase(page, 'link'); await page.locator('#link').click(); await phase(page, 'review'); };
 const phase = (page, p) => expect.poll(async () => (await state(page)).phase, { timeout: 12000 }).toBe(p);
 
 test('النقل: متأخر ← حاضر، ومستأذن ← غائب، ولا حفظ إلا بيد المعلم، ثم «تم الحفظ» بعد رسالة النجاح', async ({ page }) => {
   await open(page, { '/Lessons/1': head() + attendance({ old: [2, 0, 3, 0, 0], order: [4, 2, 0, 3, 1] }) });
-  await run(page, job()); await phase(page, 'review');
+  await run(page, job()); await linkThen(page);
   const ch = page.locator('#changes');
   await expect(ch).toContainText('غائب ← سيصبح: حاضر');           /* أحمد: كان غائبًا في مدرستي */
   await expect(ch).toContainText('(متأخر في شاهد)');
   await expect(ch).toContainText('(مستأذن في شاهد)');
   await expect(page.locator('#flags')).toHaveCount(0);
-  await expect(page.locator('#fill')).toBeDisabled();                /* تأكيد الأسماء أول مرة */
   await approve(page); await phase(page, 'filled');
   expect(await mains(page)).toEqual([0, 0, 0, 12, 12]);              /* الترتيب مختلف: المطابقة بالاسم */
   expect(await page.evaluate(() => window.__saves || 0)).toBe(0);
   const s = await state(page);
   expect(s.targets).toEqual({ M1: 0, M2: 12, M3: 0, M4: 12 });
-  expect(s.links).toEqual({ s1: 'M1', s2: 'M2', s3: 'M3', s4: 'M4', s5: 'M5' });
+  expect(Object.values(s.links).map(x => x.split('|')[0])).toEqual(['M1', 'M2', 'M3', 'M4', 'M5']);
   expect(JSON.stringify(s)).not.toMatch(/تجربة|وهمي|TOKEN/);
   await page.locator('#saveBtn').click(); await phase(page, 'saved');
   expect(page.logs).toEqual([]);
@@ -72,7 +73,7 @@ test('النقل: متأخر ← حاضر، ومستأذن ← غائب، ولا
 
 test('رسالة فشل الحفظ أو ظهور نجاح بلا ضغط المعلم لا يُكتب معهما «تم الحفظ»', async ({ page }) => {
   await open(page, { '/Lessons/1': head() + attendance({ toast: 'لم يتم الحفظ' }) });
-  await run(page, job()); await phase(page, 'review'); await approve(page); await phase(page, 'filled');
+  await run(page, job()); await linkThen(page); await approve(page); await phase(page, 'filled');
   await page.evaluate(() => { const d = document.createElement('div'); d.textContent = 'تم الحفظ بنجاح'; document.body.appendChild(d); });
   await page.waitForTimeout(300); expect((await state(page)).phase).toBe('filled');
   await page.locator('#saveBtn').click(); await page.waitForTimeout(800);
@@ -82,7 +83,7 @@ test('رسالة فشل الحفظ أو ظهور نجاح بلا ضغط المع
 test('التراجع يُرجع كل الحالات كما كانت مع أعذارها', async ({ page }) => {
   await open(page, { '/Lessons/1': head() + attendance({ old: [1, 0, 4, 0, 0] }) });
   const det = () => page.evaluate(() => [...document.querySelectorAll('input[name$="AttendStatusId"]:checked')].map(x => +x.value));
-  await run(page, job()); await phase(page, 'review'); await approve(page); await phase(page, 'filled');
+  await run(page, job()); await linkThen(page); await approve(page); await phase(page, 'filled');
   expect(await det()).toEqual([0, 2, 0, 2, 0]);
   await page.locator('#undo').click(); await phase(page, 'stopped');
   expect(await det()).toEqual([1, 0, 4, 0, 0]);
@@ -91,27 +92,59 @@ test('التراجع يُرجع كل الحالات كما كانت مع أعذ�
 
 test('صفحة فيها حاضر وغائب فقط بلا أعذار تعمل، وتجربة طالب واحد لا تلمس غيره', async ({ page }) => {
   await open(page, { '/Lessons/1': head() + attendance({ late: false, detail: 'none' }) });
-  await run(page, job()); await phase(page, 'review');
+  await run(page, job()); await linkThen(page);
   await page.getByLabel('تعبئة رامي وهمي').first().uncheck();
   await approve(page); await phase(page, 'filled');
   expect(await mains(page)).toEqual([0, 12, 0, 0, 0]);
   expect((await state(page)).left).toBe(1);
 });
 
-test('الأسماء المتكررة وغير الموجودة وتغيّر المربوط: تُبرز وتُترك', async ({ page }) => {
-  await open(page, { '/Lessons/1': head() + attendance({ names: ['سامي وهمي', 'سامى وهمي', 'هادي وهمي', 'زائد وهمي', 'رامي وهمي'] }) });
-  const st = (id, name, links) => ({ id, name, status: 'absent' });
-  await run(page, job({ links: { s4: 'M3' }, students: [st('s1', 'سامي وهمي'), st('s2', 'مفقود وهمي'), st('s4', 'رامي وهمي'), st('s5', 'هادي وهمي')] }));
-  await phase(page, 'review');
-  const f = page.locator('#flags');
-  for(const t of ['اسم متكرر', 'لم أجد اسمه', 'تغيّر عن المربوط', 'مربوط في مدرستي بطالب آخر', 'زائد وهمي']) await expect(f).toContainText(t);
-  await expect(page.locator('#fill')).toBeDisabled();
-  expect(await mains(page)).toEqual([0, 0, 0, 0, 0]);
+/* الأسماء كما وُجدت فعلًا (2026-12-22): مختصرة في شاهد، كاملة في مدرستي. الأسماء مخترعة، والأشكال حقيقية */
+const FULL = ['سالم ابن عمر بن عبدالكريم زهره الوهمي', 'بندر ساهر - التجريبي', 'وليد سالم فواز مضفر', 'نديم عطا الله - نورحسين', 'زياد ابوالخير بدر سعدعلي', 'راكان سالم راكان التجريبي', 'تميم عبدالوهاب الناصع عبد البديع وهمي', 'غازي هاني تجريبي'];
+const SHORT = ['سالم عمر الوهمي', 'بندر ساهر التجريبي', 'وليد سالم مظفر', 'نديم عطا الله حسين', 'زياد أبوالخير علي', 'راكان سالم راكان', 'تميم عبدالوهاب وهمي', 'شخص آخر'];
+const shorts = st => SHORT.map((name, i) => ({ id: 's' + (i + 1), name, status: i === 5 || i === 2 ? st : 'present' }));
+test('اسم مختصر في شاهد وكامل في مدرستي: يُقترح الربط، والإملاء المختلف يحتاج علامة، والباقي يُختار يدويًا، ثم لا يُسأل ثانية', async ({ page }) => {
+  await open(page, { '/Lessons/1': head() + attendance({ names: FULL }) });
+  await run(page, job({ students: shorts('absent') })); await phase(page, 'link');
+  await expect(page.locator('#sure input')).toHaveCount(4);
+  await expect(page.locator('#near input')).toHaveCount(3);
+  await expect(page.locator('#near')).toContainText('وليد سالم فواز مضفر');
+  expect(await page.locator('#near input:checked').count()).toBe(0);
+  await page.getByLabel('ربط وليد سالم مظفر').check();
+  await page.getByLabel('اسم شخص آخر في مدرستي').selectOption({ label: 'غازي هاني تجريبي' });
+  await page.locator('#link').click(); await phase(page, 'review');
+  await expect(page.locator('#changes input')).toHaveCount(2);
+  await expect(page.locator('#flags')).toContainText('نديم عطا الله حسين: لم يُربط');   /* بلا علامة = لا يُلمس */
+  await approve(page); await phase(page, 'filled');
+  expect(await mains(page)).toEqual([0, 0, 12, 0, 0, 12, 0, 0]);
+  const { links } = await state(page);
+  expect(Object.keys(links).sort()).toEqual(['s1', 's2', 's3', 's6', 's7', 's8']);
+  expect(JSON.stringify(links)).not.toMatch(/[\u0600-\u06FF]/);                             /* بلا أسماء */
+  const all = shorts('absent').filter(x => links[x.id]);
+  await page.reload(); await run(page, job({ students: all, links })); 
+  await phase(page, 'review');                                                            /* المربوط لا يُسأل عنه ثانية */
+});
+test('اسم مختصر يصلح لاثنين، أو اثنان لاسم واحد: لا اقتراح، ولا تعبئة بلا اختيار', async ({ page }) => {
+  await open(page, { '/Lessons/1': head() + attendance({ names: ['محمد سالم علي الوهمي', 'محمد سالم حسن الوهمي', 'فهد وهمي كامل التجريبي'] }) });
+  const st = (id, name) => ({ id, name, status: 'absent' });
+  await run(page, job({ students: [st('a', 'محمد سالم الوهمي'), st('b', 'فهد وهمي التجريبي'), st('c', 'فهد كامل التجريبي')] })); await phase(page, 'link');
+  await expect(page.locator('#sure')).toHaveCount(0); await expect(page.locator('#open select')).toHaveCount(3);
+  await page.getByLabel('اسم فهد وهمي التجريبي في مدرستي').selectOption('M3'); await page.getByLabel('اسم فهد كامل التجريبي في مدرستي').selectOption('M3');
+  await page.locator('#link').click(); await expect(page.locator('#need')).toContainText('لطالبين'); expect((await state(page)).phase).toBe('link');
+  await page.getByLabel('اسم فهد وهمي التجريبي في مدرستي').selectOption(''); await page.getByLabel('اسم فهد كامل التجريبي في مدرستي').selectOption('');
+  await page.locator('#link').click(); await phase(page, 'review');
+  await expect(page.locator('#fill')).toBeDisabled(); expect(await mains(page)).toEqual([0, 0, 0]);
+});
+test('تغيّر الاسم بعد الربط (أو معرّف صار لطالب آخر): يُسأل من جديد', async ({ page }) => {
+  await open(page, { '/Lessons/1': head() + attendance() });
+  await run(page, job()); await linkThen(page); const { links } = await state(page);
+  await page.reload(); await run(page, job({ links: { ...links, s2: links.s2.replace('M2', 'M3') } })); await phase(page, 'link');
+  await expect(page.locator('#sure input')).toHaveCount(1); await expect(page.locator('#sure')).toContainText('فاطمة تجربة');
 });
 
 test('فشل طالب أثناء التعبئة: يُرجع من سبقه ويتوقف (لا تعبئة ناقصة)', async ({ page }) => {
   await open(page, { '/Lessons/1': head() + attendance({ resist: 3 }) });
-  await run(page, job()); await phase(page, 'review'); await approve(page); await phase(page, 'stopped');
+  await run(page, job()); await linkThen(page); await approve(page); await phase(page, 'stopped');
   expect(await mains(page)).toEqual([0, 0, 0, 0, 0]);
   await expect(page.locator('#msg')).toContainText('لم يُحفظ شيء');
 });
@@ -130,7 +163,7 @@ for(const [k, d] of [['هجري', '13/7/1448'], ['أرقام عربية', '٢٢/
   const h = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', { day: 'numeric', month: 'numeric', year: 'numeric', timeZone: 'UTC' }).formatToParts(new Date('2026-12-22T12:00:00Z'));
   const g = t => h.find(x => x.type === t).value;
   await open(page, { '/Lessons/1': head(k === 'هجري' ? `${g('day')}/${g('month')}/${g('year')}` : d, '3') + attendance() });
-  await run(page, job()); await phase(page, 'review');
+  await run(page, job()); await linkThen(page);
 });
 
 /* ترتيب صفحة «إدارة الحصص» كما في صورة المالك 2026-12-22: التاريخ، ثم زر الجدول، ثم المادة، ثم البطاقة، ثم محتوى فيه تواريخ أخرى */
@@ -141,7 +174,7 @@ const real = ({ date = '2026/12/22', period = 'الحصة الخامسة', cls =
 const J5 = () => job({ period: 5 });
 test('الصفحة الحقيقية: التاريخ بعيد عن بطاقة الحصة، وبعدها تواريخ أخرى', async ({ page }) => {
   await open(page, { '/Lessons/1': real() + attendance() });
-  await run(page, J5()); await phase(page, 'review');
+  await run(page, J5()); await linkThen(page);
   await expect(page.locator('#shahidPanel')).toContainText('2026/12/22 · الحصة الخامسة project ثاني 1');
 });
 for(const [k, o, msg] of [['تاريخ آخر', { date: '2026/12/21' }, 'التاريخ'], ['بلا تاريخ', { date: '' }, 'التاريخ'], ['حصة أخرى', { period: 'الحصة الرابعة' }, 'رقم الحصة'],
@@ -166,7 +199,7 @@ test('الطريق كاملًا: المدرسة ← الجدول ← بطاقة 
   for(const p of ['/Dashboards/Schools', '/School/9', '/Timetable', '/Lessons/1']){
     await page.waitForURL(O + p); await run(page, job());
   }
-  await phase(page, 'review');
+  await linkThen(page);
   expect(seen.some(u => u.endsWith('/wrong'))).toBe(false);
   await approve(page); await phase(page, 'filled');
   const s = await state(page);

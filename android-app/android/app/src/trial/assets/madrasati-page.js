@@ -186,27 +186,59 @@
   }
 
   // ---- المطابقة ------------------------------------------------------------------------------------
-  function match(rows){
-    var links = job.links || {}, out = {pairs: [], flags: []}, used = {}, mine = {}, theirs = {}, byId = {}, linked = {};
-    job.students.forEach(function(s){ var k = norm(s.name); mine[k] = (mine[k] || 0) + 1; if(links[s.id]) linked[links[s.id]] = s.id; });
-    rows.forEach(function(r){ (theirs[r.key] = theirs[r.key] || []).push(r); byId[r.id] = r; });
-    job.students.forEach(function(s){
-      var k = norm(s.name), r = null, why = '', c = theirs[k] || [];
-      if(links[s.id]){
-        r = byId[links[s.id]];
-        if(!r) why = 'الطالب المربوط سابقًا غير موجود في صفحة مدرستي';
-        else if(r.key !== k) why = 'الاسم في مدرستي تغيّر عن المربوط سابقًا';
+  /* شاهد فيه الاسم مختصر غالبًا («محمد سالم الوهمي») ومدرستي فيه الاسم الكامل. لذلك: يُقترح الربط، والمعلم يؤكده مرة واحدة،
+     ثم يُحفظ على الجوال: معرّف طالب شاهد ← «معرّف مدرستي|بصمة الاسمين» (بلا أسماء). تغيّر أحد الاسمين يُلغي الربط ويُسأل من جديد. */
+  function words(name){
+    return norm(name).replace(/[^\u0621-\u064A ]+/g, ' ').replace(/(^| )(?:عبد|ابو|ابا|ام) (?=\S)/g, function(m){ return m.slice(0, -1); })
+      .split(' ').filter(function(w){ return w && w !== 'بن' && w !== 'ابن'; });
+  }
+  function near(a, b){   // كلمة بإملاء قريب: حرف واحد مختلف، أو جزء من اسم مركّب («علي» في «محمدعلي»)
+    if(a === b) return true;
+    if(Math.min(a.length, b.length) >= 3 && a.length !== b.length){
+      var l = a.length > b.length ? a : b, s = l === a ? b : a;
+      if(l.length - s.length >= 3 && l.slice(-s.length) === s) return true;
+    }
+    if(Math.min(a.length, b.length) < 4 || Math.abs(a.length - b.length) > 1) return false;
+    var i = 0; while(i < a.length && a[i] === b[i]) i++;
+    var x = a.slice(i), y = b.slice(i);
+    return x.slice(1) === y.slice(1) || x.slice(1) === y || x === y.slice(1);
+  }
+  /* 3 مطابق تمامًا، 2 كل كلمات المختصر في الكامل بالترتيب، 1 مثلها مع كلمة واحدة بإملاء قريب، 0 لا */
+  function level(shahid, full){
+    if(norm(shahid) === norm(full)) return 3;
+    var a = words(shahid), b = words(full);
+    if(a.length < 2 || !b.length || a[0] !== b[0]) return 0;
+    var fits = function(i, j, slack){
+      if(i === a.length) return slack ? 1 : 2;
+      for(var k = j; k < b.length; k++){
+        if(a[i] === b[k]){ var r = fits(i + 1, k + 1, slack); if(r) return r; }
       }
-      else if(mine[k] > 1 || c.length > 1) why = 'اسم متكرر، لا أعرف أيهما المقصود';
-      else if(!c.length) why = 'لم أجد اسمه في مدرستي';
-      else if(linked[c[0].id]) why = 'مربوط في مدرستي بطالب آخر';
-      else r = c[0];
-      if(r && !why) used[r.id] = 1;
-      if(!why && SEND[s.status] === undefined) why = 'حالته في شاهد غير معروفة';
-      if(why) out.flags.push({name: s.name, why: why}); else out.pairs.push({s: s, r: r, fresh: !links[s.id], cur: mainOf(r), code: SEND[s.status]});
+      if(!slack) for(var q = j; q < b.length; q++) if(near(a[i], b[q])){ var t = fits(i + 1, q + 1, true); if(t) return t; }
+      return 0;
+    };
+    return fits(1, 1, false);
+  }
+  function stamp(s, r){ var t = norm(s.name) + '|' + r.key, h = 5381; for(var i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return r.id + '|' + h.toString(36); }
+  function match(rows){
+    var links = job.links || {}, out = {pairs: [], fresh: [], flags: [], open: [], rows: []}, usedR = {}, usedS = {};
+    var pair = function(s, r){ usedS[s.id] = usedR[r.id] = 1; return {s: s, r: r, cur: mainOf(r), code: SEND[s.status]}; };
+    job.students.forEach(function(s){
+      if(!links[s.id]) return;
+      var r = rows.filter(function(x){ return links[s.id] === stamp(s, x); })[0];
+      if(r && !usedR[r.id]) out.pairs.push(pair(s, r));
     });
-    var flagged = {}; out.flags.forEach(function(f){ flagged[norm(f.name)] = 1; });
-    rows.forEach(function(r){ if(!used[r.id] && !flagged[r.key]) out.flags.push({name: r.name, why: 'موجود في مدرستي وغير موجود في شاهد'}); });
+    // من الأقوى للأضعف، ولا يُقترح إلا ما كان وحيدًا من الجهتين في مستواه
+    [3, 2, 1].forEach(function(lv){
+      var ss = job.students.filter(function(s){ return !usedS[s.id]; }), rr = rows.filter(function(r){ return !usedR[r.id]; }), hit = [];
+      ss.forEach(function(s){
+        var c = rr.filter(function(r){ return level(s.name, r.name) >= lv; });
+        if(c.length === 1 && ss.filter(function(o){ return level(o.name, c[0].name) >= lv; }).length === 1) hit.push([s, c[0]]);
+      });
+      hit.forEach(function(h){ var p = pair(h[0], h[1]); p.level = lv; out.fresh.push(p); });
+    });
+    out.open = job.students.filter(function(s){ return !usedS[s.id]; });
+    out.rows = rows.filter(function(r){ return !usedR[r.id]; });
+    out.pairs = out.pairs.filter(function(p){ if(p.code !== undefined) return true; out.flags.push({name: p.s.name, why: 'حالته في شاهد غير معروفة'}); return false; });
     return out;
   }
 
@@ -323,8 +355,46 @@
   function loop(){ clearInterval(timer); timer = setInterval(tick, 500); tick(); }
 
   // ---- المراجعة والتعبئة ----------------------------------------------------------------------------
-  function review(rows, proof){
-    var m = match(rows), b, fill, ack = null, picks = [];
+  var CB = 'width:22px;height:22px;flex:none;';
+  function cancelBtn(){
+    return btn('إلغاء', 'cancel', function(){ set('stopped', 'ألغيت النقل'); banner('ألغيت النقل. لم يتغير شيء.', [btn('حاول من جديد', 'retry', restart), btn('إخفاء', 'hide', function(){ host.remove(); })]); });
+  }
+  /* شاشة الربط: تظهر لمن لم يُربط بعد فقط. الإملاء القريب بلا علامة مسبقة: يؤكده المعلم واحدًا واحدًا */
+  function linkStep(rows, proof, m){
+    set('link', '');
+    var b = panel(false), picks = [], sels = [];
+    b.appendChild(el('div', 'ربط الأسماء (مرة واحدة)', 'font-weight:700;font-size:17px;'));
+    b.appendChild(el('div', 'الاسم في شاهد، وتحته اسمه في مدرستي. أزل العلامة عن أي ربط خاطئ.', 'font-size:13px;color:#555;'));
+    var line = function(p){
+      var c = document.createElement('input'); c.type = 'checkbox'; c.checked = p.level > 1; c.style.cssText = CB; c.setAttribute('aria-label', 'ربط ' + p.s.name); picks.push([c, p]);
+      return el('label', null, 'display:flex;gap:10px;align-items:center;border-top:1px solid #ddd;padding:7px 0;', [c, el('div', null, '', [el('div', p.s.name, 'font-weight:600;'), el('div', p.r.name, 'font-size:13px;color:#0b6b4f;')])]);
+    };
+    var group = function(title, id, css, kids){ if(!kids.length) return; var g = el('div', null, 'margin-top:10px;' + css, [el('div', title, 'font-weight:700;')].concat(kids)); g.id = id; b.appendChild(g); };
+    group('⚠ إملاء مختلف: ضع علامة إن كان الطالب نفسه', 'near', 'background:#fff4d6;border-radius:10px;padding:8px 10px;', m.fresh.filter(function(p){ return p.level === 1; }).map(line));
+    group('⚠ لم أعرفهم: اختر الاسم، أو اتركه', 'open', 'background:#fff4d6;border-radius:10px;padding:8px 10px;', !m.rows.length ? [] : m.open.map(function(s){
+      var x = document.createElement('select'); x.style.cssText = 'width:100%;min-height:42px;font:14px sans-serif;'; x.setAttribute('aria-label', 'اسم ' + s.name + ' في مدرستي');
+      x.appendChild(new Option('— اتركه —', '')); m.rows.forEach(function(r){ x.appendChild(new Option(r.name, r.id)); }); sels.push([x, s]);
+      return el('div', null, 'padding:6px 0;', [el('div', s.name, 'font-weight:600;'), x]);
+    }));
+    group('مقترحة (' + m.fresh.filter(function(p){ return p.level > 1; }).length + ')', 'sure', '', m.fresh.filter(function(p){ return p.level > 1; }).map(line));
+    var err = el('div', '', 'font-size:13px;color:#8a2c2c;'); err.id = 'need';
+    b.appendChild(el('div', null, 'position:sticky;bottom:-12px;background:#fff;padding:10px 0 12px;', [err, el('div', null, 'display:flex;gap:8px;', [btn('الأسماء صحيحة، تابع', 'link', function(){
+      var now = table(), chosen = {}, add = {}, dup = false;
+      if(!now || now.broken || rows.some(function(r, i){ return !now.rows[i] || now.rows[i].tr !== r.tr || now.rows[i].id !== r.id || now.rows[i].key !== r.key; })) return stop('تغيّرت الصفحة أثناء المراجعة.');
+      picks.forEach(function(x){ if(x[0].checked) add[x[1].s.id] = stamp(x[1].s, x[1].r); });
+      sels.forEach(function(x){ var r = m.rows.filter(function(q){ return q.id === x[0].value; })[0]; if(!r) return; if(chosen[r.id]) dup = true; chosen[r.id] = 1; add[x[1].id] = stamp(x[1], r); });
+      if(dup){ err.textContent = 'اخترت الاسم نفسه لطالبين. عدّل الاختيار.'; return; }
+      job.links = Object.assign({}, job.links, add); st.links = Object.assign({}, st.links, add);
+      review(rows, proof, true);
+    }, true), cancelBtn()])]));
+  }
+  function review(rows, proof, linked){
+    var m = match(rows), b, fill, picks = [];
+    if(!linked && (m.fresh.length || (m.open.length && m.rows.length))) return linkStep(rows, proof, m);
+    // ما لم يؤكده المعلم لا يُنقل
+    m.fresh.forEach(function(p){ m.flags.push({name: p.s.name, why: 'لم يُربط باسمه في مدرستي'}); });
+    m.open.forEach(function(s){ m.flags.push({name: s.name, why: 'لم يُربط باسمه في مدرستي'}); });
+    if(m.rows.length > m.open.length) m.rows.slice(0).forEach(function(r){ m.flags.push({name: r.name, why: 'في مدرستي وغير مربوط بأحد في شاهد'}); });
     set('review', '');
     b = panel(false);
     b.appendChild(el('div', 'مراجعة قبل التعبئة', 'font-weight:700;font-size:17px;'));
@@ -333,7 +403,7 @@
     var list = el('div'); list.id = 'changes';
     m.pairs.forEach(function(p){
       if(p.cur === p.code) return;
-      var c = document.createElement('input'); c.type = 'checkbox'; c.checked = true; c.style.cssText = 'width:20px;height:20px;';
+      var c = document.createElement('input'); c.type = 'checkbox'; c.checked = true; c.style.cssText = CB;
       c.setAttribute('aria-label', 'تعبئة ' + p.s.name);
       p.on = c; picks.push(p);
       var kids = [el('label', null, 'display:flex;gap:8px;align-items:center;font-weight:600;', [c, el('span', p.s.name)]),
@@ -350,20 +420,13 @@
       m.flags.forEach(function(x){ f.appendChild(el('div', x.name + ': ' + x.why, 'font-size:13.5px;')); });
       b.appendChild(f);
     }
-    var fresh = m.pairs.filter(function(p){ return p.fresh; });
-    if(fresh.length){
-      var d = document.createElement('details'); d.appendChild(el('summary', 'أسماء تُربط لأول مرة (' + fresh.length + ')، اضغط لعرضها'));
-      fresh.forEach(function(p){ d.appendChild(el('div', p.s.name + ' = ' + p.r.name, 'font-size:13px;')); });
-      ack = document.createElement('input'); ack.type = 'checkbox'; ack.id = 'ack'; ack.style.cssText = 'width:20px;height:20px;'; ack.addEventListener('change', function(){ refresh(); });
-      b.appendChild(el('div', null, 'margin-top:8px;', [d, el('label', null, 'display:flex;gap:8px;align-items:center;margin-top:6px;', [ack, el('span', 'راجعت الأسماء وهي صحيحة')])]));
-    }
     fill = btn('عبّئ الآن', 'fill', function(){ go(); }, true);
-    b.appendChild(el('div', null, 'display:flex;gap:8px;margin-top:12px;', [fill, btn('إلغاء', 'cancel', function(){ set('stopped', 'ألغيت النقل'); banner('ألغيت النقل. لم يتغير شيء.', [btn('حاول من جديد', 'retry', restart), btn('إخفاء', 'hide', function(){ host.remove(); })]); })]));
+    b.appendChild(el('div', null, 'display:flex;gap:8px;margin-top:12px;', [fill, cancelBtn()]));
     var need = el('div', '', 'font-size:13px;color:#8a2c2c;margin-top:6px;'); need.id = 'need'; b.appendChild(need);
     picks.forEach(function(p){ p.on.addEventListener('change', refresh); });
     function refresh(){
       var on = picks.filter(function(p){ return p.on.checked; });
-      var why = ack && !ack.checked ? 'راجع الأسماء الجديدة ثم ضع علامة' : !on.length ? 'لا يوجد ما يُعبّأ' : '';
+      var why = !on.length ? 'لا يوجد ما يُعبّأ' : '';
       need.textContent = why; fill.disabled = !!why; fill.style.opacity = why ? .45 : 1;
     }
     refresh();
@@ -385,8 +448,7 @@
         var bad = snap.some(function(x){ return !x.r.tr.isConnected || (want[x.r.id] !== undefined ? mainOf(x.r) !== want[x.r.id] : raw(x.r) !== x.raw); });
         if(bad) return await undo('الحالات بعد التعبئة لا تطابق المطلوب.');
         targets = want;
-        st.targets = want; st.left = m.flags.length + picks.length - on.length; st.links = {};
-        m.pairs.forEach(function(p){ st.links[p.s.id] = p.r.id; });
+        st.targets = want; st.left = m.flags.length + picks.length - on.length;
         set('filled', '');
         filled(on.length);
       }catch(e){ await undo('حدث خطأ أثناء التعبئة.'); }
@@ -407,7 +469,7 @@
     }
     await sleep(150);
     ok = ok && s.every(function(x){ return x.r.tr.isConnected && raw(x.r) === x.raw; });
-    targets = null; delete st.targets; delete st.links; unwatch();
+    targets = null; delete st.targets; unwatch();
     set('stopped', why || 'تراجعت عن التعبئة');
     var tail = ok ? 'رجعت الحالات كما كانت.' : 'لم ترجع كل الحالات. لا تضغط «حفظ»، واضغط «تحديث» أعلى الشاشة لإلغاء التعبئة.';
     banner((why ? '⛔ توقفت: ' + why + '\n' : 'تم التراجع. ') + tail + '\nلم يُحفظ شيء.', [btn('حاول من جديد', 'retry', restart), btn('إخفاء', 'hide', function(){ host.remove(); })]);

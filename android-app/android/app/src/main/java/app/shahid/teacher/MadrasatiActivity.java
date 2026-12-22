@@ -201,18 +201,24 @@ public class MadrasatiActivity extends AppCompatActivity {
         });
     }
 
-    private String lastPhase = "";
+    private String lastPhase = "", lastLinks = "";
 
     private void onState(JSONObject s) throws JSONException {
+        // الربط الذي أكّده المعلم يُحفظ فورًا، ولو لم يكمل التعبئة
+        JSONObject add = s.optJSONObject("links");
+        if (add != null && !add.toString().equals(lastLinks)) {
+            lastLinks = add.toString();
+            JSONObject all = new JSONObject(prefs().getString("links", "{}"));
+            for (Iterator<String> i = add.keys(); i.hasNext(); ) { String k = i.next(); all.put(k, add.get(k)); }
+            prefs().edit().putString("links", all.toString()).commit();
+            job.put("links", all);
+        }
         String phase = s.optString("phase");
         if (phase.equals(lastPhase)) return;
         lastPhase = phase;
         if (phase.equals("filled") && s.has("targets")) {
             job.put("targets", s.getJSONObject("targets"));
             job.put("left", s.optInt("left"));
-            JSONObject all = new JSONObject(prefs().getString("links", "{}")), add = s.optJSONObject("links");
-            if (add != null) for (Iterator<String> i = add.keys(); i.hasNext(); ) { String k = i.next(); all.put(k, add.get(k)); }
-            prefs().edit().putString("links", all.toString()).commit();
             remember("filled");
         } else if (phase.equals("saved")) {
             remember("saved");
