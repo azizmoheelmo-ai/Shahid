@@ -159,24 +159,30 @@ async function portalPublishSection(sectionId){
   const uid = currentUser.id;
   const students = crmStudentsOfSection(sectionId);
   if(!students.length) return 0;
+  const ids = students.map(s => s.id);
   const g = await loadCrmGradeSheet(sectionId);
   if(g && g.error) throw g.error;
   const term = g ? { year: g.year, semester: g.semester } : crmCurrentTerm();
-  let hw = null;
-  try{ hw = await loadSectionHomework(sectionId, term); } catch(e){ hw = null; }
-  const ids = students.map(s => s.id);
+  if(!crmIncidentTypes.length) await loadCrmIncidentTypes();
+  if(!currentUser || currentUser.id !== uid) throw new Error('انتهت الجلسة');
+  /* كل ما يلزم الشعبة يُقرأ معًا مرة واحدة، ثم تُحسب صفحة كل طالب بلا انتظار */
+  const [hw, noteRes, profiles, marks] = await Promise.all([
+    loadSectionHomework(sectionId, term).catch(() => null),
+    Promise.all(chunkArray(ids, 100).map(part => sb.from('classroom_rubric_notes').select('column_id, student_id, note').eq('teacher_id', uid).in('student_id', part))),
+    loadCrmSectionProfiles(sectionId, students),
+    g ? rubricMarksOfStudents(g, ids) : null
+  ]);
   const notes = new Map();
-  for(const part of chunkArray(ids, 100)){
-    const { data, error } = await sb.from('classroom_rubric_notes').select('column_id, student_id, note').eq('teacher_id', uid).in('student_id', part);
+  noteRes.forEach(({ data, error }) => {
     if(error) throw error;
     (data || []).forEach(n => { if(!notes.has(n.student_id)) notes.set(n.student_id, new Map()); notes.get(n.student_id).set(n.column_id, n.note); });
-  }
+  });
   const prefs = gradeReportPrefsNow();
   const base = { teacher: gradeReportTeacherName(prefs), subject: gradeReportSubject(prefs), school: gradeReportSchool(prefs), hw, today: localIsoDate() };
   const rows = [];
   for(const st of students){
     if(!currentUser || currentUser.id !== uid) throw new Error('انتهت الجلسة');
-    const c = await srCollect(st.id, 'analytical', { g, hw });
+    const c = await srCollect(st.id, 'analytical', { g, hw, profiles, marks });
     const lbl = studentClassLabel(st, crmGradeLevels, crmSections);
     rows.push({ teacher_id: uid, student_id: st.id,
       payload: portalPayload(c, Object.assign({}, base, { label: lbl.grade + ' — الشعبة ' + lbl.section, notes: notes.get(st.id) || new Map() })) });

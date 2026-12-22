@@ -393,12 +393,27 @@ async function rubricClearStudent(){
 
 /* ============ تقرير الطالب التحليلي ============ */
 /* لكل اختبار بسلّم رُصد فيه الطالب: { name, max, score, items: [{ name, points, level }] }. الفشل لا يمنع التقرير */
-async function rubricReportRows(g, studentId){
+/* مستويات معايير طلاب شعبة معًا (Map: الطالب ← صفوفه) لنشر صفحاتهم؛ null عند الفشل فيُقرأ كل طالب وحده */
+async function rubricMarksOfStudents(g, ids){
+  if(!rubricOn() || !g || !currentUser) return new Map();
+  const tests = (g.columns || []).filter(c => c.category === 'tests' && !c.tool_id && rubricIsColumn(c.id)).map(c => c.id);
+  if(!tests.length) return new Map();
+  const uid = currentUser.id;
+  const res = await Promise.all(chunkArray(ids, 100).map(part => fetchAllRows((from, to) => sb.from('classroom_rubric_marks').select('student_id, column_id, criterion_id, level')
+    .eq('teacher_id', uid).in('student_id', part).in('column_id', tests).order('id', { ascending: true }).range(from, to))));
+  if(res.some(r => r.error)) return null;
+  const by = new Map(ids.map(id => [id, []]));
+  res.forEach(r => r.data.forEach(x => { if(by.has(x.student_id)) by.get(x.student_id).push(x); }));
+  return by;
+}
+
+/* marks: صفوف الطالب إن قُرئت مع شعبته (rubricMarksOfStudents) */
+async function rubricReportRows(g, studentId, marks){
   if(!rubricOn() || !g || !currentUser) return [];
   const tests = (g.columns || []).filter(c => c.category === 'tests' && !c.tool_id && rubricIsColumn(c.id));
   if(!tests.length) return [];
   try{
-    const { data, error } = await sb.from('classroom_rubric_marks').select('column_id, criterion_id, level')
+    const { data, error } = marks ? { data: marks } : await sb.from('classroom_rubric_marks').select('column_id, criterion_id, level')
       .eq('teacher_id', currentUser.id).eq('student_id', studentId).in('column_id', tests.map(c => c.id));
     if(error) throw error;
     const out = [];
