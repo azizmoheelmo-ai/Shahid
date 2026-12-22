@@ -237,22 +237,27 @@ async function spLoad(){
   const ids = phStudents(st).map(s => s.id);
   let error = null;
   const accounts = new Map(), snaps = new Map();
-  try{
-    for(const part of chunkArray(ids, 100)){
-      const a = await sb.from('student_portal_accounts').select('student_id, login_id, disabled, activated_at, last_login_at, setup_expires_at, locked_until')
-        .eq('teacher_id', uid).in('student_id', part);
-      if(a.error) throw a.error;
-      (a.data || []).forEach(r => accounts.set(r.student_id, r));
-      const s = await sb.from('student_portal_snapshots').select('student_id, published_at').eq('teacher_id', uid).in('student_id', part);
-      if(s.error) throw s.error;
-      (s.data || []).forEach(r => snaps.set(r.student_id, r.published_at));
-    }
-  } catch(e){ error = e; }
+  /* كل الطلبات معًا: كانت واحدًا بعد الآخر (17 طلبًا، نحو 7 ثوانٍ على الجوال — فيديو المالك 2026-12-22) */
+  const base = async () => {
+    try{
+      const res = await Promise.all(chunkArray(ids, 100).flatMap(part => [
+        sb.from('student_portal_accounts').select('student_id, login_id, disabled, activated_at, last_login_at, setup_expires_at, locked_until').eq('teacher_id', uid).in('student_id', part),
+        sb.from('student_portal_snapshots').select('student_id, published_at').eq('teacher_id', uid).in('student_id', part)
+      ]));
+      const bad = res.find(r => r.error);
+      if(bad) throw bad.error;
+      res.forEach((r, i) => (r.data || []).forEach(x => i % 2 ? snaps.set(x.student_id, x.published_at) : accounts.set(x.student_id, x)));
+    } catch(e){ error = e; }
+  };
   /* الإذن والرسائل والحلول (app-60/61): لا يرمي، ويُعلَم غيابه قبل تحديث القاعدة */
-  const interact = typeof portalLoadInteract === 'function' ? await portalLoadInteract(uid, ids) : null;
-  const queue = typeof phLoadQueue === 'function' ? await phLoadQueue(uid, ids, st.sectionId) : null;
+  const [, interact, queue] = await Promise.all([base(),
+    typeof portalLoadInteract === 'function' ? portalLoadInteract(uid, ids) : null,
+    typeof phLoadQueue === 'function' ? phLoadQueue(uid, ids, st.sectionId) : null]);
   if(spState !== st || !spOpen() || !currentUser || currentUser.id !== uid || st.loadSeq !== seq) return;
-  st.accounts = accounts; st.snaps = snaps; st.error = error; st.loaded = true; st.interact = interact; st.queue = queue;
+  /* تعذّر التحديث وعلى الشاشة بيانات: تبقى مع التنبيه، فلا يظهر الجميع «لا رمز له» */
+  if(!error || !st.loaded){ st.accounts = accounts; st.snaps = snaps; }
+  st.error = error; st.loaded = true; st.interact = interact; st.queue = queue;
+  if(typeof phCacheAdd === 'function') phCacheAdd(st, uid, ids);
   spRender();
 }
 
