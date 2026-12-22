@@ -351,27 +351,28 @@
     });
   });
 
-  // ---- تجربة مدرستي (نسخة «شاهد تجريبي» وحدها) ------------------------------------------------------
+  // ---- مدرستي (تطبيق الأندرويد وحده) ------------------------------------------------------
   // زر في قائمة الحساب يفتح منصة مدرستي في شاشة منفصلة (MadrasatiActivity). لا يُرسَل إليها شيء من شاهد.
   document.addEventListener('DOMContentLoaded', function(){
     N.madrasatiStatus().then(function(r){
       var settings = document.querySelector('#acctMenu button[onclick*="showSettings"]');
       if(!r || r.available !== true || !settings || $('madrasatiMenuBtn')) return;
       var b = document.createElement('button');
-      b.type = 'button'; b.id = 'madrasatiMenuBtn'; b.className = 'ghost'; b.textContent = '🏫 فتح مدرستي (تجربة)';
+      b.type = 'button'; b.id = 'madrasatiMenuBtn'; b.className = 'ghost'; b.textContent = '🏫 فتح مدرستي';
       b.addEventListener('click', function(){
         try{ if(typeof window.closeAcctMenu === 'function') window.closeAcctMenu(); }catch(e){}
-        N.madrasatiOpen().catch(function(){ say('تعذّر فتح مدرستي', 'error'); });
+        N.madrasatiOpen({user: mdrUser()}).catch(function(){ say('تعذّر فتح مدرستي', 'error'); });
       });
       settings.insertAdjacentElement('beforebegin', b);
       mdrSheetButton();
-      // ملفا قائمة الفصل في النسخة التجريبية وحدها (src/trial/assets/public)
+      // ملفا قائمة الفصل: في التطبيق وحده (build-www.js)
       ['madrasati-match.js', 'madrasati-roster.js'].forEach(function(f){ var x = document.createElement('script'); x.src = f; x.async = false; document.head.appendChild(x); });
     }, function(){});
   });
 
   // «نقل إلى مدرستي» في ورقة الحضور بعد حفظها. شاشة شاهد نفسها لا تتغيّر: زر يُضاف تحت شريطها.
   // يُنقل حالتان فقط (قرار المالك): حاضر ومتأخر ← حاضر، غائب ومستأذن ← غائب (SEND بـmadrasati-page.js).
+  function mdrUser(){ try{ return (currentUser && currentUser.id) || ''; }catch(e){ return ''; } }   // جلسة مدرستي لصاحبها وحده
   function mdrSheet(){ try{ return crmSheet; }catch(e){ return null; } }
   function mdrSig(s){ return Object.keys(s.states).sort().map(function(id){ return id + ':' + s.states[id]; }).join(','); }
   function mdrHash(t){ var h = 5381; for(var i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return t.length + '-' + h.toString(36); }
@@ -434,7 +435,7 @@
     var sec = crmSectionById(s.sectionId), g = sec && crmGradeLevels.find(function(x){ return x.id === sec.grade_level_id; });
     if(!sec || !g){ say('حدّد الصف والشعبة لهذا الفصل أولًا', 'error'); return; }
     b.disabled = true;
-    N.madrasatiOpen({job: {
+    N.madrasatiOpen({user: mdrUser(), job: {
       lessonId: s.lessonId, sectionId: s.sectionId, dateIso: s.dateIso, period: s.period, grade: g.name, section: String(sec.name), label: crmSectionLabel(s.sectionId), sig: mdrHash(mdrSig(s)),
       students: crmStudentsOfSection(s.sectionId).map(function(x){ return {id: x.id, name: x.full_name, status: s.states[x.id] || 'present'}; })
     }}).catch(function(){ say('تعذّر فتح مدرستي', 'error'); }).then(function(){ b.disabled = false; });

@@ -19,6 +19,12 @@ public class MadrasatiActivityTest {
         assertFalse(MadrasatiActivity.allowed("https", null, APP));
     }
 
+    @Test public void anotherTeacherNeverGetsThePreviousSession() {
+        assertTrue(MadrasatiActivity.otherOwner("u1", "u2"));
+        assertFalse(MadrasatiActivity.otherOwner("u1", "u1"));
+        assertFalse(MadrasatiActivity.otherOwner(null, "u1"));
+    }
+
     private static boolean runs(String scheme, String host, String path, boolean inside) {
         return MadrasatiActivity.runsOn(scheme, host, -1, path, inside);
     }

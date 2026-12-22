@@ -1,10 +1,10 @@
 'use strict';
-/* «تحديث الطلاب من مدرستي» داخل شاهد (نسخة «شاهد تجريبي»). قاعدة بديلة وأسماء مخترعة. */
+/* «تحديث الطلاب من مدرستي» داخل شاهد (تطبيق الأندرويد). قاعدة بديلة وأسماء مخترعة. */
 const fs = require('fs');
 const path = require('path');
 const { test, expect } = require('@playwright/test');
 const root = path.join(__dirname, '../..'), read = f => fs.readFileSync(path.join(root, f), 'utf8');
-const PUB = 'android-app/android/app/src/trial/assets/public/';
+const PUB = 'android-app/';
 
 async function open(page){
   await page.setViewportSize({ width: 390, height: 800 });

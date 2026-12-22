@@ -1,12 +1,12 @@
 'use strict';
-/* نقل الحضور إلى مدرستي (android-app/.../trial/assets/madrasati-page.js) على صفحات وهمية بأسماء مخترعة.
+/* نقل الحضور إلى مدرستي (android-app/.../main/assets/madrasati-page.js) على صفحات وهمية بأسماء مخترعة.
    الصفحات مبنية على ما وصفه المالك من بنية مدرستي (محددات الصفوف وقيم الاختيارات)، وليست نسخة من الموقع. */
 const fs = require('fs');
 const path = require('path');
 const { test, expect } = require('@playwright/test');
 
-const ASSETS = path.join(__dirname, '../../android-app/android/app/src/trial/assets/');
-const JS = ['public/madrasati-match.js', 'madrasati-page.js'].map(f => fs.readFileSync(ASSETS + f, 'utf8')).join('\n;');
+const ASSETS = path.join(__dirname, '../../android-app/');
+const JS = ['madrasati-match.js', 'android/app/src/main/assets/madrasati-page.js'].map(f => fs.readFileSync(ASSETS + f, 'utf8')).join('\n;');
 const O = 'https://schools.madrasati.sa';
 const NAMES = ['أحمد تجربة الأول', 'فاطمة تجربة', 'سامي وهمي', 'رامي وهمي', 'هادي وهمي'];
 

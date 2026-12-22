@@ -303,13 +303,12 @@ public class ShahidNativePlugin extends Plugin {
         }
     }
 
-    // ---- تجربة مدرستي (MadrasatiActivity): نسخة .trial وحدها ----------------------------------------------
-    private boolean isTrial() { return getContext().getPackageName().endsWith(".trial"); }
+    // ---- مدرستي (MadrasatiActivity) ------------------------------------------------------------------------
 
     @PluginMethod
     public void madrasatiStatus(PluginCall call) {
         JSObject r = new JSObject();
-        r.put("available", isTrial());
+        r.put("available", true);
         call.resolve(r);
     }
 
@@ -317,7 +316,7 @@ public class ShahidNativePlugin extends Plugin {
     @PluginMethod
     public void madrasatiState(PluginCall call) {
         JSObject r = new JSObject();
-        String s = !isTrial() ? null : getContext().getSharedPreferences(MadrasatiActivity.PREFS, Context.MODE_PRIVATE)
+        String s = getContext().getSharedPreferences(MadrasatiActivity.PREFS, Context.MODE_PRIVATE)
             .getString("st_" + call.getString("lessonId", ""), null);
         r.put("state", s == null ? JSObject.NULL : s);
         call.resolve(r);
@@ -327,7 +326,7 @@ public class ShahidNativePlugin extends Plugin {
     @PluginMethod
     public void madrasatiNames(PluginCall call) {
         JSObject r = new JSObject();
-        String s = isTrial() ? MadrasatiActivity.takeNames() : null;
+        String s = MadrasatiActivity.takeNames();
         r.put("names", s == null ? JSObject.NULL : s);
         call.resolve(r);
     }
@@ -336,7 +335,7 @@ public class ShahidNativePlugin extends Plugin {
     @PluginMethod
     public void madrasatiRoster(PluginCall call) {
         JSObject r = new JSObject();
-        String s = isTrial() ? MadrasatiActivity.takeRoster() : null;
+        String s = MadrasatiActivity.takeRoster();
         r.put("roster", s == null ? JSObject.NULL : s);
         call.resolve(r);
     }
@@ -344,7 +343,6 @@ public class ShahidNativePlugin extends Plugin {
     /** ربط طلاب شاهد بمعرّفات مدرستي (بلا أسماء): يقرأ الكل، ويضيف ما أكّده المعلم في شاهد */
     @PluginMethod
     public void madrasatiLinks(PluginCall call) {
-        if (!isTrial()) { call.reject("unavailable"); return; }
         try {
             android.content.SharedPreferences p = getContext().getSharedPreferences(MadrasatiActivity.PREFS, Context.MODE_PRIVATE);
             org.json.JSONObject all = new org.json.JSONObject(p.getString("links", "{}"));
@@ -364,8 +362,10 @@ public class ShahidNativePlugin extends Plugin {
 
     @PluginMethod
     public void madrasatiOpen(PluginCall call) {
-        if (!isTrial()) { call.reject("unavailable"); return; }
+        String user = call.getString("user", "");
+        if (user == null || user.isEmpty()) { call.reject("no user"); return; }
         Intent i = new Intent(getActivity(), MadrasatiActivity.class);
+        i.putExtra(MadrasatiActivity.EXTRA_USER, user);
         i.putExtra(MadrasatiActivity.EXTRA_APP_HOST, getBridge().getHost());
         JSObject job = call.getObject("job", null);
         if (job != null) {

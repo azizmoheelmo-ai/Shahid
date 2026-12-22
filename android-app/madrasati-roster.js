@@ -1,4 +1,4 @@
-/* «تحديث الطلاب من مدرستي» داخل صفحة الفصل بشاهد (نسخة «شاهد تجريبي» وحدها، 2026-12-22).
+/* «تحديث الطلاب من مدرستي» داخل صفحة الفصل بشاهد (تطبيق الأندرويد وحده، 2026-12-22).
    يفتح أي حصة للفصل في مدرستي ويقرأ قائمتها، ثم يعرض كل اختلاف. قواعد المالك:
    - لا يتغيّر شيء قبل ضغطة المعلم، ولا حذف أبدًا (الأرشفة = «نُقل خارج المدرسة»، وتُعاد بضغطة).
    - اسم مدرستي هو المعتمد. من له أثر في شاهد (فصل آخر، الأرشيف، اسم قريب) لا يُضاف مكررًا بل يُسأل عنه.
@@ -77,7 +77,7 @@
     try{
       if(!crmTimetableSlots.length) await loadCrmTimetable();
       var slot = pickSlot(crmTimetableSlots.filter(function(s){ return s.section_id === sectionId && s.period; }), localIsoDate(new Date()));
-      await native('madrasatiOpen', {job: {mode: 'roster', lessonId: '', sig: '', sectionId: sectionId, dateIso: slot.dateIso, period: slot.period, grade: g.name, section: String(sec.name), label: crmSectionLabel(sectionId), students: []}});
+      await native('madrasatiOpen', {user: currentUser.id, job: {mode: 'roster', lessonId: '', sig: '', sectionId: sectionId, dateIso: slot.dateIso, period: slot.period, grade: g.name, section: String(sec.name), label: crmSectionLabel(sectionId), students: []}});
     }catch(e){ say('تعذّر فتح مدرستي', 'error'); }
     finally{ b.disabled = false; }
   }

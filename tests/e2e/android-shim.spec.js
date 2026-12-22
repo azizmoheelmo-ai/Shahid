@@ -138,20 +138,20 @@ test('زر Google يُظهر شرحًا ولا يبدأ الدخول، وService
 });
 
 for(const trial of [true, false]){
-  test('زر مدرستي في قائمة الحساب: ' + (trial ? 'يظهر في النسخة التجريبية ويفتح الشاشة' : 'لا يظهر في النسخة العادية'), async ({ page }) => {
+  test('زر مدرستي في قائمة الحساب: ' + (trial ? 'يظهر في التطبيق ويفتح الشاشة باسم صاحب الحساب' : 'لا يظهر إن لم يدعمه الجانب الأصلي'), async ({ page }) => {
     await page.addInitScript(fakeBridge);
     await page.addInitScript(t => {
       const p0 = window.Capacitor.nativePromise;
       window.Capacitor.nativePromise = (pl, m, a) => { const r = p0(pl, m, a); return m === 'madrasatiStatus' ? Promise.resolve({ available: t }) : r; };
     }, trial);
     await page.route('https://trial.test/', r => r.fulfill({ contentType: 'text/html', body:
-      '<!DOCTYPE html><meta charset="utf-8"><script>' + SHIM + '</script><div id="acctMenu"><button onclick="showSettings()">الإعدادات</button></div>' }));
+      '<!DOCTYPE html><meta charset="utf-8"><script>' + SHIM + '</script><div id="acctMenu"><button onclick="showSettings()">الإعدادات</button></div><script>let currentUser = { id: "T" };</script>' }));
     await page.goto('https://trial.test/');
     await expect.poll(() => page.evaluate(() => window.__calls.some(c => c.method === 'madrasatiStatus'))).toBe(true);
     const b = page.locator('#madrasatiMenuBtn');
     if(!trial){ await page.waitForTimeout(200); await expect(b).toHaveCount(0); return; }
     await b.click();
-    expect(await page.evaluate(() => window.__calls.filter(c => c.method === 'madrasatiOpen').map(c => c.args))).toEqual([{}]);
+    expect(await page.evaluate(() => window.__calls.filter(c => c.method === 'madrasatiOpen').map(c => c.args))).toEqual([{ user: 'T' }]);
   });
 }
 
@@ -165,7 +165,7 @@ test('«نقل إلى مدرستي» في ورقة الحضور: بعد الحف
   await page.route('https://trial.test/', r => r.fulfill({ contentType: 'text/html', body: `<!DOCTYPE html><meta charset="utf-8"><script>${SHIM}</script>
     <div id="acctMenu"><button onclick="showSettings()">الإعدادات</button></div><div id="toastContainer"></div><div id="body"></div><script>
     window.__toasts = []; function showToast(m){ window.__toasts.push(m); }
-    let crmSheet = { sectionId: 'x', dateIso: '2026-12-22', period: 3, lessonId: null, dirty: false, states: { a: 'present', b: 'late' } };
+    let currentUser = { id: 'T' }, crmSheet = { sectionId: 'x', dateIso: '2026-12-22', period: 3, lessonId: null, dirty: false, states: { a: 'present', b: 'late' } };
     const crmGradeLevels = [{ id: 'g', name: 'ثاني ثانوي' }];
     function crmSectionById(){ return { id: 'x', name: '1', grade_level_id: 'g' }; }
     function crmSectionLabel(){ return 'ثاني ثانوي — الشعبة 1'; }
@@ -183,6 +183,7 @@ test('«نقل إلى مدرستي» في ورقة الحضور: بعد الحف
   expect(await jobs()).toEqual([]);
   await page.evaluate(() => { crmSheet.dirty = false; }); await page.click('#madrasatiSendBtn');
   const [j] = await jobs();
+  expect(await page.evaluate(() => window.__calls.filter(c => c.method === 'madrasatiOpen').at(-1).args.user)).toBe('T');
   expect(j).toMatchObject({ lessonId: 'L1', dateIso: '2026-12-22', period: 3, grade: 'ثاني ثانوي', section: '1',
     students: [{ id: 'a', name: 'أ وهمي', status: 'present' }, { id: 'b', name: 'ب وهمي', status: 'late' }] });
   await page.evaluate(sig => { window.__st = JSON.stringify({ phase: 'saved', sig, left: 1 }); }, j.sig); await draw();

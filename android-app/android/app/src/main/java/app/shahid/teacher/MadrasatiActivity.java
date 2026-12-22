@@ -45,7 +45,7 @@ import org.json.JSONObject;
 import org.json.JSONTokener;
 
 /**
- * تجربة (نسخة .trial وحدها): منصة مدرستي في شاشة منفصلة، لمعرفة هل تقبل الدخول من داخل تطبيق.
+ * منصة مدرستي في شاشة منفصلة داخل التطبيق.
  * ومعها «نقل إلى مدرستي»: حضور حصة واحدة من شاهد يُعبّأ في الصفحة، والمعلم يراجع ويضغط «حفظ» بنفسه.
  * الكود (assets/madrasati-page.js) يعمل داخل schools.madrasati.sa وحده، وبعد ظهور /Dashboards/Schools فقط (أي بعد الدخول)،
  * فلا يعمل على صفحات الدخول. لا تُقرأ كلمة المرور ولا الكوكيز، ولا ترسل الشاشة أي بيانات لخادم.
@@ -56,6 +56,7 @@ public class MadrasatiActivity extends AppCompatActivity {
     static final String START_URL = "https://schools.madrasati.sa/";
     static final String EXTRA_APP_HOST = "appHost";
     static final String EXTRA_JOB = "job";
+    static final String EXTRA_USER = "user";
     static final String MADRASATI_HOST = "schools.madrasati.sa";
     static final String SCHOOLS_PATH = "/dashboards/schools";
     /** على الجوال وحده: معرّفات (بلا أسماء) وحالة نقل كل حصة */
@@ -117,6 +118,8 @@ public class MadrasatiActivity extends AppCompatActivity {
         String h = getIntent().getStringExtra(EXTRA_APP_HOST);
         if (h == null || h.isEmpty()) { finish(); return; }
         appHost = h;
+        String user = getIntent().getStringExtra(EXTRA_USER);
+        if (user == null || user.isEmpty()) { finish(); return; }
         String j = getIntent().getStringExtra(EXTRA_JOB);
         if (j != null) {
             try { job = new JSONObject(j); job.put("run", String.valueOf(System.currentTimeMillis())); }
@@ -150,10 +153,23 @@ public class MadrasatiActivity extends AppCompatActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() { if (web.canGoBack()) web.goBack(); else finish(); }
         });
+        // جوال يستعمله معلمان: جلسة مدرستي للأول لا تُفتح للثاني أبدًا
+        if (otherOwner(prefs().getString("owner", null), user)) signOut(() -> own(user)); else own(user);
+    }
+
+    static boolean otherOwner(String owner, String user) { return owner != null && !owner.equals(user); }
+
+    /** لا تُحمَّل أي صفحة قبل هذا، ولا يُكتب المالك الجديد إلا بعد اكتمال المسح */
+    private void own(String user) {
+        prefs().edit().putString("owner", user).commit();
+        ready = true;
         start();
     }
 
+    private boolean ready = false;   // «تحديث» قبل اكتمال مسح جلسة غيره لا يفتح شيئًا
+
     private void start() {
+        if (!ready) return;
         started = false;
         lastError = "";
         hostView.setText("⏳ جارٍ الاتصال بـ " + Uri.parse(START_URL).getHost() + " …");
@@ -330,13 +346,13 @@ public class MadrasatiActivity extends AppCompatActivity {
     private void confirmSignOut() {
         new AlertDialog.Builder(this)
             .setMessage("تسجيل الخروج من مدرستي ومسح جلستها من هذا الجوال؟ دخولك في شاهد لا يتأثر.")
-            .setPositiveButton("خروج", (d, w) -> signOut())
+            .setPositiveButton("خروج", (d, w) -> signOut(this::start))
             .setNegativeButton("إلغاء", null)
             .show();
     }
 
     /** الكوكيز كلها (شاهد لا يستعملها)، وتخزين نطاقات مدرستي وحدها: deleteAllData كان سيمحو بيانات شاهد المحلية. */
-    private void signOut() {
+    private void signOut(Runnable then) {
         web.stopLoading();
         inside = false;
         web.removeCallbacks(poll);
@@ -348,7 +364,7 @@ public class MadrasatiActivity extends AppCompatActivity {
             CookieManager.getInstance().flush();
             if (isDestroyed()) return;
             web.clearHistory();
-            start();
+            then.run();
         });
     }
 

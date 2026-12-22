@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application
+        android:networkSecurityConfig="@xml/network_security_config"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
@@ -25,7 +26,7 @@
 
         </activity>
 
-        <!-- تجربة مدرستي: لا يفتحها إلا التطبيق نفسه (exported=false)، والزر يظهر في نسخة .trial وحدها -->
+        <!-- مدرستي: لا يفتحها إلا التطبيق نفسه (exported=false) -->
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
             android:name=".MadrasatiActivity"
