@@ -219,12 +219,14 @@
     return fits(1, 1, false);
   }
   function stamp(s, r){ var t = norm(s.name) + '|' + r.key, h = 5381; for(var i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return r.id + '|' + h.toString(36); }
+  // بعد أن يعتمد شاهد اسم مدرستي يتطابق الاسمان: الربط السابق يبقى صالحًا بلا سؤال جديد
+  function linkedTo(link, s, r){ return link === stamp(s, r) || (link.split('|')[0] === r.id && norm(s.name) === r.key); }
   function match(rows){
     var links = job.links || {}, out = {pairs: [], fresh: [], flags: [], open: [], rows: []}, usedR = {}, usedS = {};
     var pair = function(s, r){ usedS[s.id] = usedR[r.id] = 1; return {s: s, r: r, cur: mainOf(r), code: SEND[s.status]}; };
     job.students.forEach(function(s){
       if(!links[s.id]) return;
-      var r = rows.filter(function(x){ return links[s.id] === stamp(s, x); })[0];
+      var r = rows.filter(function(x){ return linkedTo(String(links[s.id]), s, x); })[0];
       if(r && !usedR[r.id]) out.pairs.push(pair(s, r));
     });
     // من الأقوى للأضعف، ولا يُقترح إلا ما كان وحيدًا من الجهتين في مستواه
@@ -391,6 +393,9 @@
   function review(rows, proof, linked){
     var m = match(rows), b, fill, picks = [];
     if(!linked && (m.fresh.length || (m.open.length && m.rows.length))) return linkStep(rows, proof, m);
+    // اسم مدرستي هو المعتمد (قرار المالك): أسماء المربوطين المختلفة تعود إلى شاهد ليعتمدها
+    st.names = {};
+    m.pairs.forEach(function(p){ var n = p.r.name.replace(/\s+/g, ' ').trim(); if(n && n !== p.s.name) st.names[p.s.id] = n; });
     // ما لم يؤكده المعلم لا يُنقل
     m.fresh.forEach(function(p){ m.flags.push({name: p.s.name, why: 'لم يُربط باسمه في مدرستي'}); });
     m.open.forEach(function(s){ m.flags.push({name: s.name, why: 'لم يُربط باسمه في مدرستي'}); });

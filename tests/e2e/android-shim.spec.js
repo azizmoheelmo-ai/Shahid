@@ -191,6 +191,46 @@ test('«نقل إلى مدرستي» في ورقة الحضور: بعد الحف
   await expect(page.locator('#madrasatiSendState')).toContainText('لم يُنقل');
 });
 
+test('اعتماد أسماء مدرستي: بتأكيد واحد، الاسم فقط، ولطلاب المعلم فقط، والرفض لا يُسأل عنه ثانية', async ({ page }) => {
+  await page.addInitScript(fakeBridge);
+  await page.addInitScript(() => {
+    const p0 = window.Capacitor.nativePromise;
+    window.Capacitor.nativePromise = (pl, m, a) => { const r = p0(pl, m, a);
+      if(m === 'madrasatiNames'){ const names = window.__names || null; window.__names = null; return Promise.resolve({ names }); }
+      return m === 'madrasatiStatus' ? Promise.resolve({ available: true }) : m === 'madrasatiState' ? Promise.resolve({ state: null }) : r; };
+  });
+  await page.route('https://trial.test/', r => r.fulfill({ contentType: 'text/html', body: `<!DOCTYPE html><meta charset="utf-8"><script>${SHIM}</script>
+    <div id="acctMenu"><button onclick="showSettings()">الإعدادات</button></div><div id="body"></div><script>
+    window.__toasts = []; function showToast(m){ window.__toasts.push(m); }
+    window.__asked = []; window.__answer = false; async function showConfirm(m){ window.__asked.push(m); return window.__answer; }
+    let currentUser = { id: 'T' }, crmSheet = null;
+    const db = { a: 'أحمد الوهمي', b: 'بدر التجريبي', c: 'سعد وهمي' }; window.__db = db; window.__w = [];
+    let crmStudents = [];
+    async function loadCrmStudents(){ crmStudents = Object.keys(db).map(id => ({ id, full_name: db[id] })); }
+    loadCrmStudents();
+    const sb = { from: t => ({ update: v => { const w = { t, v, eq: {} }; const q = { eq: (k, x) => { w.eq[k] = x; return q; },
+      select: async () => { window.__w.push(w); const hit = db[w.eq.id] === w.eq.full_name; if(hit) db[w.eq.id] = v.full_name; return { data: hit ? [{ id: w.eq.id }] : [], error: null }; } }; return q; } }) };
+    function renderCrmLessonSheet(){}
+    </script>` }));
+  await page.goto('https://trial.test/');
+  await expect(page.locator('#madrasatiMenuBtn')).toHaveCount(1);
+  const back = async (answer) => { await page.evaluate(a => { window.__answer = a;
+    window.__names = JSON.stringify({ a: 'احمد سالم الوهمي', b: 'بدر علي التجريبي', c: 'سعد وهمي', z: 'ليس من طلابي' });
+    document.dispatchEvent(new Event('visibilitychange')); }, answer); await page.waitForTimeout(150); };
+  await back(false);
+  expect(await page.evaluate(() => [window.__asked.length, window.__w.length])).toEqual([1, 0]);
+  expect(await page.evaluate(() => window.__asked[0])).toContain('عدد الأسماء: 2');
+  await back(true);
+  expect(await page.evaluate(() => [window.__asked.length, window.__w.length])).toEqual([1, 0]);
+  await page.evaluate(() => { localStorage.clear(); window.__db.b = 'اسم عُدّل من جهاز آخر'; });
+  await back(true);
+  expect(await page.evaluate(() => window.__db)).toEqual({ a: 'احمد سالم الوهمي', b: 'اسم عُدّل من جهاز آخر', c: 'سعد وهمي' });
+  expect(await page.evaluate(() => window.__w)).toEqual([
+    { t: 'classroom_students', v: { full_name: 'احمد سالم الوهمي' }, eq: { teacher_id: 'T', id: 'a', full_name: 'أحمد الوهمي' } },
+    { t: 'classroom_students', v: { full_name: 'بدر علي التجريبي' }, eq: { teacher_id: 'T', id: 'b', full_name: 'بدر التجريبي' } }]);
+  expect(await page.evaluate(() => window.__toasts.at(-1))).toContain('اعتُمد 1 من 2');
+});
+
 test('بلا جسر Capacitor (الموقع في المتصفح): الطبقة لا تغيّر شيئًا', async ({ page }) => {
   await open(page, { bridge: false });
   await page.evaluate(() => { document.getElementById('m1').style.display = 'none'; });

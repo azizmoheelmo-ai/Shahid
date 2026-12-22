@@ -16,7 +16,7 @@
   if(!C || !C.isNativePlatform || !C.isNativePlatform() || typeof C.nativePromise !== 'function') return;   // بلا جسر: الموقع كما هو تمامًا
   // الـAPK فيه جسر Capacitor الأصلي وحده (nativePromise)، لا @capacitor/core، فلا registerPlugin (درس مُصحّح 2026-12-02).
   var N = {};
-  ['begin', 'chunk', 'finish', 'abort', 'print', 'openExternal', 'bars', 'authGet', 'authSet', 'authRemove', 'bioStatus', 'bioSave', 'bioUnlock', 'bioClear', 'madrasatiStatus', 'madrasatiState', 'madrasatiOpen'].forEach(function(m){
+  ['begin', 'chunk', 'finish', 'abort', 'print', 'openExternal', 'bars', 'authGet', 'authSet', 'authRemove', 'bioStatus', 'bioSave', 'bioUnlock', 'bioClear', 'madrasatiStatus', 'madrasatiState', 'madrasatiNames', 'madrasatiOpen'].forEach(function(m){
     N[m] = function(a){ return C.nativePromise('ShahidNative', m, a || {}); };
   });
   var say = function(m, t){ try{ if(typeof window.showToast === 'function') window.showToast(m, t); else alert(m); }catch(e){} };
@@ -394,7 +394,37 @@
       }).catch(function(){});
     };
     window.renderCrmLessonSheet = function(){ var r = draw0.apply(this, arguments); try{ paint(); }catch(e){} return r; };
-    document.addEventListener('visibilitychange', function(){ if(!document.hidden && $('madrasatiSendBox')) try{ paint(); }catch(e){} });
+    document.addEventListener('visibilitychange', function(){ if(document.hidden) return; if($('madrasatiSendBox')) try{ paint(); }catch(e){} mdrNames(); });
+  }
+  // اسم مدرستي هو المعتمد: بعد الربط والعودة إلى شاهد، يأخذ شاهد الأسماء الكاملة بتأكيد واحد. الاسم فقط، والسجلات مربوطة بالمعرّف.
+  var mdrNaming = false;
+  async function mdrNames(){
+    if(mdrNaming) return;
+    mdrNaming = true;
+    try{
+      var got = JSON.parse((await N.madrasatiNames()).names || '{}'), uid = currentUser && currentUser.id;
+      if(!uid) return;
+      var list = crmStudents.map(function(s){
+        var n = Object.prototype.hasOwnProperty.call(got, s.id) && typeof got[s.id] === 'string' ? got[s.id].trim() : '';
+        return {id: s.id, old: s.full_name, now: n};
+      }).filter(function(x){ return x.now && x.now.length <= 120 && x.now !== x.old; });
+      if(!list.length) return;
+      var key = 'mdr_names_no_' + uid, sig = mdrHash(JSON.stringify(list));
+      if(localStorage.getItem(key) === sig) return;   // رفضها سابقًا: لا يُسأل عن القائمة نفسها ثانية
+      var ok = await showConfirm('اعتماد أسماء مدرستي في شاهد؟ عدد الأسماء: ' + list.length + '. مثال: «' + list[0].old + '» يصبح «' + list[0].now + '». الدرجات والحضور والسجلات لا تتغيّر.');
+      if(!ok){ localStorage.setItem(key, sig); return; }
+      if(!currentUser || currentUser.id !== uid) return;
+      var done = 0;
+      for(var i = 0; i < list.length; i += 6) (await Promise.all(list.slice(i, i + 6).map(function(x){
+        // شرط الاسم القديم: لا يُكتب فوق تعديل جرى من جهاز آخر
+        return sb.from('classroom_students').update({full_name: x.now}).eq('teacher_id', uid).eq('id', x.id).eq('full_name', x.old).select('id')
+          .then(function(r){ return !r.error && r.data && r.data.length === 1; }, function(){ return false; });
+      }))).forEach(function(good){ if(good) done++; });
+      if(!currentUser || currentUser.id !== uid) return;
+      await loadCrmStudents();
+      if($('crmSheetSaveBtn') && mdrSheet()) window.renderCrmLessonSheet();
+      say(done === list.length ? 'اعتمد شاهد أسماء مدرستي (' + done + ')' : 'اعتُمد ' + done + ' من ' + list.length + '. الباقي يُعاد عند النقل القادم', done === list.length ? 'ok' : 'error');
+    }catch(e){} finally{ mdrNaming = false; }
   }
   function mdrSend(b){
     var s = mdrSheet(); if(!s) return;

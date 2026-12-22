@@ -323,6 +323,15 @@ public class ShahidNativePlugin extends Plugin {
         call.resolve(r);
     }
 
+    /** أسماء مدرستي للطلاب المربوطين (مرة واحدة ثم تُمحى من الذاكرة) */
+    @PluginMethod
+    public void madrasatiNames(PluginCall call) {
+        JSObject r = new JSObject();
+        String s = isTrial() ? MadrasatiActivity.takeNames() : null;
+        r.put("names", s == null ? JSObject.NULL : s);
+        call.resolve(r);
+    }
+
     @PluginMethod
     public void madrasatiOpen(PluginCall call) {
         if (!isTrial()) { call.reject("unavailable"); return; }

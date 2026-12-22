@@ -63,6 +63,10 @@ public class MadrasatiActivity extends AppCompatActivity {
     private static final int POLL_MS = 700;
 
     private JSONObject job;
+    /** أسماء مدرستي للمربوطين، تنتظر أن يأخذها شاهد مرة واحدة. في الذاكرة فقط، لا تُكتب على القرص */
+    private static String names;
+    static synchronized String takeNames() { String n = names; names = null; return n; }
+    private static synchronized void putNames(String n) { names = n; }
     private boolean inside = false;   // بعد الدخول: ظهرت صفحة المدارس
     private final Runnable poll = this::pollPage;
 
@@ -213,6 +217,8 @@ public class MadrasatiActivity extends AppCompatActivity {
             prefs().edit().putString("links", all.toString()).commit();
             job.put("links", all);
         }
+        JSONObject full = s.optJSONObject("names");
+        if (full != null && full.length() > 0) putNames(full.toString());
         String phase = s.optString("phase");
         if (phase.equals(lastPhase)) return;
         lastPhase = phase;

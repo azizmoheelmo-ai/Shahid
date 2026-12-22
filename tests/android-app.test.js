@@ -137,6 +137,10 @@ test('تجربة مدرستي: معزولة عن شاهد، ولا تظهر إل
   const decl = /<activity\b(?:(?!\/>)[\s\S])*?\.MadrasatiActivity"[\s\S]*?\/>/.exec(man);
   assert.ok(decl && /android:exported="false"/.test(decl[0]), 'لا يفتحها تطبيق آخر');
   const plugin = read(dir + 'ShahidNativePlugin.java');
+  /* أسماء مدرستي في الذاكرة فقط: لا putString ولا Log لها */
+  const mdrJava = fs.readFileSync(path.join(__dirname, '../android-app/android/app/src/main/java/app/shahid/teacher/MadrasatiActivity.java'), 'utf8');
+  assert.match(mdrJava, /if \(full != null && full\.length\(\) > 0\) putNames\(full\.toString\(\)\);/);
+  assert.doesNotMatch(mdrJava, /putString\([^;]*(names|full)|\bLog\./);
   assert.match(plugin, /void madrasatiOpen\(PluginCall call\) \{\s*if \(!isTrial\(\)\) \{ call\.reject/);
   assert.match(plugin, /getPackageName\(\)\.endsWith\("\.trial"\)/);
   assert.match(read('android-app/android/app/build.gradle'), /trial \{\s*applicationIdSuffix "\.trial"/);

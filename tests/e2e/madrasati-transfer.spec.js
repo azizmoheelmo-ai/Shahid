@@ -66,7 +66,7 @@ test('النقل: متأخر ← حاضر، ومستأذن ← غائب، ولا
   const s = await state(page);
   expect(s.targets).toEqual({ M1: 0, M2: 12, M3: 0, M4: 12 });
   expect(Object.values(s.links).map(x => x.split('|')[0])).toEqual(['M1', 'M2', 'M3', 'M4', 'M5']);
-  expect(JSON.stringify(s)).not.toMatch(/تجربة|وهمي|TOKEN/);
+  expect(JSON.stringify({ ...s, names: 0 })).not.toMatch(/تجربة|وهمي|TOKEN/);   /* names وحده يخرج: ذاكرة فقط، لاعتمادها في شاهد */
   await page.locator('#saveBtn').click(); await phase(page, 'saved');
   expect(page.logs).toEqual([]);
 });
@@ -120,7 +120,10 @@ test('اسم مختصر في شاهد وكامل في مدرستي: يُقترح
   const { links } = await state(page);
   expect(Object.keys(links).sort()).toEqual(['s1', 's2', 's3', 's6', 's7', 's8']);
   expect(JSON.stringify(links)).not.toMatch(/[\u0600-\u06FF]/);                             /* بلا أسماء */
-  const all = shorts('absent').filter(x => links[x.id]);
+  /* أسماء مدرستي تعود لشاهد للمربوطين فقط، وبعد اعتمادها يبقى الربط */
+  const { names } = await state(page);
+  expect(names.s3).toBe('وليد سالم فواز مضفر'); expect(names.s4).toBeUndefined();
+  const all = shorts('absent').filter(x => links[x.id]).map(x => ({ ...x, name: names[x.id] || x.name }));
   await page.reload(); await run(page, job({ students: all, links })); 
   await phase(page, 'review');                                                            /* المربوط لا يُسأل عنه ثانية */
 });
