@@ -188,3 +188,22 @@ test('crmActiveTab — يعرف تبويب الدرجات', async () => {
   app.document.getElementById = (id) => (reg[id] = reg[id] || { style: { display: id === 'crmTabGrades' ? 'block' : 'none' } });
   assert.equal(app.crmActiveTab(), 'grades');
 });
+
+test('طالب أُضيف في منتصف الفصل: الحصص التي رُصدت قبل إضافته لا تُحسب له حضورًا، إلا ما رُصد له فيها استثناء', async () => {
+  const lessons = [['L1', '2026-10-01'], ['L2', '2026-10-02'], ['L3', '2026-10-03'], ['L4', '2026-11-05'], ['L5', '2026-11-06']]
+    .map(([id, d]) => ({ id, section_id: 'S', lesson_date: d, period: 1, created_at: d + 'T08:00:00Z' }));
+  const db = { classroom_lessons: lessons, classroom_attendance: [{ lesson_id: 'L3', status: 'absent' }, { lesson_id: 'L5', status: 'late' }] };
+  const client = { auth: { onAuthStateChange(){}, getSession: async () => ({ data: { session: null } }) }, from: t => {
+    let rows = (db[t] || []).slice(); const q = {};
+    ['select', 'eq', 'in', 'order'].forEach(m => { q[m] = () => q; });
+    q.lt = (k, v) => { rows = rows.filter(r => r[k] < v); return q; };
+    q.then = (ok, no) => Promise.resolve({ data: rows, count: rows.length, error: null }).then(ok, no);
+    return q;
+  } };
+  const app = loadApp({ supabaseClient: client, currentUser: { id: 'u1' } });
+  app.appToolOn = () => false; app.crmCurrentTerm = undefined;
+  const count = async created_at => (await app.loadCrmStudentProfileData({ id: 's', section_id: 'S', created_at })).recordedLessons;
+  assert.equal(await count('2026-11-01T00:00:00Z'), 3, 'حصتان بعد إضافته + حصة قديمة رُصد فيها غيابه');
+  assert.equal(await count('2026-09-01T00:00:00Z'), 5, 'طالب من أول الفصل: كل الحصص كما كانت');
+  assert.equal(await count(null), 5, 'بلا تاريخ إضافة: كل الحصص');
+});

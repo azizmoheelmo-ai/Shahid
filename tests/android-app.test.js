@@ -164,4 +164,36 @@ test('كود النقل: لا حفظ برمجي ولا استدعاء مباشر
   assert.ok(!/SaveAttendStudents|GetAttendStudents|RequestVerificationToken|document\.cookie|fetch\(|XMLHttpRequest|sendBeacon|WebSocket|localStorage|console\.|innerHTML|\.submit\(|requestSubmit/.test(js));
   assert.match(js, /var SEND = \{present: 0, late: 0, absent: 12, permitted_exit: 12\};/);
   assert.ok(!fs.existsSync(path.join(root, 'android-app/android/app/src/main/assets/madrasati-page.js')), 'النسخة العادية بلا كود النقل');
+  const pub = 'android-app/android/app/src/trial/assets/public/';
+  for(const f of ['madrasati-match.js', 'madrasati-roster.js']){
+    const t = read(pub + f);
+    assert.ok(!/fetch\(|XMLHttpRequest|sendBeacon|WebSocket|console\.|\.delete\(/.test(t), f + ': لا إرسال ولا سجلات ولا حذف');
+    assert.ok(!/innerHTML|showInfoModal\([^)]*\+/.test(t), f + ': الأسماء نص');
+    assert.ok(!fs.existsSync(path.join(root, 'android-app', f)), f + ': في النسخة التجريبية وحدها');
+  }
+});
+
+test('مقارنة قائمة مدرستي بشاهد: جديد، فصل آخر، أرشيف، ناقص، وتشابه. لا إضافة مكررة', () => {
+  const window = { Capacitor: { nativePromise: async () => ({}) } };
+  const ctx = require('node:vm').createContext({ window, document: { addEventListener(){}, getElementById(){ return null; } }, localStorage: {}, setTimeout,
+    addDaysIso: (iso, n) => new Date(Date.parse(iso + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10), weekdayOfIso: iso => new Date(iso + 'T12:00:00Z').getUTCDay() });
+  for(const f of ['madrasati-match.js', 'madrasati-roster.js']) require('node:vm').runInContext(read('android-app/android/app/src/trial/assets/public/' + f), ctx);
+  const { plan, pickSlot } = window.__shRoster, st = (id, full_name, section_id = 'A') => ({ id, full_name, section_id }), row = (id, name) => ({ id, name });
+  const base = { sectionId: 'A', links: {}, rosters: {}, archived: [], sectionIds: ['A', 'B', 'C'] };
+  const p = plan({ ...base,
+    students: [st('s1', 'سالم عمر الوهمي'), st('s2', 'راكان وهمي التجريبي'), st('s3', 'هادي ناصر وهمي', 'B'), st('s5', 'ماجد سعد وهمي'), st('s6', 'ماجد فهد وهمي')],
+    archived: [st('s4', 'بندر ساهر التجريبي', 'C')],
+    rosters: { B: { rows: [row('M9', 'راكان وهمي عادل التجريبي')] } },
+    rows: [row('M1', 'سالم علي عمر الوهمي'), row('M3', 'هادي ناصر فواز وهمي'), row('M4', 'بندر ساهر - التجريبي'), row('M7', 'نواف جديد تماما'), row('M8', 'ماجد سعد فهد وهمي')] });
+  const names = x => JSON.parse(JSON.stringify(x));
+  assert.deepStrictEqual(names(p.sure.map(x => [x.s.id, x.r.id])), [['s1', 'M1']]);
+  assert.deepStrictEqual(names(p.news.map(r => r.id)), ['M7'], 'لا يُضاف إلا من لا أثر له');
+  assert.deepStrictEqual(names(p.ask.map(a => [a.r.id, a.cands.map(c => c.kind + c.id)])), [['M3', ['moves3']], ['M4', ['restores4']], ['M8', ['sames5', 'sames6']]]);
+  assert.deepStrictEqual(names(p.missing.map(m => [m.s.id, m.foundIn])), [['s2', ['B']], ['s5', []], ['s6', []]]);
+  assert.deepStrictEqual(names(p.unread), ['C']);
+  /* المتشابه المؤكَّد في فصله بمعرّف آخر شخص آخر: الجديد يُضاف بلا سؤال */
+  const q = plan({ ...base, students: [st('s3', 'هادي ناصر وهمي', 'B')], links: { s3: 'M20|x' }, rosters: { B: { rows: [row('M20', 'هادي ناصر علي وهمي')] } }, rows: [row('M3', 'هادي ناصر فواز وهمي')] });
+  assert.deepStrictEqual(names([q.news.map(r => r.id), q.ask.length]), [['M3'], 0]);
+  assert.deepStrictEqual(names(pickSlot([{ weekday: 0, period: 2 }, { weekday: 1, period: 4 }, { weekday: 2, period: 5 }, { weekday: 4, period: 1 }], '2026-12-22')), { dateIso: '2026-12-21', period: 4 });
+  assert.deepStrictEqual(names(pickSlot([], '2026-12-22')), { dateIso: '2026-12-22', period: null });
 });

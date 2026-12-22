@@ -152,6 +152,13 @@ function closeCrmStudentProfile(){
   }
 }
 
+/* الحصص التي كان الطالب في قائمتها: ما أُنشئ رصده بعد إضافته، وما رُصد له فيه استثناء. يُخزَّن الغياب وحده، فبدون هذا
+   يُحسب طالب أُضيف في منتصف الفصل «حاضرًا» في حصص سبقته (قرار المالك 2026-12-22). بلا تاريخ إضافة: كل الحصص. */
+function lessonsBeforeStudent(oldLessonIds, attendance){
+  const mine = new Set((attendance || []).map(a => a.lesson_id));
+  return (oldLessonIds || []).filter(id => !mine.has(id)).length;
+}
+
 async function loadCrmStudentProfileData(student){
   const uid = currentUser.id;
   const queries = [
@@ -163,10 +170,13 @@ async function loadCrmStudentProfileData(student){
     sb.from('classroom_followups').select('id, group_id, reason_type, reason_text, review_date, status, outcome, next_step, closed_at, created_at, agreement, result').eq('teacher_id', uid).eq('student_id', student.id),
     student.section_id
       ? sb.from('classroom_lessons').select('id', { count: 'exact', head: true }).eq('teacher_id', uid).eq('section_id', student.section_id)
-      : Promise.resolve({ count: 0, error: null })
+      : Promise.resolve({ count: 0, error: null }),
+    student.section_id && student.created_at
+      ? sb.from('classroom_lessons').select('id').eq('teacher_id', uid).eq('section_id', student.section_id).lt('created_at', student.created_at)
+      : Promise.resolve({ data: [], error: null })
   ];
-  const [attRes, incRes, posRes, privRes, fuRes, lessonsRes] = await Promise.all(queries);
-  const failed = [attRes, incRes, posRes, privRes, fuRes, lessonsRes].find(r => r && r.error);
+  const [attRes, incRes, posRes, privRes, fuRes, lessonsRes, oldRes] = await Promise.all(queries);
+  const failed = [attRes, incRes, posRes, privRes, fuRes, lessonsRes, oldRes].find(r => r && r.error);
   if(failed) throw failed.error;
 
   const attendance = attRes.data || [];
@@ -216,7 +226,7 @@ async function loadCrmStudentProfileData(student){
   });
   return {
     attendance: attendance.map(a => Object.assign({}, a, { lesson: lessonDates.get(a.lesson_id) || null })),
-    recordedLessons: lessonsRes.count || 0,
+    recordedLessons: Math.max(0, (lessonsRes.count || 0) - lessonsBeforeStudent((oldRes.data || []).map(l => l.id), attendance)),
     currentSectionId: student.section_id || null,
     studentId: student.id,
     grades,

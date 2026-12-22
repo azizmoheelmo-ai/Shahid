@@ -22,13 +22,7 @@
   var arr = function(x){ return Array.prototype.slice.call(x); };
 
   // ---- نصوص ----------------------------------------------------------------------------------------
-  function norm(s){
-    return String(s == null ? '' : s)
-      .replace(/[٠-٩]/g, function(d){ return d.charCodeAt(0) - 0x660; })
-      .replace(/[\u064B-\u065F\u0670\u0640\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '')
-      .replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
-      .replace(/\s+/g, ' ').trim();
-  }
+  var M = window.__shMatch, norm = M.norm;
   function visible(el){
     if(!el || !el.isConnected || !el.getClientRects().length) return false;
     var c = getComputedStyle(el); return c.visibility !== 'hidden' && c.display !== 'none';
@@ -86,6 +80,7 @@
      وجود بطاقة حصة أخرى في الصفحة = توقف. why: ما الذي لم يتأكد، ليظهر للمعلم */
   var why = '';
   function lessonProof(){
+    var roster = job.mode === 'roster';   // قراءة قائمة الفصل: يكفي الفصل، بأي يوم وحصة
     var card = null, dates = [], other = false, period = false;
     var anyClass = new RegExp('(?:' + GORD.join('|') + ')\\s*(?:ثانوي|متوسط|ابتدائي|الثانوي|المتوسط|الابتدائي)?[\\s:\\/\\-–()|]*\\d{1,2}(?!\\d)');
     arr(document.body.querySelectorAll('*')).forEach(function(el){
@@ -97,14 +92,15 @@
       if((d.good || d.bad) && t.length <= 60) dates.push({el: el, ok: d.good > 0 && !d.bad, text: vis});
       var p = periodsIn(d.rest);
       if(p.length !== 1) return;
-      if(p[0] !== job.period){ if(anyClass.test(d.rest)) other = true; return; }
+      if(roster ? !classOk(d.rest) : p[0] !== job.period){ if(anyClass.test(d.rest)) other = true; return; }
       period = true;
       if(classOk(d.rest) && (!card || t.length < card.n)) card = {el: el, n: t.length, text: vis, d: d};
     });
     why = '';
-    if(!card) why = period ? 'الفصل' : 'رقم الحصة';
+    if(!card) why = period || roster ? 'الفصل' : 'رقم الحصة';
     else if(other) why = 'أي حصة هي المفتوحة، فالصفحة تعرض أكثر من حصة';
     if(why) return null;
+    if(roster) return card.text.slice(0, 220);
     if(card.d.good || card.d.bad){ if(card.d.good && !card.d.bad) return card.text.slice(0, 220); why = 'التاريخ'; return null; }
     var before = dates.filter(function(x){ return !x.el.contains(card.el) && (x.el.compareDocumentPosition(card.el) & Node.DOCUMENT_POSITION_FOLLOWING); });
     var near = before[before.length - 1];
@@ -186,61 +182,11 @@
   }
 
   // ---- المطابقة ------------------------------------------------------------------------------------
-  /* شاهد فيه الاسم مختصر غالبًا («محمد سالم الوهمي») ومدرستي فيه الاسم الكامل. لذلك: يُقترح الربط، والمعلم يؤكده مرة واحدة،
-     ثم يُحفظ على الجوال: معرّف طالب شاهد ← «معرّف مدرستي|بصمة الاسمين» (بلا أسماء). تغيّر أحد الاسمين يُلغي الربط ويُسأل من جديد. */
-  function words(name){
-    return norm(name).replace(/[^\u0621-\u064A ]+/g, ' ').replace(/(^| )(?:عبد|ابو|ابا|ام) (?=\S)/g, function(m){ return m.slice(0, -1); })
-      .split(' ').filter(function(w){ return w && w !== 'بن' && w !== 'ابن'; });
-  }
-  function near(a, b){   // كلمة بإملاء قريب: حرف واحد مختلف، أو جزء من اسم مركّب («علي» في «محمدعلي»)
-    if(a === b) return true;
-    if(Math.min(a.length, b.length) >= 3 && a.length !== b.length){
-      var l = a.length > b.length ? a : b, s = l === a ? b : a;
-      if(l.length - s.length >= 3 && l.slice(-s.length) === s) return true;
-    }
-    if(Math.min(a.length, b.length) < 4 || Math.abs(a.length - b.length) > 1) return false;
-    var i = 0; while(i < a.length && a[i] === b[i]) i++;
-    var x = a.slice(i), y = b.slice(i);
-    return x.slice(1) === y.slice(1) || x.slice(1) === y || x === y.slice(1);
-  }
-  /* 3 مطابق تمامًا، 2 كل كلمات المختصر في الكامل بالترتيب، 1 مثلها مع كلمة واحدة بإملاء قريب، 0 لا */
-  function level(shahid, full){
-    if(norm(shahid) === norm(full)) return 3;
-    var a = words(shahid), b = words(full);
-    if(a.length < 2 || !b.length || a[0] !== b[0]) return 0;
-    var fits = function(i, j, slack){
-      if(i === a.length) return slack ? 1 : 2;
-      for(var k = j; k < b.length; k++){
-        if(a[i] === b[k]){ var r = fits(i + 1, k + 1, slack); if(r) return r; }
-      }
-      if(!slack) for(var q = j; q < b.length; q++) if(near(a[i], b[q])){ var t = fits(i + 1, q + 1, true); if(t) return t; }
-      return 0;
-    };
-    return fits(1, 1, false);
-  }
-  function stamp(s, r){ var t = norm(s.name) + '|' + r.key, h = 5381; for(var i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return r.id + '|' + h.toString(36); }
-  // بعد أن يعتمد شاهد اسم مدرستي يتطابق الاسمان: الربط السابق يبقى صالحًا بلا سؤال جديد
-  function linkedTo(link, s, r){ return link === stamp(s, r) || (link.split('|')[0] === r.id && norm(s.name) === r.key); }
   function match(rows){
-    var links = job.links || {}, out = {pairs: [], fresh: [], flags: [], open: [], rows: []}, usedR = {}, usedS = {};
-    var pair = function(s, r){ usedS[s.id] = usedR[r.id] = 1; return {s: s, r: r, cur: mainOf(r), code: SEND[s.status]}; };
-    job.students.forEach(function(s){
-      if(!links[s.id]) return;
-      var r = rows.filter(function(x){ return linkedTo(String(links[s.id]), s, x); })[0];
-      if(r && !usedR[r.id]) out.pairs.push(pair(s, r));
-    });
-    // من الأقوى للأضعف، ولا يُقترح إلا ما كان وحيدًا من الجهتين في مستواه
-    [3, 2, 1].forEach(function(lv){
-      var ss = job.students.filter(function(s){ return !usedS[s.id]; }), rr = rows.filter(function(r){ return !usedR[r.id]; }), hit = [];
-      ss.forEach(function(s){
-        var c = rr.filter(function(r){ return level(s.name, r.name) >= lv; });
-        if(c.length === 1 && ss.filter(function(o){ return level(o.name, c[0].name) >= lv; }).length === 1) hit.push([s, c[0]]);
-      });
-      hit.forEach(function(h){ var p = pair(h[0], h[1]); p.level = lv; out.fresh.push(p); });
-    });
-    out.open = job.students.filter(function(s){ return !usedS[s.id]; });
-    out.rows = rows.filter(function(r){ return !usedR[r.id]; });
-    out.pairs = out.pairs.filter(function(p){ if(p.code !== undefined) return true; out.flags.push({name: p.s.name, why: 'حالته في شاهد غير معروفة'}); return false; });
+    var p = M.pair(job.students, rows, job.links || {}), out = {pairs: [], fresh: [], flags: [], open: p.open, rows: p.rows};
+    var mk = function(x){ return {s: x.s, r: x.r, level: x.level, cur: mainOf(x.r), code: SEND[x.s.status]}; };
+    out.fresh = p.fresh.map(mk);
+    out.pairs = p.linked.map(mk).filter(function(q){ if(q.code !== undefined) return true; out.flags.push({name: q.s.name, why: 'حالته في شاهد غير معروفة'}); return false; });
     return out;
   }
 
@@ -277,7 +223,7 @@
     clearInterval(timer); timer = null; set('stopped', msg);
     banner('⛔ توقفت: ' + msg + '\nلم يُحفظ شيء.', [btn('حاول من جديد', 'retry', restart), btn('إخفاء', 'hide', function(){ host.remove(); })]);
   }
-  function restart(){ snap = null; targets = null; steps({}); set('nav', ''); lastMsg = ''; proofSince = 0; loop(); }
+  function restart(){ snap = null; targets = null; steps({}); set('nav', ''); lastMsg = ''; proofSince = 0; lastCount = -1; loop(); }
 
   // ---- الوصول إلى صفحة الحضور ------------------------------------------------------------------------
   /* عدّاد خطوات بلا أسماء: كل خطوة تُضغط آليًا مرة واحدة، ثم يُطلب من المعلم ضغطها */
@@ -296,6 +242,19 @@
       var x = norm(e.textContent); return x.indexOf(t) >= 0 && x.length <= t.length + 6 && visible(e) && !(skip && e.closest(skip));
     });
     return l.filter(function(e){ return !l.some(function(o){ return o !== e && e.contains(o); }); });
+  }
+  /* قراءة القائمة: خانة الحصة من جدول شاهد إن وُجدت ولم تكن لفصل آخر، وإلا أول خانة مكتوب فيها الفصل */
+  function rosterCell(){
+    var c = job.period ? timetableCell() : null, anyClass = new RegExp('(?:' + GORD.join('|') + ')[^\\d]{0,20}\\d');
+    if(c && c.el){ var t = norm((c.el.closest('td, th') || c.el).innerText); if(!anyClass.test(t) || classOk(t)) return c; }
+    var tds = arr(document.querySelectorAll('table td')).filter(function(td){ var x = norm(td.innerText); return x && x.length <= 200 && !td.closest(FORM) && visible(td) && classOk(x); });
+    for(var i = 0; i < tds.length; i++){
+      var k = arr(tds[i].querySelectorAll('a, button, [role="button"], [onclick]')).filter(visible);
+      k = k.filter(function(e){ return !k.some(function(o){ return o !== e && o.contains(e); }); });
+      if(!k.length && tds[i].hasAttribute('onclick')) k = [tds[i]];
+      if(k.length === 1) return {el: k[0]};
+    }
+    return c ? {el: null} : null;
   }
   function timetableCell(){
     var day = DAYS[new Date(job.dateIso + 'T12:00:00Z').getUTCDay()], res = null;
@@ -326,6 +285,11 @@
     if(e && !s[key]){ s[key] = 1; steps(s); if(press(e)){ clickedAt = Date.now(); banner(waiting); return; } }
     if(Date.now() - clickedAt > 6000) banner(ask);
   }
+  var lastCount = -1;
+  /* قائمة الفصل كما في مدرستي (المعرّف والاسم)، تعود إلى شاهد على الجوال نفسه */
+  function giveRoster(rows, open){
+    if(job.sectionId) st.roster = {sectionId: job.sectionId, open: open, rows: rows.map(function(r){ return {id: r.id, name: r.name.replace(/\s+/g, ' ').trim()}; })};
+  }
   function tick(){
     if(busy) return;
     var form = document.querySelector(FORM), t = form ? table() : null;
@@ -333,12 +297,17 @@
       if(t.broken) return stop('تغيّرت صفحة الحضور في مدرستي ولا أستطيع التعبئة بأمان. انسخ التقرير وأرسله للمطوّر.');
       var proof = lessonProof();
       if(!proof){ proofSince = proofSince || Date.now(); if(Date.now() - proofSince > 6000) stop('هل هذه ' + lessonName() + '؟ لم أتأكد من: ' + why + '.'); return; }
+      if(job.mode === 'roster'){
+        if(t.rows.length !== lastCount){ lastCount = t.rows.length; return; }   // ثبت العدد: اكتمل تحميل القائمة
+        clearInterval(timer); timer = null; giveRoster(t.rows, true); set('roster', '');
+        return banner('✓ قرأت ' + t.rows.length + ' طالبًا. أرجع إلى شاهد…');
+      }
       clearInterval(timer); timer = null;
       if(job.targets && oldMatches(t.rows, job.targets)) return saved();
       return review(t.rows, proof);
     }
     if(job.targets){ banner('عُبّئ ولم يتأكد الحفظ. إن كنت حفظت، افتح الحضور للحصة نفسها لأتأكد.', null, true); return; }
-    var cell = timetableCell(), at = byText('الحضور والتحفيز'), manage = !cell && norm(document.body.innerText).indexOf('اداره الحصص') >= 0;
+    var cell = job.mode === 'roster' ? rosterCell() : timetableCell(), at = byText('الحضور والتحفيز'), manage = !cell && norm(document.body.innerText).indexOf('اداره الحصص') >= 0;
     if(manage && at.length){
       if(!lessonProof()){ proofSince = proofSince || Date.now(); if(Date.now() - proofSince > 8000) stop('هل هذه ' + lessonName() + '؟ لم أتأكد من: ' + why + '.'); return; }
       proofSince = 0;
@@ -353,7 +322,7 @@
     }
     if(Date.now() - clickedAt > 6000) banner('افتح «الجدول الدراسي»، ثم ' + lessonName() + '، وأكمل أنا.');
   }
-  function lessonName(){ var g = job.dateIso.split('-'); return job.label + '، ' + job.dayName + ' ' + (+g[2]) + '/' + (+g[1]) + '، الحصة ' + job.period; }
+  function lessonName(){ if(job.mode === 'roster') return 'أي حصة لـ' + job.label; var g = job.dateIso.split('-'); return job.label + '، ' + job.dayName + ' ' + (+g[2]) + '/' + (+g[1]) + '، الحصة ' + job.period; }
   function loop(){ clearInterval(timer); timer = setInterval(tick, 500); tick(); }
 
   // ---- المراجعة والتعبئة ----------------------------------------------------------------------------
@@ -383,8 +352,8 @@
     b.appendChild(el('div', null, 'position:sticky;bottom:-12px;background:#fff;padding:10px 0 12px;', [err, el('div', null, 'display:flex;gap:8px;', [btn('الأسماء صحيحة، تابع', 'link', function(){
       var now = table(), chosen = {}, add = {}, dup = false;
       if(!now || now.broken || rows.some(function(r, i){ return !now.rows[i] || now.rows[i].tr !== r.tr || now.rows[i].id !== r.id || now.rows[i].key !== r.key; })) return stop('تغيّرت الصفحة أثناء المراجعة.');
-      picks.forEach(function(x){ if(x[0].checked) add[x[1].s.id] = stamp(x[1].s, x[1].r); });
-      sels.forEach(function(x){ var r = m.rows.filter(function(q){ return q.id === x[0].value; })[0]; if(!r) return; if(chosen[r.id]) dup = true; chosen[r.id] = 1; add[x[1].id] = stamp(x[1], r); });
+      picks.forEach(function(x){ if(x[0].checked) add[x[1].s.id] = M.stamp(x[1].s, x[1].r); });
+      sels.forEach(function(x){ var r = m.rows.filter(function(q){ return q.id === x[0].value; })[0]; if(!r) return; if(chosen[r.id]) dup = true; chosen[r.id] = 1; add[x[1].id] = M.stamp(x[1], r); });
       if(dup){ err.textContent = 'اخترت الاسم نفسه لطالبين. عدّل الاختيار.'; return; }
       job.links = Object.assign({}, job.links, add); st.links = Object.assign({}, st.links, add);
       review(rows, proof, true);
@@ -392,6 +361,7 @@
   }
   function review(rows, proof, linked){
     var m = match(rows), b, fill, picks = [];
+    giveRoster(rows, false);
     if(!linked && (m.fresh.length || (m.open.length && m.rows.length))) return linkStep(rows, proof, m);
     // اسم مدرستي هو المعتمد (قرار المالك): أسماء المربوطين المختلفة تعود إلى شاهد ليعتمدها
     st.names = {};
@@ -399,7 +369,7 @@
     // ما لم يؤكده المعلم لا يُنقل
     m.fresh.forEach(function(p){ m.flags.push({name: p.s.name, why: 'لم يُربط باسمه في مدرستي'}); });
     m.open.forEach(function(s){ m.flags.push({name: s.name, why: 'لم يُربط باسمه في مدرستي'}); });
-    if(m.rows.length > m.open.length) m.rows.slice(0).forEach(function(r){ m.flags.push({name: r.name, why: 'في مدرستي وغير مربوط بأحد في شاهد'}); });
+    m.rows.forEach(function(r){ m.flags.push({name: r.name, why: 'في مدرستي وغير مربوط بأحد في شاهد'}); });
     set('review', '');
     b = panel(false);
     b.appendChild(el('div', 'مراجعة قبل التعبئة', 'font-weight:700;font-size:17px;'));
@@ -423,6 +393,7 @@
       var f = el('div', null, 'background:#fff4d6;border-radius:10px;padding:8px 10px;margin-top:8px;'); f.id = 'flags';
       f.appendChild(el('div', '⚠ يحتاج انتباهك (' + m.flags.length + ')، لن ألمسهم:', 'font-weight:700;'));
       m.flags.forEach(function(x){ f.appendChild(el('div', x.name + ': ' + x.why, 'font-size:13.5px;')); });
+      if(m.rows.length || m.open.length) f.appendChild(el('div', 'قائمة الفصل تختلف عن مدرستي. حدّثها لاحقًا من شاهد: الطلاب ← الفصل ← «تحديث الطلاب من مدرستي».', 'font-size:13.5px;font-weight:700;margin-top:6px;'));
       b.appendChild(f);
     }
     fill = btn('عبّئ الآن', 'fill', function(){ go(); }, true);

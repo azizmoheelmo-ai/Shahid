@@ -365,6 +365,8 @@
       });
       settings.insertAdjacentElement('beforebegin', b);
       mdrSheetButton();
+      // ملفا قائمة الفصل في النسخة التجريبية وحدها (src/trial/assets/public)
+      ['madrasati-match.js', 'madrasati-roster.js'].forEach(function(f){ var x = document.createElement('script'); x.src = f; x.async = false; document.head.appendChild(x); });
     }, function(){});
   });
 
@@ -433,7 +435,7 @@
     if(!sec || !g){ say('حدّد الصف والشعبة لهذا الفصل أولًا', 'error'); return; }
     b.disabled = true;
     N.madrasatiOpen({job: {
-      lessonId: s.lessonId, dateIso: s.dateIso, period: s.period, grade: g.name, section: String(sec.name), label: crmSectionLabel(s.sectionId), sig: mdrHash(mdrSig(s)),
+      lessonId: s.lessonId, sectionId: s.sectionId, dateIso: s.dateIso, period: s.period, grade: g.name, section: String(sec.name), label: crmSectionLabel(s.sectionId), sig: mdrHash(mdrSig(s)),
       students: crmStudentsOfSection(s.sectionId).map(function(x){ return {id: x.id, name: x.full_name, status: s.states[x.id] || 'present'}; })
     }}).catch(function(){ say('تعذّر فتح مدرستي', 'error'); }).then(function(){ b.disabled = false; });
   }

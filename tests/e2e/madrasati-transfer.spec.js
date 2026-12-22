@@ -5,7 +5,8 @@ const fs = require('fs');
 const path = require('path');
 const { test, expect } = require('@playwright/test');
 
-const JS = fs.readFileSync(path.join(__dirname, '../../android-app/android/app/src/trial/assets/madrasati-page.js'), 'utf8');
+const ASSETS = path.join(__dirname, '../../android-app/android/app/src/trial/assets/');
+const JS = ['public/madrasati-match.js', 'madrasati-page.js'].map(f => fs.readFileSync(ASSETS + f, 'utf8')).join('\n;');
 const O = 'https://schools.madrasati.sa';
 const NAMES = ['أحمد تجربة الأول', 'فاطمة تجربة', 'سامي وهمي', 'رامي وهمي', 'هادي وهمي'];
 
@@ -66,7 +67,7 @@ test('النقل: متأخر ← حاضر، ومستأذن ← غائب، ولا
   const s = await state(page);
   expect(s.targets).toEqual({ M1: 0, M2: 12, M3: 0, M4: 12 });
   expect(Object.values(s.links).map(x => x.split('|')[0])).toEqual(['M1', 'M2', 'M3', 'M4', 'M5']);
-  expect(JSON.stringify({ ...s, names: 0 })).not.toMatch(/تجربة|وهمي|TOKEN/);   /* names وحده يخرج: ذاكرة فقط، لاعتمادها في شاهد */
+  expect(JSON.stringify({ ...s, names: 0, roster: 0 })).not.toMatch(/تجربة|وهمي|TOKEN/);   /* names وحده يخرج: ذاكرة فقط، لاعتمادها في شاهد */
   await page.locator('#saveBtn').click(); await phase(page, 'saved');
   expect(page.logs).toEqual([]);
 });
@@ -216,4 +217,32 @@ test('التقرير: بلا أسماء ولا أرقام ولا رمز التح
   const t = await page.evaluate(() => window.__shMdr.probe());
   expect(t).toContain('attend-row'); expect(t).toContain('الحصه الثالثه');
   expect(t).not.toMatch(/تجربة|تجربه|وهمي|TOKENSECRET|PASS1|2026/);
+});
+
+/* ---- قراءة قائمة الفصل («تحديث الطلاب من مدرستي») ---- */
+const RJ = (o = {}) => ({ run: 'r9', mode: 'roster', lessonId: '', sig: '', sectionId: 'A', dateIso: '2026-12-21', period: 3, grade: 'ثاني ثانوي', section: '1', label: 'ثاني ثانوي — الشعبة 1', links: {}, students: [], ...o });
+test('قراءة القائمة: يكفي الفصل بأي تاريخ، ولا يلمس الصفحة، ويعيد المعرّف والاسم', async ({ page }) => {
+  await open(page, { '/Lessons/1': head() + attendance() });
+  await run(page, RJ()); await phase(page, 'roster');
+  const s = await state(page);
+  expect(s.roster).toEqual({ sectionId: 'A', open: true, rows: NAMES.map((name, i) => ({ id: 'M' + (i + 1), name })) });
+  expect(await mains(page)).toEqual([0, 0, 0, 0, 0]); expect(await page.evaluate(() => window.__saves || 0)).toBe(0);
+  expect(page.logs).toEqual([]);
+});
+test('قراءة القائمة: فصل آخر = توقف بلا قائمة', async ({ page }) => {
+  await open(page, { '/Lessons/1': head('22/12/2026', 'الثالثة', 'الثاني الثانوي / 2') + attendance() });
+  await run(page, RJ()); await phase(page, 'stopped');
+  expect((await state(page)).roster).toBeUndefined(); expect((await state(page)).msg).toContain('الفصل');
+});
+test('قراءة القائمة: خانة الجدول لفصل آخر، فيفتح أول خانة مكتوب فيها الفصل', async ({ page }) => {
+  const cell = (n, t) => `<td><a href="/Lessons/${n}">${t}</a></td>`;
+  await open(page, { '/Table': `<table><tr><th>اليوم</th><th>1</th><th>3</th></tr><tr><td>الاثنين</td>${cell(7, 'project ثاني 1')}${cell(8, 'project ثاني 2')}</tr></table>`,
+    '/Lessons/7': head() + attendance(), '/Lessons/8': head() }, '/Table');
+  await run(page, RJ()); await page.waitForURL('**/Lessons/7'); await run(page, RJ()); await phase(page, 'roster');
+});
+test('النقل العادي: يعيد قائمة الفصل أيضًا، وينبّه إن اختلفت', async ({ page }) => {
+  await open(page, { '/Lessons/1': head() + attendance() });
+  await run(page, job({ sectionId: 'A', students: JOB.students.slice(0, 4) })); await linkThen(page);
+  await expect(page.locator('#flags')).toContainText('تحديث الطلاب من مدرستي');
+  expect((await state(page)).roster).toMatchObject({ sectionId: 'A', open: false });
 });

@@ -67,6 +67,10 @@ public class MadrasatiActivity extends AppCompatActivity {
     private static String names;
     static synchronized String takeNames() { String n = names; names = null; return n; }
     private static synchronized void putNames(String n) { names = n; }
+    /** قائمة الفصل المقروءة (معرّف واسم)، تنتظر أن يأخذها شاهد. في الذاكرة فقط */
+    private static String roster;
+    static synchronized String takeRoster() { String r = roster; roster = null; return r; }
+    private static synchronized void putRoster(String r) { roster = r; }
     private boolean inside = false;   // بعد الدخول: ظهرت صفحة المدارس
     private final Runnable poll = this::pollPage;
 
@@ -183,7 +187,11 @@ public class MadrasatiActivity extends AppCompatActivity {
     }
 
     private String script() throws IOException {
-        try (InputStream in = getAssets().open("madrasati-page.js")) {
+        return asset("public/madrasati-match.js") + "\n;" + asset("madrasati-page.js");
+    }
+
+    private String asset(String name) throws IOException {
+        try (InputStream in = getAssets().open(name)) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[16384];
             int n;
@@ -219,7 +227,10 @@ public class MadrasatiActivity extends AppCompatActivity {
         }
         JSONObject full = s.optJSONObject("names");
         if (full != null && full.length() > 0) putNames(full.toString());
+        JSONObject list = s.optJSONObject("roster");
+        if (list != null) putRoster(list.toString());
         String phase = s.optString("phase");
+        if (phase.equals("roster")) { finish(); return; }   // قراءة القائمة انتهت: العودة إلى شاهد
         if (phase.equals(lastPhase)) return;
         lastPhase = phase;
         if (phase.equals("filled") && s.has("targets")) {

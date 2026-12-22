@@ -332,6 +332,36 @@ public class ShahidNativePlugin extends Plugin {
         call.resolve(r);
     }
 
+    /** قائمة فصل قُرئت من مدرستي (مرة واحدة ثم تُمحى من الذاكرة) */
+    @PluginMethod
+    public void madrasatiRoster(PluginCall call) {
+        JSObject r = new JSObject();
+        String s = isTrial() ? MadrasatiActivity.takeRoster() : null;
+        r.put("roster", s == null ? JSObject.NULL : s);
+        call.resolve(r);
+    }
+
+    /** ربط طلاب شاهد بمعرّفات مدرستي (بلا أسماء): يقرأ الكل، ويضيف ما أكّده المعلم في شاهد */
+    @PluginMethod
+    public void madrasatiLinks(PluginCall call) {
+        if (!isTrial()) { call.reject("unavailable"); return; }
+        try {
+            android.content.SharedPreferences p = getContext().getSharedPreferences(MadrasatiActivity.PREFS, Context.MODE_PRIVATE);
+            org.json.JSONObject all = new org.json.JSONObject(p.getString("links", "{}"));
+            JSObject add = call.getObject("add", null);
+            if (add != null && add.length() > 0) {
+                for (java.util.Iterator<String> i = add.keys(); i.hasNext(); ) {
+                    String k = i.next(), v = add.getString(k);
+                    if (k.length() <= 64 && v != null && v.length() <= 100) all.put(k, v);
+                }
+                p.edit().putString("links", all.toString()).commit();
+            }
+            JSObject r = new JSObject();
+            r.put("links", all.toString());
+            call.resolve(r);
+        } catch (org.json.JSONException e) { call.reject("bad links"); }
+    }
+
     @PluginMethod
     public void madrasatiOpen(PluginCall call) {
         if (!isTrial()) { call.reject("unavailable"); return; }
