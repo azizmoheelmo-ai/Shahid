@@ -69,6 +69,38 @@ test('buildSchemaSql', async (t) => {
     assert.ok(createGoalsIdx < fkIdx, 'مرجع FK لـperformance_goals يسبق إنشاء الجدول نفسه بالسكربت');
   });
 
+  await t.test('ترتيب الجمل: لا يُستعمل أي جدول قبل إنشائه (كل الجداول)', () => {
+    /* خلل حقيقي (2026-12-22): user_app_settings كان يُعدَّل قبل إنشائه بمئات الأسطر، فيتوقف الملف في منتصفه على
+       قاعدة جديدة — والملف داخل كل نسخة احتياطية شاملة. الفحص عام لكل جدول لا لجدول بعينه. */
+    const sql = loadApp().buildSchemaSql().replace(/--[^\n]*/g, (m) => ' '.repeat(m.length));
+    const created = new Map();
+    for(const m of sql.matchAll(/create table if not exists public\.(\w+)/g)) if(!created.has(m[1])) created.set(m[1], m.index);
+    assert.ok(created.size > 60, 'لم تُقرأ الجداول');
+    const uses = /(?:^alter table(?: if exists)? (?:only )?|\breferences |^create (?:unique )?index [^;]*?\bon |^create policy [^;]*?\bon |^drop policy [^;]*?\bon |^(?:drop|create)(?: or replace)? trigger [^;]*?\bon |^(?:insert into|update|delete from) )public\.(\w+)/gm;
+    const early = []; let n = 0;
+    for(const m of sql.matchAll(uses)){
+      n++;
+      if(!created.has(m[1])) early.push(m[1] + ' (لا يُنشأ)');
+      else if(m.index < created.get(m[1])) early.push(m[1]);
+    }
+    assert.ok(n > 300, 'لم تُقرأ الاستعمالات: ' + n);
+    assert.deepEqual(early, []);
+  });
+
+  await t.test('المبني من الملف بنفس حماية القاعدة الحية', () => {
+    /* مقارنة 2026-12-22: الحية شُدّدت والملف بقي أضعف، فالاستعادة منه كانت ترجع بحماية أقل */
+    const sql = loadApp().buildSchemaSql();
+    assert.match(sql, /select \(auth\.uid\(\) is null or auth\.uid\(\) = uid\) and exists\(select 1 from public\.admins/);
+    assert.match(sql, /function public\.set_duty_type[\s\S]{0,120}if auth\.uid\(\) is null then raise exception/);
+    assert.ok(sql.includes(String.raw`[a-z0-9]+\.supabase\.co/storage`), 'النقطة في رابط الصور يجب أن تبقى مهرَّبة بعد التوليد');
+    const last = sql.lastIndexOf('create policy ');
+    assert.ok(sql.indexOf("alter policy %I on %I.%I to authenticated") > last, 'التشديد يأتي بعد آخر سياسة');
+    for(const m of sql.matchAll(/^create policy [^;]*?\bon storage\.objects\b[^;]*;/gm)) assert.match(m[0], /to authenticated/);
+    const staging = loadApp().buildSchemaSql('staging');
+    assert.match(staging, /'staging\.shawahid'::regclass/);
+    assert.match(staging, /to_regprocedure\(format\('%I\.%s', v_ns, v_f\)\) is null then continue/); // sync_profile_from_auth غير موجودة هناك
+  });
+
   await t.test('اكتمال المخطط: أعمدة/جداول اكتُشف غيابها فعليًا أثناء تجهيز staging', () => {
     // هذا السكربت مُعلَن بتعليقه الخاص كأداة استرجاع كاملة من الصفر، لكن لم
     // يُشغَّل فعليًا من الصفر قبل بناء بيئة staging بهذا الأسبوع — فكُشفت
