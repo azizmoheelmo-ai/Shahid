@@ -137,6 +137,24 @@ test('زر Google يُظهر شرحًا ولا يبدأ الدخول، وService
   expect(r.sw).toBe('refused');
 });
 
+for(const trial of [true, false]){
+  test('زر مدرستي في قائمة الحساب: ' + (trial ? 'يظهر في النسخة التجريبية ويفتح الشاشة' : 'لا يظهر في النسخة العادية'), async ({ page }) => {
+    await page.addInitScript(fakeBridge);
+    await page.addInitScript(t => {
+      const p0 = window.Capacitor.nativePromise;
+      window.Capacitor.nativePromise = (pl, m, a) => { const r = p0(pl, m, a); return m === 'madrasatiStatus' ? Promise.resolve({ available: t }) : r; };
+    }, trial);
+    await page.route('https://trial.test/', r => r.fulfill({ contentType: 'text/html', body:
+      '<!DOCTYPE html><meta charset="utf-8"><script>' + SHIM + '</script><div id="acctMenu"><button onclick="showSettings()">الإعدادات</button></div>' }));
+    await page.goto('https://trial.test/');
+    await expect.poll(() => page.evaluate(() => window.__calls.some(c => c.method === 'madrasatiStatus'))).toBe(true);
+    const b = page.locator('#madrasatiMenuBtn');
+    if(!trial){ await page.waitForTimeout(200); await expect(b).toHaveCount(0); return; }
+    await b.click();
+    expect(await page.evaluate(() => window.__calls.filter(c => c.method === 'madrasatiOpen').map(c => c.args))).toEqual([{}]);
+  });
+}
+
 test('بلا جسر Capacitor (الموقع في المتصفح): الطبقة لا تغيّر شيئًا', async ({ page }) => {
   await open(page, { bridge: false });
   await page.evaluate(() => { document.getElementById('m1').style.display = 'none'; });

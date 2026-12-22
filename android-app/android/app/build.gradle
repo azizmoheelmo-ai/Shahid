@@ -41,6 +41,12 @@ android {
         }
     }
     buildTypes {
+        // «شاهد تجريبي»: حزمة مستقلة (‎.trial) تُثبَّت بجانب التطبيق الأصلي، لتجربة ميزة قبل وصولها للمعلمين
+        trial {
+            applicationIdSuffix ".trial"
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
         release {
             if (ksFile.exists()) signingConfig signingConfigs.release
             minifyEnabled false

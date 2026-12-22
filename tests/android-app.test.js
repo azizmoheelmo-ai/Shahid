@@ -116,3 +116,21 @@ test('«الكاميرا» تفتح الكاميرا لا المعرض: إعلا
   assert.match(paths, /<external-files-path name="[^"]+" path="Pictures\/" \/>/);
   assert.match(man, /android:authorities="\$\{applicationId\}\.fileprovider"/, 'السلطة التي يطلبها Capacitor');
 });
+
+test('تجربة مدرستي: معزولة عن شاهد، ولا تظهر إلا في نسخة ‎.trial (2026-12-22)', () => {
+  const dir = 'android-app/android/app/src/main/java/app/shahid/teacher/';
+  const act = read(dir + 'MadrasatiActivity.java');
+  const code = act.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/ .*$/gm, '');
+  /* لا جسر ولا حقن ولا قراءة للكوكيز: صفحة خارجية يكتب فيها المعلم كلمة مروره */
+  assert.ok(!/addJavascriptInterface|addWebMessageListener|evaluateJavascript|getCookie\(|BridgeActivity|onReceivedSslError/.test(code));
+  assert.ok(!/deleteAllData/.test(code), 'deleteAllData يمحو بيانات شاهد المحلية');
+  assert.match(code, /!h\.equals\(appHost\.toLowerCase/, 'نطاق شاهد محجوب (localStorage مشترك وفيه الجلسة)');
+  assert.match(code, /MIXED_CONTENT_NEVER_ALLOW/);
+  const man = read('android-app/android/app/src/main/AndroidManifest.xml');
+  const decl = /<activity\b(?:(?!\/>)[\s\S])*?\.MadrasatiActivity"[\s\S]*?\/>/.exec(man);
+  assert.ok(decl && /android:exported="false"/.test(decl[0]), 'لا يفتحها تطبيق آخر');
+  const plugin = read(dir + 'ShahidNativePlugin.java');
+  assert.match(plugin, /void madrasatiOpen\(PluginCall call\) \{\s*if \(!isTrial\(\)\) \{ call\.reject/);
+  assert.match(plugin, /getPackageName\(\)\.endsWith\("\.trial"\)/);
+  assert.match(read('android-app/android/app/build.gradle'), /trial \{\s*applicationIdSuffix "\.trial"/);
+});

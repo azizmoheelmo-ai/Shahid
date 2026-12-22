@@ -25,6 +25,13 @@
 
         </activity>
 
+        <!-- تجربة مدرستي: لا يفتحها إلا التطبيق نفسه (exported=false)، والزر يظهر في نسخة .trial وحدها -->
+        <activity
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
+            android:name=".MadrasatiActivity"
+            android:theme="@style/AppTheme.NoActionBar"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

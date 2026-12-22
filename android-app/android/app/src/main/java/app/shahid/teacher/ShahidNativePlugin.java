@@ -303,6 +303,26 @@ public class ShahidNativePlugin extends Plugin {
         }
     }
 
+    // ---- تجربة مدرستي (MadrasatiActivity): نسخة .trial وحدها ----------------------------------------------
+    private boolean isTrial() { return getContext().getPackageName().endsWith(".trial"); }
+
+    @PluginMethod
+    public void madrasatiStatus(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("available", isTrial());
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void madrasatiOpen(PluginCall call) {
+        if (!isTrial()) { call.reject("unavailable"); return; }
+        Intent i = new Intent(getActivity(), MadrasatiActivity.class);
+        i.putExtra(MadrasatiActivity.EXTRA_APP_HOST, getBridge().getHost());
+        i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);   // نقرة مزدوجة لا تفتح شاشتين
+        getActivity().startActivity(i);
+        call.resolve();
+    }
+
     // ---- helpers --------------------------------------------------------------------------------
 
     private Pending get(PluginCall call) {

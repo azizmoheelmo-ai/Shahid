@@ -16,7 +16,7 @@
   if(!C || !C.isNativePlatform || !C.isNativePlatform() || typeof C.nativePromise !== 'function') return;   // بلا جسر: الموقع كما هو تمامًا
   // الـAPK فيه جسر Capacitor الأصلي وحده (nativePromise)، لا @capacitor/core، فلا registerPlugin (درس مُصحّح 2026-12-02).
   var N = {};
-  ['begin', 'chunk', 'finish', 'abort', 'print', 'openExternal', 'bars', 'authGet', 'authSet', 'authRemove', 'bioStatus', 'bioSave', 'bioUnlock', 'bioClear'].forEach(function(m){
+  ['begin', 'chunk', 'finish', 'abort', 'print', 'openExternal', 'bars', 'authGet', 'authSet', 'authRemove', 'bioStatus', 'bioSave', 'bioUnlock', 'bioClear', 'madrasatiStatus', 'madrasatiOpen'].forEach(function(m){
     N[m] = function(a){ return C.nativePromise('ShahidNative', m, a || {}); };
   });
   var say = function(m, t){ try{ if(typeof window.showToast === 'function') window.showToast(m, t); else alert(m); }catch(e){} };
@@ -349,6 +349,22 @@
         if(Date.now() - t0 < 15000) setTimeout(wait, 300);
       })();
     });
+  });
+
+  // ---- تجربة مدرستي (نسخة «شاهد تجريبي» وحدها) ------------------------------------------------------
+  // زر في قائمة الحساب يفتح منصة مدرستي في شاشة منفصلة (MadrasatiActivity). لا يُرسَل إليها شيء من شاهد.
+  document.addEventListener('DOMContentLoaded', function(){
+    N.madrasatiStatus().then(function(r){
+      var settings = document.querySelector('#acctMenu button[onclick*="showSettings"]');
+      if(!r || r.available !== true || !settings || $('madrasatiMenuBtn')) return;
+      var b = document.createElement('button');
+      b.type = 'button'; b.id = 'madrasatiMenuBtn'; b.className = 'ghost'; b.textContent = '🏫 فتح مدرستي (تجربة)';
+      b.addEventListener('click', function(){
+        try{ if(typeof window.closeAcctMenu === 'function') window.closeAcctMenu(); }catch(e){}
+        N.madrasatiOpen().catch(function(){ say('تعذّر فتح مدرستي', 'error'); });
+      });
+      settings.insertAdjacentElement('beforebegin', b);
+    }, function(){});
   });
 
   // ---- الدخول عبر Google ----------------------------------------------------------------------------
