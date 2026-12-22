@@ -136,3 +136,16 @@ test('تجربة مدرستي: معزولة عن شاهد، ولا تظهر إل
   assert.match(plugin, /getPackageName\(\)\.endsWith\("\.trial"\)/);
   assert.match(read('android-app/android/app/build.gradle'), /trial \{\s*applicationIdSuffix "\.trial"/);
 });
+
+test('شهادة مدرستي الوسيطة: وسيطة DigiCert الرسمية نفسها، ولنطاق madrasati.sa وحده، وفي النسخة التجريبية وحدها', () => {
+  const { X509Certificate } = require('node:crypto');
+  const t = 'android-app/android/app/src/trial/';
+  const ca = new X509Certificate(read(t + 'res/raw/digicert_g2_tls_2020_ca1.pem'));
+  assert.strictEqual(ca.fingerprint256, 'C8:02:5F:9F:C6:5F:DF:C9:5B:3C:A8:CC:78:67:B9:A5:87:B5:27:79:73:95:79:17:46:3F:C8:13:D0:B6:25:A9');
+  assert.ok(ca.ca);
+  const cfg = read(t + 'res/xml/network_security_config.xml').replace(/<!--[\s\S]*?-->/g, '');
+  assert.deepStrictEqual([...cfg.matchAll(/<domain(?=[ >])[^>]*>([^<]+)</g)].map(x => x[1]), ['madrasati.sa']);
+  assert.ok(!/base-config|debug-overrides|src="user"|cleartextTrafficPermitted="true"/.test(cfg));
+  assert.match(read(t + 'AndroidManifest.xml'), /networkSecurityConfig="@xml\/network_security_config"/);
+  assert.ok(!/networkSecurityConfig/.test(read('android-app/android/app/src/main/AndroidManifest.xml')));
+});
