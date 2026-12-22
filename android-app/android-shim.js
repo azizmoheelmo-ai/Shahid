@@ -16,7 +16,7 @@
   if(!C || !C.isNativePlatform || !C.isNativePlatform() || typeof C.nativePromise !== 'function') return;   // بلا جسر: الموقع كما هو تمامًا
   // الـAPK فيه جسر Capacitor الأصلي وحده (nativePromise)، لا @capacitor/core، فلا registerPlugin (درس مُصحّح 2026-12-02).
   var N = {};
-  ['begin', 'chunk', 'finish', 'abort', 'print', 'openExternal', 'bars', 'authGet', 'authSet', 'authRemove', 'bioStatus', 'bioSave', 'bioUnlock', 'bioClear', 'madrasatiStatus', 'madrasatiOpen'].forEach(function(m){
+  ['begin', 'chunk', 'finish', 'abort', 'print', 'openExternal', 'bars', 'authGet', 'authSet', 'authRemove', 'bioStatus', 'bioSave', 'bioUnlock', 'bioClear', 'madrasatiStatus', 'madrasatiState', 'madrasatiOpen'].forEach(function(m){
     N[m] = function(a){ return C.nativePromise('ShahidNative', m, a || {}); };
   });
   var say = function(m, t){ try{ if(typeof window.showToast === 'function') window.showToast(m, t); else alert(m); }catch(e){} };
@@ -364,8 +364,49 @@
         N.madrasatiOpen().catch(function(){ say('تعذّر فتح مدرستي', 'error'); });
       });
       settings.insertAdjacentElement('beforebegin', b);
+      mdrSheetButton();
     }, function(){});
   });
+
+  // «نقل إلى مدرستي» في ورقة الحضور بعد حفظها. شاشة شاهد نفسها لا تتغيّر: زر يُضاف تحت شريطها.
+  // يُنقل حالتان فقط (قرار المالك): حاضر ومتأخر ← حاضر، غائب ومستأذن ← غائب (SEND بـmadrasati-page.js).
+  function mdrSheet(){ try{ return crmSheet; }catch(e){ return null; } }
+  function mdrSig(s){ return Object.keys(s.states).sort().map(function(id){ return id + ':' + s.states[id]; }).join(','); }
+  function mdrHash(t){ var h = 5381; for(var i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return t.length + '-' + h.toString(36); }
+  function mdrSheetButton(){
+    var draw0 = window.renderCrmLessonSheet;
+    if(typeof draw0 !== 'function') return;
+    var paint = function(){
+      var s = mdrSheet(), save = $('crmSheetSaveBtn'), old = $('madrasatiSendBox');
+      if(old) old.remove();
+      if(!s || !save || !s.lessonId || !s.period) return;
+      var wrap = document.createElement('div'); wrap.id = 'madrasatiSendBox'; wrap.style.cssText = 'margin-top:10px;text-align:center;';
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'btn btn-outline'; b.id = 'madrasatiSendBtn'; b.style.width = '100%';
+      b.textContent = '🏫 نقل إلى مدرستي';
+      var t = document.createElement('div'); t.id = 'madrasatiSendState'; t.style.cssText = 'font-size:12px;color:var(--muted);margin-top:4px;'; t.textContent = 'لم يُنقل';
+      b.addEventListener('click', function(){ mdrSend(b); });
+      wrap.appendChild(b); wrap.appendChild(t); save.parentElement.insertAdjacentElement('afterend', wrap);
+      N.madrasatiState({lessonId: s.lessonId}).then(function(r){
+        var o = null; try{ o = JSON.parse(r.state); }catch(e){}
+        if(!o || mdrSheet() !== s) return;
+        t.textContent = o.sig !== mdrHash(mdrSig(s)) ? 'لم يُنقل (تغيّر الحضور بعد آخر نقل)'
+          : (o.phase === 'saved' ? 'تم الحفظ' : 'عُبّئ ولم يُحفظ') + (o.left ? '، وبقي ' + o.left + ' يحتاج انتباهك' : '');
+      }).catch(function(){});
+    };
+    window.renderCrmLessonSheet = function(){ var r = draw0.apply(this, arguments); try{ paint(); }catch(e){} return r; };
+    document.addEventListener('visibilitychange', function(){ if(!document.hidden && $('madrasatiSendBox')) try{ paint(); }catch(e){} });
+  }
+  function mdrSend(b){
+    var s = mdrSheet(); if(!s) return;
+    if(s.dirty){ say('احفظ الرصد في شاهد أولًا، ثم انقله', 'error'); return; }
+    var sec = crmSectionById(s.sectionId), g = sec && crmGradeLevels.find(function(x){ return x.id === sec.grade_level_id; });
+    if(!sec || !g){ say('حدّد الصف والشعبة لهذا الفصل أولًا', 'error'); return; }
+    b.disabled = true;
+    N.madrasatiOpen({job: {
+      lessonId: s.lessonId, dateIso: s.dateIso, period: s.period, grade: g.name, section: String(sec.name), label: crmSectionLabel(s.sectionId), sig: mdrHash(mdrSig(s)),
+      students: crmStudentsOfSection(s.sectionId).map(function(x){ return {id: x.id, name: x.full_name, status: s.states[x.id] || 'present'}; })
+    }}).catch(function(){ say('تعذّر فتح مدرستي', 'error'); }).then(function(){ b.disabled = false; });
+  }
 
   // ---- الدخول عبر Google ----------------------------------------------------------------------------
   window.addEventListener('click', function(e){

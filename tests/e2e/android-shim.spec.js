@@ -155,6 +155,42 @@ for(const trial of [true, false]){
   });
 }
 
+test('«نقل إلى مدرستي» في ورقة الحضور: بعد الحفظ فقط، ويرسل حالات الورقة، وتغيّر الحضور يُرجعه «لم يُنقل»', async ({ page }) => {
+  await page.addInitScript(fakeBridge);
+  await page.addInitScript(() => {
+    const p0 = window.Capacitor.nativePromise;
+    window.Capacitor.nativePromise = (pl, m, a) => { const r = p0(pl, m, a);
+      return m === 'madrasatiStatus' ? Promise.resolve({ available: true }) : m === 'madrasatiState' ? Promise.resolve({ state: window.__st || null }) : r; };
+  });
+  await page.route('https://trial.test/', r => r.fulfill({ contentType: 'text/html', body: `<!DOCTYPE html><meta charset="utf-8"><script>${SHIM}</script>
+    <div id="acctMenu"><button onclick="showSettings()">الإعدادات</button></div><div id="toastContainer"></div><div id="body"></div><script>
+    window.__toasts = []; function showToast(m){ window.__toasts.push(m); }
+    let crmSheet = { sectionId: 'x', dateIso: '2026-12-22', period: 3, lessonId: null, dirty: false, states: { a: 'present', b: 'late' } };
+    const crmGradeLevels = [{ id: 'g', name: 'ثاني ثانوي' }];
+    function crmSectionById(){ return { id: 'x', name: '1', grade_level_id: 'g' }; }
+    function crmSectionLabel(){ return 'ثاني ثانوي — الشعبة 1'; }
+    function crmStudentsOfSection(){ return [{ id: 'a', full_name: 'أ وهمي' }, { id: 'b', full_name: 'ب وهمي' }]; }
+    function renderCrmLessonSheet(){ document.getElementById('body').innerHTML = '<div><button id="crmSheetSaveBtn">حفظ</button></div>'; }
+    </script>` }));
+  await page.goto('https://trial.test/');
+  await expect(page.locator('#madrasatiMenuBtn')).toHaveCount(1);
+  const draw = () => page.evaluate(() => renderCrmLessonSheet());
+  await draw(); await expect(page.locator('#madrasatiSendBtn')).toHaveCount(0);          /* لم يُحفظ في شاهد بعد */
+  await page.evaluate(() => { crmSheet.lessonId = 'L1'; }); await draw();
+  await expect(page.locator('#madrasatiSendState')).toHaveText('لم يُنقل');
+  await page.evaluate(() => { crmSheet.dirty = true; }); await page.click('#madrasatiSendBtn');
+  const jobs = () => page.evaluate(() => window.__calls.filter(c => c.method === 'madrasatiOpen').map(c => c.args.job));
+  expect(await jobs()).toEqual([]);
+  await page.evaluate(() => { crmSheet.dirty = false; }); await page.click('#madrasatiSendBtn');
+  const [j] = await jobs();
+  expect(j).toMatchObject({ lessonId: 'L1', dateIso: '2026-12-22', period: 3, grade: 'ثاني ثانوي', section: '1',
+    students: [{ id: 'a', name: 'أ وهمي', status: 'present' }, { id: 'b', name: 'ب وهمي', status: 'late' }] });
+  await page.evaluate(sig => { window.__st = JSON.stringify({ phase: 'saved', sig, left: 1 }); }, j.sig); await draw();
+  await expect(page.locator('#madrasatiSendState')).toHaveText('تم الحفظ، وبقي 1 يحتاج انتباهك');
+  await page.evaluate(() => { crmSheet.states.b = 'absent'; }); await draw();
+  await expect(page.locator('#madrasatiSendState')).toContainText('لم يُنقل');
+});
+
 test('بلا جسر Capacitor (الموقع في المتصفح): الطبقة لا تغيّر شيئًا', async ({ page }) => {
   await open(page, { bridge: false });
   await page.evaluate(() => { document.getElementById('m1').style.display = 'none'; });

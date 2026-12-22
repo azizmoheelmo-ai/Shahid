@@ -18,4 +18,22 @@ public class MadrasatiActivityTest {
         assertFalse(MadrasatiActivity.allowed("https", "schools.madrasati.sa", ""));
         assertFalse(MadrasatiActivity.allowed("https", null, APP));
     }
+
+    private static boolean runs(String scheme, String host, String path, boolean inside) {
+        return MadrasatiActivity.runsOn(scheme, host, -1, path, inside);
+    }
+
+    @Test public void transferScriptRunsOnlyInsideMadrasatiAfterSignIn() {
+        String m = "schools.madrasati.sa";
+        assertTrue(runs("https", m, "/Dashboards/Schools", false));
+        assertTrue(runs("https", m, "/Lessons/Manage/5", true));
+        assertFalse(runs("https", m, "/Lessons/Manage/5", false));
+        assertFalse(runs("https", m, "/", true));
+        assertFalse(runs("https", m, "/Account/Login", true));
+        assertFalse(runs("https", m, "/SignIn", true));
+        assertFalse(runs("http", m, "/Dashboards/Schools", true));
+        assertFalse(runs("https", "login.microsoftonline.com", "/Dashboards/Schools", true));
+        assertFalse(runs("https", "schools.madrasati.sa.evil.com", "/Dashboards/Schools", true));
+        assertFalse(MadrasatiActivity.runsOn("https", m, 8443, "/Dashboards/Schools", true));
+    }
 }

@@ -122,8 +122,13 @@ test('تجربة مدرستي: معزولة عن شاهد، ولا تظهر إل
   const act = read(dir + 'MadrasatiActivity.java');
   const code = act.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/ .*$/gm, '');
   /* لا جسر ولا حقن ولا قراءة للكوكيز: صفحة خارجية يكتب فيها المعلم كلمة مروره */
-  assert.ok(!/addJavascriptInterface|addWebMessageListener|evaluateJavascript|getCookie\(|BridgeActivity/.test(code));
+  assert.ok(!/addJavascriptInterface|addWebMessageListener|getCookie\(|BridgeActivity/.test(code));
   assert.ok(/\.cancel\(\)/.test(code) && !/\.proceed\(/.test(code), 'شهادة غير موثوقة تُرفض دائمًا');
+  /* كود النقل لا يُشغَّل إلا بعد فحص الصفحة (runsOn: نطاق مدرستي وبعد الدخول) */
+  for(const fn of ['runJob', 'copyReport', 'pollPage']){
+    const b = code.slice(code.indexOf('private void ' + fn)); assert.ok(b.indexOf('checkPage(') > 0 && b.indexOf('checkPage(') < b.indexOf('evaluateJavascript('), fn);
+  }
+  assert.equal((code.match(/evaluateJavascript\(/g) || []).length, 3);
   assert.match(code, /postDelayed\(slow, SLOW_MS\)/, 'موقع لا يرد: رسالة لا شاشة بيضاء');
   assert.ok(!/deleteAllData/.test(code), 'deleteAllData يمحو بيانات شاهد المحلية');
   assert.match(code, /!h\.equals\(appHost\.toLowerCase/, 'نطاق شاهد محجوب (localStorage مشترك وفيه الجلسة)');
@@ -148,4 +153,11 @@ test('شهادة مدرستي الوسيطة: وسيطة DigiCert الرسمية
   assert.ok(!/base-config|debug-overrides|src="user"|cleartextTrafficPermitted="true"/.test(cfg));
   assert.match(read(t + 'AndroidManifest.xml'), /networkSecurityConfig="@xml\/network_security_config"/);
   assert.ok(!/networkSecurityConfig/.test(read('android-app/android/app/src/main/AndroidManifest.xml')));
+});
+
+test('كود النقل: لا حفظ برمجي ولا استدعاء مباشر ولا قراءة أسرار ولا إرسال ولا سجلات، وحالتان فقط', () => {
+  const js = read('android-app/android/app/src/trial/assets/madrasati-page.js').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  assert.ok(!/SaveAttendStudents|GetAttendStudents|RequestVerificationToken|document\.cookie|fetch\(|XMLHttpRequest|sendBeacon|WebSocket|localStorage|console\.|innerHTML|\.submit\(|requestSubmit/.test(js));
+  assert.match(js, /var SEND = \{present: 0, late: 0, absent: 12, permitted_exit: 12\};/);
+  assert.ok(!fs.existsSync(path.join(root, 'android-app/android/app/src/main/assets/madrasati-page.js')), 'النسخة العادية بلا كود النقل');
 });

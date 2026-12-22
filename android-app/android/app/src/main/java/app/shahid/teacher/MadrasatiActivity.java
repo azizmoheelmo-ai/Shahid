@@ -3,6 +3,7 @@ package app.shahid.teacher;
 import android.annotation.SuppressLint;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
@@ -32,19 +33,38 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONTokener;
 
 /**
  * تجربة (نسخة .trial وحدها): منصة مدرستي في شاشة منفصلة، لمعرفة هل تقبل الدخول من داخل تطبيق.
- * عرض فقط: لا كود يُحقن في الصفحة، ولا تُقرأ كلمة المرور ولا الكوكيز ولا محتوى الصفحة.
+ * ومعها «نقل إلى مدرستي»: حضور حصة واحدة من شاهد يُعبّأ في الصفحة، والمعلم يراجع ويضغط «حفظ» بنفسه.
+ * الكود (assets/madrasati-page.js) يعمل داخل schools.madrasati.sa وحده، وبعد ظهور /Dashboards/Schools فقط (أي بعد الدخول)،
+ * فلا يعمل على صفحات الدخول. لا تُقرأ كلمة المرور ولا الكوكيز، ولا ترسل الشاشة أي بيانات لخادم.
  * العزل: WebView عادي بلا جسر Capacitor وبلا addJavascriptInterface، ونطاق شاهد نفسه محجوب هنا
  * (WebView يشارك localStorage بين شاشات التطبيق لنفس النطاق، وفيه جلسة شاهد).
  */
 public class MadrasatiActivity extends AppCompatActivity {
     static final String START_URL = "https://schools.madrasati.sa/";
     static final String EXTRA_APP_HOST = "appHost";
+    static final String EXTRA_JOB = "job";
+    static final String MADRASATI_HOST = "schools.madrasati.sa";
+    static final String SCHOOLS_PATH = "/dashboards/schools";
+    /** على الجوال وحده: معرّفات (بلا أسماء) وحالة نقل كل حصة */
+    static final String PREFS = "shahid_madrasati";
+    private static final int POLL_MS = 700;
+
+    private JSONObject job;
+    private boolean inside = false;   // بعد الدخول: ظهرت صفحة المدارس
+    private final Runnable poll = this::pollPage;
 
     private WebView web;
     private TextView hostView;
@@ -72,6 +92,16 @@ public class MadrasatiActivity extends AppCompatActivity {
         return !h.isEmpty() && !h.equals(appHost.toLowerCase(Locale.ROOT));
     }
 
+    /** هل يُشغَّل كود النقل في هذه الصفحة؟ wasInside = كان مسموحًا في الصفحة السابقة */
+    static boolean runsOn(String scheme, String host, int port, String path, boolean wasInside) {
+        if (!"https".equalsIgnoreCase(scheme) || !MADRASATI_HOST.equalsIgnoreCase(host) || (port != -1 && port != 443)) return false;
+        String p = path == null ? "" : path.toLowerCase(Locale.ROOT);
+        if (p.isEmpty() || p.equals("/")) return false;
+        // بأجزاء المسار لا بأي موضع فيه: «lessons» تحتوي «sso»
+        for (String part : p.split("/")) if (part.matches("(log-?in|log-?out|sign-?in|sign-?out|account|auth|identity|password|saml).*|sso")) return false;
+        return wasInside || p.equals(SCHOOLS_PATH) || p.startsWith(SCHOOLS_PATH + "/");
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle state) {
@@ -79,6 +109,11 @@ public class MadrasatiActivity extends AppCompatActivity {
         String h = getIntent().getStringExtra(EXTRA_APP_HOST);
         if (h == null || h.isEmpty()) { finish(); return; }
         appHost = h;
+        String j = getIntent().getStringExtra(EXTRA_JOB);
+        if (j != null) {
+            try { job = new JSONObject(j); job.put("run", String.valueOf(System.currentTimeMillis())); }
+            catch (JSONException e) { finish(); return; }
+        }
 
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -116,7 +151,83 @@ public class MadrasatiActivity extends AppCompatActivity {
         hostView.setText("⏳ جارٍ الاتصال بـ " + Uri.parse(START_URL).getHost() + " …");
         hostView.removeCallbacks(slow);
         hostView.postDelayed(slow, SLOW_MS);
-        web.loadUrl(START_URL);
+        web.loadUrl(job == null ? START_URL : "https://" + MADRASATI_HOST + "/Dashboards/Schools");
+    }
+
+    // ---- النقل ---------------------------------------------------------------------------------------
+    private SharedPreferences prefs() { return getSharedPreferences(PREFS, MODE_PRIVATE); }
+
+    private boolean checkPage(String url) {
+        Uri u = Uri.parse(url == null ? "" : url);
+        inside = runsOn(u.getScheme(), u.getHost(), u.getPort(), u.getPath(), inside);
+        return inside;
+    }
+
+    private void runJob(String url) {
+        if (!checkPage(url)) {
+            web.removeCallbacks(poll);
+            if (job != null) hostView.append("\nسجّل دخولك في مدرستي، ويبدأ النقل وحده بعد الدخول.");
+            return;
+        }
+        if (job == null) return;
+        try {
+            job.put("links", new JSONObject(prefs().getString("links", "{}")));
+            web.evaluateJavascript(script() + "\n;window.__shMdr.start(" + JSONObject.quote(job.toString()) + ");", null);
+            web.removeCallbacks(poll);
+            web.postDelayed(poll, POLL_MS);
+        } catch (IOException | JSONException e) { toast("تعذّر بدء النقل"); }
+    }
+
+    private String script() throws IOException {
+        try (InputStream in = getAssets().open("madrasati-page.js")) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toString("UTF-8");
+        }
+    }
+
+    private void pollPage() {
+        if (isDestroyed() || job == null || !inside || !checkPage(web.getUrl())) return;
+        web.evaluateJavascript("window.__shMdr?window.__shMdr.state():''", v -> {
+            if (isDestroyed()) return;
+            try {
+                Object s = new JSONTokener(v).nextValue();
+                if (s instanceof String && !((String) s).isEmpty()) onState(new JSONObject((String) s));
+            } catch (JSONException ignored) { }
+            web.removeCallbacks(poll);
+            web.postDelayed(poll, POLL_MS);
+        });
+    }
+
+    private String lastPhase = "";
+
+    private void onState(JSONObject s) throws JSONException {
+        String phase = s.optString("phase");
+        if (phase.equals(lastPhase)) return;
+        lastPhase = phase;
+        if (phase.equals("filled") && s.has("targets")) {
+            job.put("targets", s.getJSONObject("targets"));
+            job.put("left", s.optInt("left"));
+            JSONObject all = new JSONObject(prefs().getString("links", "{}")), add = s.optJSONObject("links");
+            if (add != null) for (Iterator<String> i = add.keys(); i.hasNext(); ) { String k = i.next(); all.put(k, add.get(k)); }
+            prefs().edit().putString("links", all.toString()).commit();
+            remember("filled");
+        } else if (phase.equals("saved")) {
+            remember("saved");
+        } else if (phase.equals("stopped") && job.has("targets")) {   // تراجع
+            job.remove("targets");
+            prefs().edit().remove("st_" + job.getString("lessonId")).commit();
+        }
+    }
+
+    private void remember(String phase) throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("phase", phase);
+        o.put("sig", job.getString("sig"));
+        o.put("left", job.optInt("left"));
+        prefs().edit().putString("st_" + job.getString("lessonId"), o.toString()).commit();
     }
 
     private View layout() {
@@ -129,7 +240,7 @@ public class MadrasatiActivity extends AppCompatActivity {
         top.addView(button("إغلاق", v -> finish()));
         top.addView(button("تحديث", v -> { if (started) web.reload(); else start(); }));
         top.addView(button("نسخ التقرير", v -> copyReport()));
-        top.addView(button("خروج", v -> confirmSignOut()));
+        top.addView(button("خروج ومسح", v -> confirmSignOut()));
         root.addView(top);
 
         hostView = new TextView(this);
@@ -176,14 +287,26 @@ public class MadrasatiActivity extends AppCompatActivity {
             + "\nالنطاقات: " + (hosts.isEmpty() ? "لا شيء" : String.join(" > ", hosts))
             + "\nالتحميل: " + progress + "% · " + (started ? "وصل رد" : "لم يصل رد")
             + "\nآخر خطأ: " + (lastError.isEmpty() ? "لا يوجد" : lastError);
+        if (!checkPage(web.getUrl())) { copy(r); return; }
+        // بنية الصفحة بلا أسماء ولا أرقام: ما يلزم لإصلاح النقل إن توقف
+        try {
+            web.evaluateJavascript(script() + "\n;window.__shMdr.probe();", v -> {
+                String p = "";
+                try { p = String.valueOf(new JSONTokener(v).nextValue()); } catch (JSONException ignored) { }
+                copy(r + "\n" + p);
+            });
+        } catch (IOException e) { copy(r); }
+    }
+
+    private void copy(String r) {
         ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         cm.setPrimaryClip(ClipData.newPlainText("madrasati", r));
-        toast("نُسخ التقرير (أسماء المواقع والخطأ فقط)");
+        toast("نُسخ التقرير بلا أسماء ولا أرقام");
     }
 
     private void confirmSignOut() {
         new AlertDialog.Builder(this)
-            .setMessage("تسجيل الخروج من مدرستي على هذا الجوال؟ دخولك في شاهد لا يتأثر.")
+            .setMessage("تسجيل الخروج من مدرستي ومسح جلستها من هذا الجوال؟ دخولك في شاهد لا يتأثر.")
             .setPositiveButton("خروج", (d, w) -> signOut())
             .setNegativeButton("إلغاء", null)
             .show();
@@ -192,6 +315,8 @@ public class MadrasatiActivity extends AppCompatActivity {
     /** الكوكيز كلها (شاهد لا يستعملها)، وتخزين نطاقات مدرستي وحدها: deleteAllData كان سيمحو بيانات شاهد المحلية. */
     private void signOut() {
         web.stopLoading();
+        inside = false;
+        web.removeCallbacks(poll);
         WebStorage st = WebStorage.getInstance();
         st.deleteOrigin("https://schools.madrasati.sa");
         st.deleteOrigin("https://login.microsoftonline.com");
@@ -212,6 +337,7 @@ public class MadrasatiActivity extends AppCompatActivity {
     @Override protected void onDestroy() {
         if (web != null) {
             hostView.removeCallbacks(slow);
+            web.removeCallbacks(poll);
             ((ViewGroup) web.getParent()).removeView(web);
             web.destroy();
         }
@@ -243,6 +369,8 @@ public class MadrasatiActivity extends AppCompatActivity {
             hostView.setText(h == null ? "" : "🔒 " + h);
             if (h != null) hosts.add(h);
         }
+
+        @Override public void onPageFinished(WebView v, String url) { runJob(url); }
 
         @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
             if (!r.isForMainFrame()) return;

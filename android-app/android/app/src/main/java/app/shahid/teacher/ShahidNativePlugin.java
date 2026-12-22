@@ -313,11 +313,27 @@ public class ShahidNativePlugin extends Plugin {
         call.resolve(r);
     }
 
+    /** حالة نقل حصة (بلا أسماء): MadrasatiActivity.remember */
+    @PluginMethod
+    public void madrasatiState(PluginCall call) {
+        JSObject r = new JSObject();
+        String s = !isTrial() ? null : getContext().getSharedPreferences(MadrasatiActivity.PREFS, Context.MODE_PRIVATE)
+            .getString("st_" + call.getString("lessonId", ""), null);
+        r.put("state", s == null ? JSObject.NULL : s);
+        call.resolve(r);
+    }
+
     @PluginMethod
     public void madrasatiOpen(PluginCall call) {
         if (!isTrial()) { call.reject("unavailable"); return; }
         Intent i = new Intent(getActivity(), MadrasatiActivity.class);
         i.putExtra(MadrasatiActivity.EXTRA_APP_HOST, getBridge().getHost());
+        JSObject job = call.getObject("job", null);
+        if (job != null) {
+            String s = job.toString();
+            if (s.length() > 100 * 1024) { call.reject("too big"); return; }
+            i.putExtra(MadrasatiActivity.EXTRA_JOB, s);
+        }
         i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);   // نقرة مزدوجة لا تفتح شاشتين
         getActivity().startActivity(i);
         call.resolve();
