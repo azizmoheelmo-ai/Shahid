@@ -1033,6 +1033,25 @@ async function loadStudentTasks(studentId, term){
   const { data: tasks, error: tErr } = await sb.from('classroom_tasks').select('id, title, max_score, due_date, created_at')
     .eq('teacher_id', uid).eq('academic_year', term.year).eq('semester', term.semester).in('id', rows.map(r => r.task_id));
   if(tErr) throw tErr;
+  return studentTasksFrom(tasks, rows);
+}
+
+/* مهام طلاب شعبة معًا (Map: الطالب ← مهامه)، بنفس حساب loadStudentTasks */
+async function loadTasksOfStudents(ids, term){
+  const uid = currentUser.id;
+  const [{ data: tasks, error: tErr }, ...res] = await Promise.all([
+    fetchAllRows((from, to) => sb.from('classroom_tasks').select('id, title, max_score, due_date, created_at')
+      .eq('teacher_id', uid).eq('academic_year', term.year).eq('semester', term.semester).order('id', { ascending: true }).range(from, to)),
+    ...chunkArray(ids, 100).map(part => fetchAllRows((from, to) => sb.from('classroom_task_students').select('student_id, task_id, score, group_no')
+      .eq('teacher_id', uid).in('student_id', part).order('id', { ascending: true }).range(from, to)))]);
+  const bad = tErr || (res.find(r => r.error) || {}).error;
+  if(bad) throw bad;
+  const by = new Map();
+  res.forEach(r => r.data.forEach(x => { if(!by.has(x.student_id)) by.set(x.student_id, []); by.get(x.student_id).push(x); }));
+  return new Map([...by].map(([id, rows]) => { const mine = new Set(rows.map(r => r.task_id)); return [id, studentTasksFrom(tasks.filter(t => mine.has(t.id)), rows)]; }));
+}
+
+function studentTasksFrom(tasks, rows){
   const byId = new Map(rows.map(r => [r.task_id, r]));
   return (tasks || []).map(t => Object.assign({}, t, {
     score: byId.get(t.id).score === null || byId.get(t.id).score === undefined ? null : Number(byId.get(t.id).score),

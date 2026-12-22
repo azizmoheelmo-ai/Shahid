@@ -747,7 +747,8 @@ async function srBuildReport(studentId, version, to, opts){
 }
 
 /* جمع بيانات تقرير طالب واحد (بلا رسم) — يشترك فيه التقرير وصفحة الطالب المنشورة (app-58)، فما يراه الطالب
-   هو ما يحسبه تقريره حرفيًا. opts.g = كشف محمَّل، opts.hw = واجبات الشعبة المحمَّلة (للدفعة: تحميل واحد) */
+   هو ما يحسبه تقريره حرفيًا. opts.g = كشف محمَّل، opts.hw = واجبات الشعبة المحمَّلة، opts.profiles/opts.marks = سجلات
+   طلاب الشعبة ومستويات معاييرهم (للدفعة: تحميل واحد) */
 async function srCollect(studentId, version, opts){
   opts = opts || {};
   const analytic = version === 'analytical';
@@ -770,7 +771,7 @@ async function srCollect(studentId, version, opts){
   let lessonsHeld = 0;
   if(analytic){
     if(!crmIncidentTypes.length) await loadCrmIncidentTypes();
-    const data = await loadCrmStudentProfileData(student); /* ملاحظات المعلم الخاصة (privateNotes) لا تُستعمل هنا أبدًا */
+    const data = (opts.profiles && opts.profiles.get(studentId)) || await loadCrmStudentProfileData(student); /* ملاحظات المعلم الخاصة (privateNotes) لا تُستعمل هنا أبدًا */
     lessonsHeld = data.recordedLessons || 0;
     const sum = srAttendanceSummary(data.attendance, data.currentSectionId, data.recordedLessons);
     /* مفاتيح التشغيل كما في بقية التطبيق: أداة موقوفة (الحضور/السلوك) أو ميزة موقوفة (المتابعات/المتابعة الأكاديمية)
@@ -787,7 +788,7 @@ async function srCollect(studentId, version, opts){
       cases: acadOn ? await srLoadCases(studentId) : []
     };
   }
-  if(analytic && g) extra.rubric = await rubricReportRows(g, studentId);
+  if(analytic && g) extra.rubric = await rubricReportRows(g, studentId, opts.marks && opts.marks.get(studentId));
   if(analytic && g) extra.improve = srImproveData(g, studentId);
   if(analytic && g && typeof srExtraData === 'function') extra.partExtra = srExtraData(g, studentId); /* رصيد المشاركة الزائد (app-57) */
   const testGroups = typeof tlGroupsOf === 'function' ? tlGroupsOf(typeof appFeatures !== 'undefined' ? appFeatures : null, term) : [];
