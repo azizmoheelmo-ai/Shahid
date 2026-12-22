@@ -54,7 +54,7 @@ function phShortSection(sec){
   return (g ? g.name + ' ' : '') + crmDigits(sec.name);
 }
 
-async function showPortalHub(sectionId, tab){
+async function showPortalHub(sectionId, tab, cache){
   if(!currentUser) return;
   const modal = document.getElementById('confirmModal');
   if(modal && modal.style.display === 'flex' && typeof closeCrmModal === 'function') closeCrmModal(); /* من قائمة ＋ في الكشف */
@@ -69,7 +69,8 @@ async function showPortalHub(sectionId, tab){
     accounts: new Map(), snaps: new Map(), issued: new Map(), busy: false, publishing: false, error: false, loaded: false };
   phShowPane('sp');
   const box = document.getElementById('spBody');
-  if(box) box.innerHTML = '<div class="loading-state">جارِ التحميل...</div>';
+  if(phCacheUse(spState, cache)) spRender();
+  else if(box) box.innerHTML = '<div class="loading-state">جارِ التحميل...</div>';
   await spLoad();
 }
 
@@ -116,7 +117,7 @@ function phSetSection(sectionId){
     showToast('الرموز الجديدة لا تُستعاد — اطبعها أولًا، أو اضغط الشعبة مرة ثانية', 'error');
     return;
   }
-  return showPortalHub(sid, st.tab);
+  return showPortalHub(sid, st.tab, st.cache);
 }
 
 function phSetFilter(key){
@@ -130,53 +131,79 @@ function phSetFilter(key){
 
 /* لا يرمي: قبل تحديث القاعدة لا جداول، فتبقى التبويبات فارغة مع ملاحظة */
 async function phLoadQueue(uid, ids, sectionId){
+  const [out, hw] = await Promise.all([phLoadThreads(uid, ids, sectionId), phLoadHw(uid, ids)]);
+  return out.ready ? Object.assign(out, hw) : out;
+}
+
+async function phLoadThreads(uid, ids, sectionId){
   const out = { threads: [], hwPending: [], hwDone: [], ready: true };
   const set = new Set(ids);
   try{
-    let msgs = [];
     const base = () => sb.from('student_portal_messages').select('id, student_id, sender, body, created_at, read_at').eq('teacher_id', uid);
-    if(sectionId){
-      for(const part of chunkArray(ids, 100)){
-        const r = await base().in('student_id', part).order('created_at', { ascending: false }).limit(500);
-        if(r.error) throw r.error;
-        msgs = msgs.concat(r.data || []);
-      }
-    } else {
-      const r = await base().order('created_at', { ascending: false }).limit(1000);
-      if(r.error) throw r.error;
-      msgs = r.data || [];
-    }
-    out.threads = portalThreads(msgs.filter(m => set.has(m.student_id)));
+    const res = await Promise.all(sectionId
+      ? chunkArray(ids, 100).map(part => base().in('student_id', part).order('created_at', { ascending: false }).limit(500))
+      : [base().order('created_at', { ascending: false }).limit(1000)]);
+    const bad = res.find(r => r.error);
+    if(bad) throw bad.error;
+    out.threads = portalThreads(res.flatMap(r => r.data || []).filter(m => set.has(m.student_id)));
   } catch(e){
     out.ready = false;
     out.missing = piMissing(e);
-    return out;
-  }
-  /* الحلول المرفوعة: قبل تحديث القاعدة (المرحلة ج) لا جدول — تبقى قائمتها فارغة ولا تُسقط الرسائل */
-  try{
-    let files = [];
-    for(const part of chunkArray(ids, 100)){
-      const r = await sb.from('student_portal_homework_files').select('id, student_id, homework_id, object_path, mime, note, created_at, review_status, feedback')
-        .eq('teacher_id', uid).in('student_id', part).order('created_at', { ascending: false }).limit(300);
-      if(r.error) throw r.error;
-      files = files.concat(r.data || []);
-    }
-    files = files.filter(f => set.has(f.student_id)).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-    const hwIds = [...new Set(files.map(f => f.homework_id))];
-    const titles = new Map();
-    for(const part of chunkArray(hwIds, 100)){
-      const h = await sb.from('classroom_homework').select('id, title, due_date').eq('teacher_id', uid).in('id', part);
-      (h.data || []).forEach(x => titles.set(x.id, x));
-    }
-    const withHw = files.map(f => Object.assign({}, f, { hw: titles.get(f.homework_id) || null }));
-    /* الأقدم أولًا فيما ينتظر (من سلّم أولًا يُراجع أولًا)، والأحدث أولًا فيما رُوجع */
-    out.hwPending = withHw.filter(f => f.review_status === 'pending').reverse();
-    out.hwDone = withHw.filter(f => f.review_status !== 'pending').slice(0, 20);
-  } catch(e){
-    out.hwPending = []; out.hwDone = [];
-    out.hwError = true;
   }
   return out;
+}
+
+/* الحلول المرفوعة: قبل تحديث القاعدة (المرحلة ج) لا جدول — تبقى قائمتها فارغة ولا تُسقط الرسائل */
+async function phLoadHw(uid, ids){
+  const set = new Set(ids);
+  try{
+    const res = await Promise.all(chunkArray(ids, 100).map(part =>
+      sb.from('student_portal_homework_files').select('id, student_id, homework_id, object_path, mime, note, created_at, review_status, feedback')
+        .eq('teacher_id', uid).in('student_id', part).order('created_at', { ascending: false }).limit(300)));
+    const bad = res.find(r => r.error);
+    if(bad) throw bad.error;
+    const files = res.flatMap(r => r.data || []).filter(f => set.has(f.student_id)).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+    const titles = new Map();
+    (await Promise.all(chunkArray([...new Set(files.map(f => f.homework_id))], 100).map(part =>
+      sb.from('classroom_homework').select('id, title, due_date').eq('teacher_id', uid).in('id', part))))
+      .forEach(h => (h.data || []).forEach(x => titles.set(x.id, x)));
+    const withHw = files.map(f => Object.assign({}, f, { hw: titles.get(f.homework_id) || null }));
+    /* الأقدم أولًا فيما ينتظر (من سلّم أولًا يُراجع أولًا)، والأحدث أولًا فيما رُوجع */
+    return { hwPending: withHw.filter(f => f.review_status === 'pending').reverse(), hwDone: withHw.filter(f => f.review_status !== 'pending').slice(0, 20) };
+  } catch(e){
+    return { hwPending: [], hwDone: [], hwError: true };
+  }
+}
+
+/* ============ تبديل الشعبة فورًا ============
+   st.cache: آخر ما حُمّل في هذه الزيارة للشاشة (لا يبقى بعد مغادرتها). الشعبة المحمّلة تُرسم منه حالًا، ثم يحدّثها spLoad. */
+function phCacheAdd(st, uid, ids){
+  const it = st.interact, q = st.queue;
+  if(st.error || !it || !it.ready || !q || !q.ready || q.hwError){ st.cache = null; return; }
+  const c = st.cache && st.cache.uid === uid ? st.cache : null;
+  const now = new Set(ids);
+  const map = (old, add) => new Map([...(old || [])].filter(([k]) => !now.has(k)).concat([...add]));
+  const list = (old, add, of) => (old || []).filter(x => !now.has(of(x))).concat(add);
+  const byAt = (a, b) => String(a.created_at).localeCompare(String(b.created_at));
+  const ci = c ? c.interact : {}, cq = c ? c.queue : {};
+  st.cache = { uid, ids: new Set([...(c ? c.ids : []), ...ids]), accounts: map(c && c.accounts, st.accounts), snaps: map(c && c.snaps, st.snaps),
+    interact: Object.assign({}, it, { unread: map(ci.unread, it.unread), agreed: map(ci.agreed, it.agreed), selfWeek: map(ci.selfWeek, it.selfWeek), hwPending: map(ci.hwPending, it.hwPending) }),
+    queue: Object.assign({}, q, { threads: list(cq.threads, q.threads, t => t.studentId).sort((a, b) => byAt(b.last, a.last)),
+      hwPending: list(cq.hwPending, q.hwPending, f => f.student_id).sort(byAt), hwDone: list(cq.hwDone, q.hwDone, f => f.student_id).sort((a, b) => byAt(b, a)) }) };
+}
+
+function phCacheUse(st, cache){
+  if(!cache || !currentUser || cache.uid !== currentUser.id) return false;
+  st.cache = cache;
+  const ids = new Set(phStudents(st).map(s => s.id));
+  if([...ids].some(id => !cache.ids.has(id))) return false;
+  const map = m => new Map([...m].filter(([k]) => ids.has(k)));
+  const it = cache.interact, q = cache.queue;
+  st.accounts = map(cache.accounts); st.snaps = map(cache.snaps);
+  st.interact = Object.assign({}, it, { unread: map(it.unread), agreed: map(it.agreed), selfWeek: map(it.selfWeek), hwPending: map(it.hwPending) });
+  st.queue = Object.assign({}, q, { threads: q.threads.filter(t => ids.has(t.studentId)), hwPending: q.hwPending.filter(f => ids.has(f.student_id)), hwDone: q.hwDone.filter(f => ids.has(f.student_id)).slice(0, 20) });
+  st.loaded = true;
+  return true;
 }
 
 /* ============ ما يحتاجك (تبويب الوارد) ============ */
@@ -490,7 +517,7 @@ async function phWritePreset(sectionIds, key){
     if(spState === st && currentUser && currentUser.id === uid){
       /* إعادة القراءة من القاعدة (تعديل من جهاز آخر لا يُمحى بنسخة محلية قديمة) */
       const fresh = await portalLoadInteract(uid, phStudents(st).map(s => s.id));
-      if(spState === st) st.interact = fresh;
+      if(spState === st){ st.interact = fresh; phCacheAdd(st, uid, phStudents(st).map(s => s.id)); }
       showToast(`«${p[1]}» ${ids.length > 1 ? 'لـ' + ids.length + ' شعب' : 'لهذه الشعبة'} ✓`, 'ok');
     }
   } catch(e){
