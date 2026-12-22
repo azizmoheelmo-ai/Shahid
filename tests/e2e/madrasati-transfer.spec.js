@@ -133,6 +133,26 @@ for(const [k, d] of [['هجري', '13/7/1448'], ['أرقام عربية', '٢٢/
   await run(page, job()); await phase(page, 'review');
 });
 
+/* ترتيب صفحة «إدارة الحصص» كما في صورة المالك 2026-12-22: التاريخ، ثم زر الجدول، ثم المادة، ثم البطاقة، ثم محتوى فيه تواريخ أخرى */
+const real = ({ date = '2026/12/22', period = 'الحصة الخامسة', cls = 'project ثاني 1', extra = '' } = {}) => `<h1>إدارة الحصص</h1><div class="big"><p>آخر دخول 2026/12/20</p>
+  <div><strong>${date}</strong></div><a href="/Timetable">الجدول الدراسي</a><h3>project</h3>
+  <div class="row"><div><i></i><span>${period}</span><h4>${cls}</h4><small>10:20 ص - 11:09 ص</small></div></div>${extra}
+  <div><p>الواجب: يُسلَّم 2026/12/29 في الحصة السادسة</p><p>${'نص طويل '.repeat(120)}</p></div></div>`;
+const J5 = () => job({ period: 5 });
+test('الصفحة الحقيقية: التاريخ بعيد عن بطاقة الحصة، وبعدها تواريخ أخرى', async ({ page }) => {
+  await open(page, { '/Lessons/1': real() + attendance() });
+  await run(page, J5()); await phase(page, 'review');
+  await expect(page.locator('#shahidPanel')).toContainText('2026/12/22 · الحصة الخامسة project ثاني 1');
+});
+for(const [k, o, msg] of [['تاريخ آخر', { date: '2026/12/21' }, 'التاريخ'], ['بلا تاريخ', { date: '' }, 'التاريخ'], ['حصة أخرى', { period: 'الحصة الرابعة' }, 'رقم الحصة'],
+  ['شعبة أخرى', { cls: 'project ثاني 2' }, 'الفصل'], ['صف آخر', { cls: 'project ثالث 1' }, 'الفصل'],
+  ['حصتان في الصفحة', { extra: '<div><span>الحصة الثانية</span> <b>project ثاني 1</b></div>' }, 'أكثر من حصة']]) test('الصفحة الحقيقية، يتوقف ويذكر السبب: ' + k, async ({ page }) => {
+  await open(page, { '/Lessons/1': real(o) + attendance() });
+  await run(page, J5()); await phase(page, 'stopped');
+  await expect(page.locator('#msg')).toContainText('لم أتأكد من: '); await expect(page.locator('#msg')).toContainText(msg);
+  expect(await mains(page)).toEqual([0, 0, 0, 0, 0]);
+});
+
 test('الطريق كاملًا: المدرسة ← الجدول ← بطاقة الحصة ← الحضور والتحفيز، والحفظ يُعرف من إعادة تحميل الصفحة', async ({ page }) => {
   const th = [1, 2, 3, 4].map(n => `<th>الحصة ${n}</th>`).join('');
   const tr = d => `<tr><td>${d}</td>${[1, 2, 3, 4].map(n => `<td><a href="${d === 'الثلاثاء' && n === 3 ? '/Lessons/1' : '/wrong'}">إنجليزي</a></td>`).join('')}</tr>`;

@@ -81,19 +81,35 @@
     if(!sec) return false;
     return new RegExp('(?:فصل|شعبه|ثانوي|متوسط|ابتدائي|' + GORD.join('|') + ')\\s*(?:رقم)?[\\s:\\/\\-–()|]*' + sec + '(?![\\d\\u0621-\\u064A])').test(t.replace(/الفصل الدراسي\s+\S+/g, ' '));
   }
-  /* أصغر جزء ظاهر من الصفحة يذكر التاريخ والحصة والفصل معًا، ولا يذكر حصة أو تاريخًا آخر */
+  /* بطاقة الحصة: أصغر جزء ظاهر يذكر رقم الحصة والفصل معًا. والتاريخ إما داخلها، أو أقرب تاريخ مكتوب قبلها
+     (في مدرستي: التاريخ فوق، ثم زر الجدول، ثم «الحصة الخامسة / project ثاني 1»؛ صورة المالك 2026-12-22).
+     وجود بطاقة حصة أخرى في الصفحة = توقف. why: ما الذي لم يتأكد، ليظهر للمعلم */
+  var why = '';
   function lessonProof(){
-    var best = null;
+    var card = null, dates = [], other = false, period = false;
+    var anyClass = new RegExp('(?:' + GORD.join('|') + ')\\s*(?:ثانوي|متوسط|ابتدائي|الثانوي|المتوسط|الابتدائي)?[\\s:\\/\\-–()|]*\\d{1,2}(?!\\d)');
     arr(document.body.querySelectorAll('*')).forEach(function(el){
       if(/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION|SELECT)$/.test(el.tagName) || el.closest(FORM)) return;
-      var raw = el.textContent || ''; if(raw.length < 8 || raw.length > 4000 || !visible(el)) return;
+      var raw = el.textContent || ''; if(raw.length < 2 || raw.length > 4000 || !visible(el)) return;
       var vis = (el.innerText || '').replace(/\s+/g, ' ').trim(), t = norm(vis);
-      if(t.length > 600 || (best && best.length <= t.length)) return;
-      var d = datesIn(t, job.dateIso); if(!d.good || d.bad) return;
-      var p = periodsIn(d.rest); if(p.length !== 1 || p[0] !== job.period || !classOk(d.rest)) return;
-      best = {length: t.length, text: vis};
+      if(!t || t.length > 300) return;
+      var d = datesIn(t, job.dateIso);
+      if((d.good || d.bad) && t.length <= 60) dates.push({el: el, ok: d.good > 0 && !d.bad, text: vis});
+      var p = periodsIn(d.rest);
+      if(p.length !== 1) return;
+      if(p[0] !== job.period){ if(anyClass.test(d.rest)) other = true; return; }
+      period = true;
+      if(classOk(d.rest) && (!card || t.length < card.n)) card = {el: el, n: t.length, text: vis, d: d};
     });
-    return best && best.text.slice(0, 220);
+    why = '';
+    if(!card) why = period ? 'الفصل' : 'رقم الحصة';
+    else if(other) why = 'أي حصة هي المفتوحة، فالصفحة تعرض أكثر من حصة';
+    if(why) return null;
+    if(card.d.good || card.d.bad){ if(card.d.good && !card.d.bad) return card.text.slice(0, 220); why = 'التاريخ'; return null; }
+    var before = dates.filter(function(x){ return !x.el.contains(card.el) && (x.el.compareDocumentPosition(card.el) & Node.DOCUMENT_POSITION_FOLLOWING); });
+    var near = before[before.length - 1];
+    if(!near || !near.ok){ why = 'التاريخ'; return null; }
+    return (near.text + ' · ' + card.text).slice(0, 220);
   }
 
   // ---- قراءة صف الطالب وكتابته ---------------------------------------------------------------------
@@ -282,7 +298,7 @@
     if(t && visible(t.broken ? form : t.rows[0].tr)){
       if(t.broken) return stop('تغيّرت صفحة الحضور في مدرستي ولا أستطيع التعبئة بأمان. انسخ التقرير وأرسله للمطوّر.');
       var proof = lessonProof();
-      if(!proof){ proofSince = proofSince || Date.now(); if(Date.now() - proofSince > 6000) stop('لم أتأكد أن هذه هي ' + lessonName() + '. تأكد من الحصة المفتوحة، أو انسخ التقرير وأرسله للمطوّر.'); return; }
+      if(!proof){ proofSince = proofSince || Date.now(); if(Date.now() - proofSince > 6000) stop('هل هذه ' + lessonName() + '؟ لم أتأكد من: ' + why + '.'); return; }
       clearInterval(timer); timer = null;
       if(job.targets && oldMatches(t.rows, job.targets)) return saved();
       return review(t.rows, proof);
@@ -290,7 +306,7 @@
     if(job.targets){ banner('عُبّئ ولم يتأكد الحفظ. إن كنت حفظت، افتح الحضور للحصة نفسها لأتأكد.', null, true); return; }
     var cell = timetableCell(), at = byText('الحضور والتحفيز'), manage = !cell && norm(document.body.innerText).indexOf('اداره الحصص') >= 0;
     if(manage && at.length){
-      if(!lessonProof()){ proofSince = proofSince || Date.now(); if(Date.now() - proofSince > 8000) stop('الحصة المفتوحة لا تطابق ' + lessonName() + '، أو لم أستطع قراءة تاريخها ورقمها وفصلها.'); return; }
+      if(!lessonProof()){ proofSince = proofSince || Date.now(); if(Date.now() - proofSince > 8000) stop('هل هذه ' + lessonName() + '؟ لم أتأكد من: ' + why + '.'); return; }
       proofSince = 0;
       return auto('attend', at.length === 1 ? at[0] : null, 'الحصة مطابقة ✓ أفتح الحضور…', 'الحصة مطابقة ✓ اضغط «الحضور والتحفيز»');
     }
