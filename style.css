@@ -3025,7 +3025,7 @@ button.bt-cell{cursor:pointer;}
     --ui-info-bg:#EEF3FB;                           /* معلومة (نصها كحلي) */
     --ui-whatsapp:#158240;
     --ui-on-dark:#fff;                              /* النص فوق الكحلي */
-    --ui-shadow-navy:rgba(27,50,69,.25); --ui-shadow-lift:rgba(0,0,0,.18);
+    --ui-scrim:rgba(18,30,42,.45); --ui-shadow-navy:rgba(27,50,69,.25); --ui-shadow-lift:rgba(0,0,0,.18);
     --ui-r-card:14px; --ui-r-btn:11px; --ui-r-pill:999px; /* الزوايا */
   }
 
@@ -3475,3 +3475,30 @@ select.tlx-inp{min-height:44px;}
 .ph-pills{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;}
 .ph-pills .tlx-pill{margin:0;}
 .tlx-btns.ph-col{grid-template-columns:1fr;}
+
+/* عدّاد تجهيز الرموز والنشر (app-58، 4.12): حلقة تمتلئ بالخطوات الفعلية. تحت الشريط السفلي (9000) فلا يحبس المعلم */
+.spg{position:fixed;inset:0;z-index:8900;display:flex;align-items:center;justify-content:center;padding:20px 20px 90px;background:var(--ui-scrim);animation:spgIn .2s ease-out;}
+.spg[hidden]{display:none;}
+.spg-card{width:100%;max-width:300px;background:var(--card);border-radius:var(--ui-r-card);padding:26px 18px 18px;text-align:center;box-shadow:0 14px 40px var(--ui-shadow-navy);animation:spgUp .32s cubic-bezier(.2,.9,.3,1.2);}
+.spg-ring{position:relative;width:148px;height:148px;margin:0 auto 14px;}
+.spg-ring > svg:first-child{width:100%;height:100%;transform:rotate(-90deg);}
+.spg-ring circle{fill:none;stroke-width:9;}
+.spg-t{stroke:var(--ui-track);}
+.spg-f{stroke:var(--gold);stroke-linecap:round;stroke-dasharray:100;stroke-dashoffset:100;transition:stroke .3s;}
+.spg-ring b{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:34px;font-weight:800;color:var(--navy);font-variant-numeric:tabular-nums;}
+.spg-ok{position:absolute;inset:34px;opacity:0;}
+.spg-ok path{fill:none;stroke:var(--ui-ok);stroke-width:5;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1;stroke-dashoffset:1;}
+.spg-title{font-size:16px;font-weight:800;color:var(--navy);}
+.spg-sub{min-height:22px;margin-top:2px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums;}
+.spg-steps{display:flex;justify-content:center;gap:6px;margin-top:12px;}
+.spg-steps span{padding:2px 11px;border-radius:var(--ui-r-pill);background:var(--ui-neutral-bg);color:var(--ui-neutral);font-size:11.5px;font-weight:700;transition:background .3s,color .3s;}
+.spg-steps .is-on{background:var(--navy);color:var(--ui-on-dark);animation:spgPulse 1.3s ease-in-out infinite;}
+.spg-steps .is-ok{background:var(--ui-ok-bg);color:var(--ui-ok);}
+.spg.is-done .spg-f{stroke:var(--ui-ok);}
+.spg.is-done .spg-ring b{opacity:0;}
+.spg.is-done .spg-ok{opacity:1;}
+.spg.is-done .spg-ok path{stroke-dashoffset:0;transition:stroke-dashoffset .35s ease-out;}
+@keyframes spgIn{from{opacity:0}}
+@keyframes spgUp{from{opacity:0;transform:translateY(14px) scale(.96)}}
+@keyframes spgPulse{50%{opacity:.6}}
+@media (prefers-reduced-motion:reduce){.spg,.spg-card,.spg-steps .is-on{animation:none;}.spg.is-done .spg-ok path{transition:none;}}
