@@ -103,7 +103,9 @@ test('الإذن بخيار واحد: صف للشعبة بالميزات الأ�
   const app = loadApp({ supabaseClient: hubClient(log), currentUser: { id: 'u1' } });
   setup(app);
   await runInAppContext(app, `showPortalHub('${SEC}', 'setup')`);
-  assert.match(body(app), /class="is-on"[^>]*onclick="portalSetPreset\('22222222-0000-4000-8000-000000000001', 'view'\)">اطلاع فقط/, 'الافتراضي: اطلاع فقط');
+  assert.match(body(app), /ما يُسمح للطلاب<\/b>.*?is-blue">اطلاع فقط/, 'الافتراضي: اطلاع فقط');
+  runInAppContext(app, `phSheet('perm')`);
+  assert.match(body(app), /class="tlx-choice is-on"[^>]*onclick="portalSetPreset\('22222222-0000-4000-8000-000000000001', 'view'\)"/);
   log.length = 0;
   await runInAppContext(app, `Promise.all([portalSetPreset('${SEC}', 'talk'), portalSetPreset('${SEC}', 'talk')])`);
   const ups = log.filter(l => l.op === 'upsert');
@@ -125,6 +127,7 @@ test('«طبّق على كل شعبي»: نقرة تأكيد، ثم صف لكل 
   /* الإعادة بعد الحفظ تقرأ الإذن من القاعدة: الوهمي يعيده كما كُتب */
   runInAppContext(app, `portalLoadInteract = async () => ({ ready: true, perms: [{ teacher_id: 'u1', scope: 'section', scope_id: '${SEC}', messages: true, self_assess: true, followup: true, homework: true }],
     unread: new Map(), agreed: new Map(), selfWeek: new Map(), hwPending: new Map() });`);
+  runInAppContext(app, `phSheet('perm')`);
   await runInAppContext(app, `portalSetPreset('${SEC}', 'full')`);
   assert.match(body(app), /طبّق «تفاعل كامل» على كل شعبي/);
   log.length = 0;
@@ -274,6 +277,7 @@ test('تعذّر التحديث بعد تحميل سابق: تبقى حالات 
   data.__err = 'student_portal_accounts';
   await runInAppContext(app, `spLoad()`);
   assert.match(body(app), /tlx-note/);
-  assert.match(body(app), /لا رمز له<b>0<\/b>/);
+  assert.match(body(app), /aria-label="دخل 2 من /);
+  assert.doesNotMatch(body(app), /spCardsBtn/);
   assert.equal(runInAppContext(app, 'spState.cache'), null);
 });

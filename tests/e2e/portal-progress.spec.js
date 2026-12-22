@@ -93,3 +93,28 @@ test('الخروج أثناء النشر: العدّاد لا يبقى عالق�
   expect(await page.evaluate(() => window.__saved)).toBe(32); /* النشر نفسه يكتمل */
   await expect(page.locator('#spProg')).toBeHidden();
 });
+
+test('نشر وحده وبطاقات لم تُطبع: يبقى العدّاد بخيار الطباعة، و«لاحقًا» تُغلقه، والزر الرئيسي بعدها يطبع', async ({ page }) => {
+  await boot(page);
+  await page.evaluate(async () => {
+    const exp = new Date(Date.now() + 29 * 864e5).toISOString();
+    spCodesKeep('u1', crmStudents.map(s => ({ student_id: s.id, login_id: 'L' + s.id, code: '123456', expires_at: exp })));
+    const from = sb.from; sb.from = t => { const q = from(t); if(t !== 'student_portal_accounts') return q;
+      q.then = (a, b) => Promise.resolve({ data: crmStudents.map(s => ({ student_id: s.id, login_id: 'L' + s.id, setup_expires_at: exp })), error: null }).then(a, b); return q; };
+    await showPortalHub('S', 'setup');
+  });
+  await page.locator('#spPublishBtn').click();
+  await expect(page.locator('#spgPrint')).toHaveText('طباعة البطاقات (32)');
+  await page.waitForTimeout(700); await shot(page, 'ask');
+  await page.getByRole('button', { name: 'لاحقًا' }).click();
+  await expect(page.locator('#spProg')).toBeHidden();
+  expect(await page.evaluate(() => window.__print.length)).toBe(0);
+  await expect(page.locator('#spPrintBtn')).toHaveText('طباعة بطاقات الدخول (32)'); await shot(page, 'ready');
+  await page.locator('#spPrintBtn').click();
+  await expect.poll(() => page.evaluate(() => window.__print.map(p => p.cards))).toEqual([32]);
+  await expect(page.locator('.tlx-steps .is-on')).toContainText('دخول الطلاب');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.evaluate(() => phSheet('perm')); await shot(page, 'sheet');
+  await page.getByRole('button', { name: 'إغلاق', exact: true }).click();
+  await expect(page.locator('#spBody .crm-bsheet')).toHaveCount(0);
+});

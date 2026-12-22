@@ -735,6 +735,7 @@ async function confirmLogout(){
 
 async function handleLogout(){
   await sb.auth.signOut();
+  if(typeof spCodesForget === 'function') spCodesForget(); /* رموز بطاقات الطلاب لا تبقى على الجهاز بعد الخروج */
   currentUser = null;
   appLandingDone = false;
   myRecords = []; myRecordsOwner = null; /* شواهد الحساب الخارج لا تظهر لمن يدخل بعده */
