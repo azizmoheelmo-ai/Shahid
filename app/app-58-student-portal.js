@@ -154,7 +154,7 @@ function portalStatusOf(acc, nowMs){
 /* ============ النشر ============ */
 
 /* ينشر صفحات طلاب شعبة. يرجع عدد المنشور. يرمي عند الفشل. */
-async function portalPublishSection(sectionId){
+async function portalPublishSection(sectionId, onSaved){
   if(!currentUser) throw new Error('انتهت الجلسة');
   const uid = currentUser.id;
   const students = crmStudentsOfSection(sectionId);
@@ -187,9 +187,13 @@ async function portalPublishSection(sectionId){
     rows.push({ teacher_id: uid, student_id: st.id,
       payload: portalPayload(c, Object.assign({}, base, { label: lbl.grade + ' — الشعبة ' + lbl.section, notes: notes.get(st.id) || new Map() })) });
   }
+  if(onSaved) onSaved(0, rows.length);
+  let saved = 0;
   for(const part of chunkArray(rows, SP_CHUNK)){
     const { error } = await sb.from('student_portal_snapshots').upsert(part, { onConflict: 'teacher_id,student_id' });
     if(error) throw error;
+    saved += part.length;
+    if(onSaved) onSaved(saved, rows.length); /* بعد تأكيد الحفظ فقط: العدّاد لا يسبق ما نُشر فعلًا */
   }
   return rows.length;
 }
@@ -335,13 +339,116 @@ async function spRun(flag, work){
   }
 }
 
+/* ============ عدّاد التجهيز والنشر (طلب المالك 2026-12-22) ============
+   حلقة تمتلئ بخطوات حقيقية: base = ما اكتمل فعلًا، وcap = سقف الخطوة الجارية (تزحف الحلقة نحوه ولا تبلغه)،
+   و100% وعلامة ✓ بعد نجاح الحفظ وحده. الحاوية #spProg داخل portalView: تختفي مع الشاشة، وتحت الشريط السفلي فلا تحبس المعلم. */
+const SPG_STEPS = { codes: ['الرموز', 'نجهّز رموز الدخول'], read: ['الدرجات', 'نجمع درجات الشعبة'], save: ['النشر', 'ننشر صفحات الطلاب'] };
+const SPG_DONE_MS = 1100;
+let spProg = null; /* { st, steps, at, base, cap, shown, n, total, nShown, title, done } */
+
+/* دالة صرفة: موضع الحلقة بعد dt مللي ثانية: يلحق بما اكتمل سريعًا، ثم يزحف ببطء نحو السقف دون بلوغه */
+function spgNext(shown, base, cap, dt){
+  if(shown < base) return Math.min(base, shown + Math.max((base - shown) * (1 - Math.exp(-dt / 180)), dt * 0.02));
+  return Math.max(shown, shown + (cap - shown) * (1 - Math.exp(-dt / 6000)));
+}
+
+function spProgOpen(st, steps){
+  if(spProg && spProg.st === st) return false; /* مفتوح من عملية أكبر (رموز ثم نشر) */
+  spProg = { st, steps, at: 0, base: 0, cap: 0, shown: 0, n: 0, total: 0, nShown: 0, title: '', done: false };
+  const el = document.getElementById('spProg');
+  if(el){
+    el.innerHTML = `<div class="spg-card" role="status"><div class="spg-ring"><svg viewBox="0 0 120 120" aria-hidden="true"><circle class="spg-t" cx="60" cy="60" r="52"/><circle class="spg-f" id="spgFill" cx="60" cy="60" r="52" pathLength="100"/></svg>
+      <b id="spgPct" dir="ltr" aria-hidden="true">0%</b><svg class="spg-ok" viewBox="0 0 48 48" aria-hidden="true"><path pathLength="1" d="M12 25l8 8 16-18"/></svg></div>
+      <div class="spg-title" id="spgTitle"></div><div class="spg-sub" id="spgSub"></div>
+      <div class="spg-steps">${steps.map(k => `<span data-k="${k}">${SPG_STEPS[k][0]}</span>`).join('')}</div></div>`;
+    el.classList.remove('is-done');
+    el.hidden = false;
+  }
+  spProgStep(st, steps[0]);
+  spProgTick(spProg, 0);
+  return true;
+}
+
+function spProgStep(st, key){
+  const p = spProg;
+  if(!p || p.st !== st || p.done || p.steps.indexOf(key) < p.at) return;
+  p.at = p.steps.indexOf(key);
+  const part = 100 / p.steps.length;
+  p.base = p.at * part; p.cap = p.base + part * 0.9;
+  p.title = SPG_STEPS[key][1];
+  spProgPaint(p);
+}
+
+function spProgSaved(st, n, total){
+  const p = spProg;
+  if(!p || p.st !== st || p.done) return;
+  spProgStep(st, 'save');
+  const part = 100 / p.steps.length;
+  p.n = n; p.total = total;
+  p.base = 100 - part + (total ? n / total : 0) * part * 0.95;
+  p.cap = Math.min(99, p.base + part * 0.1);
+  spProgPaint(p);
+}
+
+/* اكتمل فعلًا: تُكمل الحلقة وتظهر ✓ لحظة قبل الإغلاق */
+function spProgDone(st, title){
+  const p = spProg;
+  if(!p || p.st !== st) return Promise.resolve();
+  p.done = true; p.base = p.cap = 100; p.title = title;
+  spProgPaint(p);
+  return new Promise(r => setTimeout(r, SPG_DONE_MS));
+}
+
+function spProgClose(st){
+  if(!spProg || spProg.st !== st) return;
+  spProg = null;
+  const el = document.getElementById('spProg');
+  if(el){ el.hidden = true; el.innerHTML = ''; }
+}
+
+function spProgTick(p, last){
+  if(typeof requestAnimationFrame !== 'function') return;
+  requestAnimationFrame(now => {
+    if(spProg !== p) return;
+    if(spState !== p.st){ spProgClose(p.st); return; } /* خرج من الشاشة أو فتحها من جديد */
+    const dt = last ? Math.min(100, now - last) : 16;
+    p.shown = spgNext(p.shown, p.base, p.cap, p.done ? dt * 2 : dt);
+    p.nShown = Math.min(p.n, p.nShown + dt * Math.max(0.03, (p.n - p.nShown) / 250));
+    spProgPaint(p);
+    spProgTick(p, now);
+  });
+}
+
+function spProgPaint(p){
+  const $ = id => document.getElementById(id), el = $('spProg'), fill = $('spgFill');
+  if(!el || !fill) return;
+  const full = p.done && p.shown > 99.5;
+  fill.style.strokeDashoffset = String(100 - (full ? 100 : p.shown));
+  $('spgPct').textContent = Math.floor(full ? 100 : p.shown) + '%';
+  /* النص يُكتب عند تغيّره فقط: قارئ الشاشة يعلن كل كتابة */
+  const say = (id, t) => { if($(id).textContent !== t) $(id).textContent = t; };
+  say('spgTitle', p.title);
+  say('spgSub', p.total ? `${full ? p.n : Math.floor(p.nShown)} من ${p.total}` : p.done ? '' : 'لحظات… لا تخرج من الصفحة');
+  el.classList.toggle('is-done', full);
+  el.querySelectorAll('.spg-steps span').forEach((s, i) => { s.className = p.done || i < p.at ? 'is-ok' : i === p.at ? 'is-on' : ''; });
+}
+
 async function spPublish(){
   const st = spState;
-  if(!st || !st.sectionId) return;
-  const n = await spRun('publishing', () => portalPublishSection(st.sectionId));
+  if(!st || !st.sectionId || st.busy || st.publishing || st.permBusy) return;
+  const own = spProgOpen(st, ['read', 'save']);
+  try{
+    spProgStep(st, 'read');
+    await spPublishNow(st);
+  } finally { if(own) spProgClose(st); }
+}
+
+async function spPublishNow(st){
+  const n = await spRun('publishing', () => portalPublishSection(st.sectionId, (done, total) => spProgSaved(st, done, total)));
   if(n === null) return;
+  const shown = n ? spProgDone(st, 'اكتمل النشر') : null;
   showToast(n ? `نُشرت صفحات ${n} ${n === 1 ? 'طالب' : 'طلاب'} ✓` : 'لا طلاب في الشعبة', 'ok');
-  await spLoad();
+  await Promise.all([spLoad(), shown]);
 }
 
 async function spIssue(ids){
@@ -387,6 +494,15 @@ async function spCardsAll(kind){
   if(!st || !spOpen() || !st.sectionId || st.busy || st.publishing || st.permBusy) return;
   if(kind === 'unused' && st.confirmAll !== 'unused'){ st.confirmAll = 'unused'; spRender(); return; }
   st.confirmAll = null;
+  spProgOpen(st, ['codes', 'read', 'save']);
+  let ready = false;
+  try{ ready = await spCardsIssue(st, kind); }
+  finally { spProgClose(st); }
+  if(ready && spState === st && spOpen()) await spPrintCards('issued');
+}
+
+/* الإصدار ثم النشر إن لزم؛ يعيد true حين تكون بطاقات جديدة جاهزة للطباعة */
+async function spCardsIssue(st, kind){
   const out = await spRun('busy', async uid => {
     const ids = crmStudentsOfSection(st.sectionId).map(s => s.id);
     const fresh = new Map();
@@ -405,17 +521,17 @@ async function spCardsAll(kind){
     }
     return { rows, need };
   });
-  if(!out) return;
+  if(!out) return false;
   out.rows.forEach(r => st.issued.set(r.student_id, { login: r.login_id, code: r.code, exp: r.expires_at }));
-  if(spState !== st || !spOpen()) return; /* غادر الشاشة أثناء الإصدار: لا نشر ولا طباعة (الرموز تضيع كما نبّهت الشاشة) */
-  if(!out.rows.length){ showToast('لا أحد يحتاج رمزًا الآن', 'ok'); await spLoad(); return; }
+  if(spState !== st || !spOpen()) return false; /* غادر الشاشة أثناء الإصدار: لا نشر ولا طباعة (الرموز تضيع كما نبّهت الشاشة) */
+  if(!out.rows.length){ showToast('لا أحد يحتاج رمزًا الآن', 'ok'); await spLoad(); return false; }
   const unpublished = out.need.some(id => !st.snaps.has(id));
   await spLoad();
-  if(spState !== st) return;
-  if(spState !== st || !spOpen()) return;
+  if(spState !== st || !spOpen()) return false;
   showToast(`صدر ${out.rows.length} ${out.rows.length === 1 ? 'رمز' : 'رموز'} — تُفتح الطباعة الآن`, 'ok');
   if(unpublished) await spPublish();
-  if(spState === st && spOpen()) await spPrintCards('issued');
+  else await spProgDone(st, 'الرموز جاهزة');
+  return true; /* فشل النشر لا يمنع الطباعة: الرموز لا تُستعاد */
 }
 
 async function spIssueOne(studentId){
@@ -499,6 +615,8 @@ function spCardable(st, studentId, mode){
   return !st.issued.has(studentId) && !!(acc && acc.activated_at && !acc.disabled);
 }
 
+let spCardsSavedTitle = null;
+
 async function spPrintCards(mode){
   const st = spState;
   const area = document.getElementById('printArea');
@@ -519,6 +637,12 @@ async function spPrintCards(mode){
   if(mode !== 'active') st.printedN = st.issued.size; /* طُبعت: لا تنبيه «لم تُطبع» بعدها */
   printCleanupNow();
   area.innerHTML = html;
+  /* عنوان الصفحة أثناء الطباعة = اسم ملف PDF المقترح: «بطاقات-الدخول-<الشعبة>-<التاريخ>» */
+  if(spCardsSavedTitle === null) spCardsSavedTitle = document.title;
+  document.title = printFileTitle('بطاقات-الدخول-' + crmSectionLabel(st.sectionId));
   /* الرموز لا تبقى في الصفحة بعد الطباعة */
-  printNow(() => { area.innerHTML = ''; });
+  printNow(() => {
+    area.innerHTML = '';
+    if(spCardsSavedTitle !== null){ document.title = spCardsSavedTitle; spCardsSavedTitle = null; }
+  });
 }
