@@ -38,7 +38,8 @@ create table if not exists public.admins (
 
 create or replace function public.is_admin(uid uuid)
 returns boolean language sql security definer stable as $$
-  select exists(select 1 from public.admins where user_id = uid);
+  -- كل مستخدم يسأل عن نفسه فقط (الخادم بلا جلسة يسأل عن أي حساب)
+  select (auth.uid() is null or auth.uid() = uid) and exists(select 1 from public.admins where user_id = uid);
 $$;
 
 alter table public.admins enable row level security;
@@ -415,6 +416,7 @@ drop function if exists public.set_student_activity_flag(uuid, boolean);
 create or replace function public.set_duty_type(target_user_id uuid, duty text)
 returns void as $$
 begin
+  if auth.uid() is null then raise exception 'يجب تسجيل الدخول'; end if; -- بدونه المقارنة أدناه بـnull تمرّ
   if duty not in ('none', 'student_activity', 'health_guidance', 'vice_principal', 'school_principal', 'student_counselor', 'lab_technician') then
     raise exception 'نوع تكليف غير معروف: %', duty;
   end if;
@@ -503,7 +505,7 @@ returns boolean language sql immutable as $$
   select jsonb_typeof(urls) = 'array'
     and not exists (
       select 1 from jsonb_array_elements_text(urls) as u(url)
-      where url !~ '^https://[a-z0-9]+\.supabase\.co/storage/v1/object/(public|sign)/shawahid-photos/'
+      where url !~ '^https://[a-z0-9]+\\.supabase\\.co/storage/v1/object/(public|sign)/shawahid-photos/'
     );
 $$;
 
@@ -581,13 +583,13 @@ drop policy if exists "قراءة عامة لصور شاهد" on storage.objects
 drop policy if exists "الصور قابلة للعرض للجميع (رابط مباشر)" on storage.objects;
 drop policy if exists "المعلم يقرأ ملفاته فقط" on storage.objects;
 create policy "المعلم يقرأ ملفاته فقط"
-  on storage.objects for select
+  on storage.objects for select to authenticated
   using (bucket_id = 'shawahid-photos' and (select auth.uid())::text = (storage.foldername(name))[1]);
 
 -- الرفع مسموح فقط ضمن مجلد المستخدم نفسه (أول جزء من المسار = auth.uid())
 drop policy if exists "المعلم يرفع ضمن مجلده فقط" on storage.objects;
 create policy "المعلم يرفع ضمن مجلده فقط"
-  on storage.objects for insert
+  on storage.objects for insert to authenticated
   with check (
     bucket_id = 'shawahid-photos'
     and auth.uid()::text = (storage.foldername(name))[1]
@@ -596,7 +598,7 @@ create policy "المعلم يرفع ضمن مجلده فقط"
 -- التعديل/الحذف مسموح فقط لصاحب الملف
 drop policy if exists "المعلم يعدّل ملفاته فقط" on storage.objects;
 create policy "المعلم يعدّل ملفاته فقط"
-  on storage.objects for update
+  on storage.objects for update to authenticated
   using (
     bucket_id = 'shawahid-photos'
     and auth.uid()::text = (storage.foldername(name))[1]
@@ -604,7 +606,7 @@ create policy "المعلم يعدّل ملفاته فقط"
 
 drop policy if exists "المعلم يحذف ملفاته فقط" on storage.objects;
 create policy "المعلم يحذف ملفاته فقط"
-  on storage.objects for delete
+  on storage.objects for delete to authenticated
   using (
     bucket_id = 'shawahid-photos'
     and auth.uid()::text = (storage.foldername(name))[1]
@@ -727,8 +729,8 @@ create table if not exists public.performance_goals (
   recommended_evidence jsonb default '[]'::jsonb,
   action_steps jsonb default '[]'::jsonb,
   created_at timestamptz default now(),
-  updated_at timestamptz default now(),
-  unique(user_id, cycle_year, element_key, goal_order)
+  updated_at timestamptz default now()
+  -- بلا قيد تفرّد: القاعدة الحية بلا قيد، ووجوده هنا قد يوقف استعادة نسخة احتياطية
 );
 
 -- ربط اختياري لكل شاهد بهدف محدد بالخطة — لازم يجي هنا بعد إنشاء الجدول
@@ -896,7 +898,7 @@ on conflict (id) do nothing;
 
 drop policy if exists "أي مستخدم مسجل يرفع صوره في مجلده فقط" on storage.objects;
 create policy "أي مستخدم مسجل يرفع صوره في مجلده فقط"
-  on storage.objects for insert
+  on storage.objects for insert to authenticated
   with check (bucket_id = 'shawahid-photos'
     and auth.uid()::text = (storage.foldername(name))[1]);
 
@@ -907,12 +909,12 @@ drop policy if exists "قراءة عامة لصور شاهد" on storage.objects
 drop policy if exists "الصور قابلة للعرض للجميع (رابط مباشر)" on storage.objects;
 drop policy if exists "المعلم يقرأ ملفاته فقط" on storage.objects;
 create policy "المعلم يقرأ ملفاته فقط"
-  on storage.objects for select
+  on storage.objects for select to authenticated
   using (bucket_id = 'shawahid-photos' and (select auth.uid())::text = (storage.foldername(name))[1]);
 
 drop policy if exists "المعلم يحذف صوره فقط" on storage.objects;
 create policy "المعلم يحذف صوره فقط"
-  on storage.objects for delete
+  on storage.objects for delete to authenticated
   using (bucket_id = 'shawahid-photos'
     and auth.uid()::text = (storage.foldername(name))[1]);
 
@@ -1374,6 +1376,17 @@ end
 $fn$;
 revoke execute on function public.grade_history_restore(uuid, timestamptz, boolean) from public, anon;
 grant execute on function public.grade_history_restore(uuid, timestamptz, boolean) to authenticated;
+
+-- الجدول يُنشأ هنا قبل أول استعمال له
+-- تخصيص التطبيق لكل معلم: الأقسام والأدوات الظاهرة (المخفي يبقى ببياناته)
+create table if not exists public.user_app_settings (
+  user_id uuid primary key default auth.uid() references auth.users(id) on delete cascade,
+  features jsonb not null default '{}'::jsonb check (jsonb_typeof(features) = 'object' and pg_column_size(features) < 4000),
+  updated_at timestamptz not null default now()
+);
+alter table public.user_app_settings enable row level security;
+drop policy if exists "المعلم يدير إعداداته فقط" on public.user_app_settings;
+create policy "المعلم يدير إعداداته فقط" on public.user_app_settings for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
 -- ============================================================
 -- قفل الفترات المنتهية
@@ -2059,16 +2072,6 @@ begin
 end $b$;
 create or replace trigger trg_check_task_score before insert or update on public.classroom_task_students for each row execute function public.check_task_score();
 create or replace trigger trg_check_task_max before update on public.classroom_tasks for each row execute function public.check_task_max();
-
--- تخصيص التطبيق لكل معلم: الأقسام والأدوات الظاهرة (المخفي يبقى ببياناته)
-create table if not exists public.user_app_settings (
-  user_id uuid primary key default auth.uid() references auth.users(id) on delete cascade,
-  features jsonb not null default '{}'::jsonb check (jsonb_typeof(features) = 'object' and pg_column_size(features) < 4000),
-  updated_at timestamptz not null default now()
-);
-alter table public.user_app_settings enable row level security;
-drop policy if exists "المعلم يدير إعداداته فقط" on public.user_app_settings;
-create policy "المعلم يدير إعداداته فقط" on public.user_app_settings for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
 -- أدوات يضيفها المعلم: عدّاد (+1) أو حالة (تمّ/لم يتمّ) أو درجة؛ عمودها في الكشف kind='manual' برابط tool_id
 create table if not exists public.classroom_custom_tools (
@@ -4668,6 +4671,33 @@ drop trigger if exists trg_item_period_guard on public.classroom_homework;
 create trigger trg_item_period_guard before update of grade_period on public.classroom_homework for each row execute function public.item_period_guard();
 drop trigger if exists trg_item_period_guard on public.classroom_tasks;
 create trigger trg_item_period_guard before update of grade_period on public.classroom_tasks for each row execute function public.item_period_guard();
+
+-- ============ تشديد أخير: كما في القاعدة الحية ============
+-- السياسات القديمة أعلاه بلا «to authenticated»، ودوال قديمة بلا search_path ومفتوحة للزائر. القاعدة الحية
+-- شُدّدت بعدها، فبدون هذا القسم تُستعاد قاعدة أضعف حماية من الأصل (اكتُشف بمقارنة المبني بالحي، 2026-12-22).
+-- اسم الـschema يؤخذ من الجدول نفسه، فيعمل في staging بلا لمس public. آمن التكرار.
+do $do$
+declare v_ns text; r record; v_f text;
+begin
+  select n.nspname into v_ns from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.oid = 'public.shawahid'::regclass;
+  for r in select tablename, policyname from pg_policies where schemaname = v_ns and roles = '{public}'::name[] loop
+    execute format('alter policy %I on %I.%I to authenticated', r.policyname, v_ns, r.tablename);
+  end loop;
+  foreach v_f in array array['is_admin(uuid)', 'record_login()', 'set_duty_type(uuid,text)'] loop
+    execute format('alter function %I.%s set search_path = %I', v_ns, v_f, v_ns);
+    execute format('revoke execute on function %I.%s from public, anon', v_ns, v_f);
+    execute format('grant execute on function %I.%s to authenticated, service_role', v_ns, v_f);
+  end loop;
+  foreach v_f in array array['log_shahid_delete()', 'set_activity_program_updated_at()', 'set_plan_updated_at()', 'set_shahid_ref_number()',
+      'set_shahid_updated_at()', 'set_tasks_updated_at()', 'sync_profile_from_auth()'] loop
+    if to_regprocedure(format('%I.%s', v_ns, v_f)) is null then continue; end if; -- مزامنة الحسابات مستبعدة من staging
+    execute format('alter function %I.%s set search_path = %I', v_ns, v_f, v_ns);
+    execute format('revoke execute on function %I.%s from public, anon, authenticated', v_ns, v_f);
+  end loop;
+  execute format('alter function %I.check_mcp_rate_limit(uuid,integer,integer) set search_path = %I', v_ns, v_ns);
+  execute format('alter function %I.valid_shawahid_photo_urls(jsonb) set search_path = %I', v_ns, v_ns);
+end
+$do$;
 
 -- ============ انتهى ============
 -- الخطوة التالية: أضف نفسك كمسؤول بعد إنشاء حسابك:

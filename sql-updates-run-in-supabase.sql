@@ -104,12 +104,12 @@ drop policy if exists "قراءة عامة لصور شاهد" on storage.objects
 drop policy if exists "الصور قابلة للعرض للجميع (رابط مباشر)" on storage.objects;
 drop policy if exists "المعلم يقرأ ملفاته فقط" on storage.objects;
 create policy "المعلم يقرأ ملفاته فقط"
-  on storage.objects for select
+  on storage.objects for select to authenticated
   using (bucket_id = 'shawahid-photos' and (select auth.uid())::text = (storage.foldername(name))[1]);
 
 drop policy if exists "المعلم يرفع ضمن مجلده فقط" on storage.objects;
 create policy "المعلم يرفع ضمن مجلده فقط"
-  on storage.objects for insert
+  on storage.objects for insert to authenticated
   with check (
     bucket_id = 'shawahid-photos'
     and auth.uid()::text = (storage.foldername(name))[1]
@@ -117,7 +117,7 @@ create policy "المعلم يرفع ضمن مجلده فقط"
 
 drop policy if exists "المعلم يعدّل ملفاته فقط" on storage.objects;
 create policy "المعلم يعدّل ملفاته فقط"
-  on storage.objects for update
+  on storage.objects for update to authenticated
   using (
     bucket_id = 'shawahid-photos'
     and auth.uid()::text = (storage.foldername(name))[1]
@@ -125,7 +125,7 @@ create policy "المعلم يعدّل ملفاته فقط"
 
 drop policy if exists "المعلم يحذف ملفاته فقط" on storage.objects;
 create policy "المعلم يحذف ملفاته فقط"
-  on storage.objects for delete
+  on storage.objects for delete to authenticated
   using (
     bucket_id = 'shawahid-photos'
     and auth.uid()::text = (storage.foldername(name))[1]
@@ -802,6 +802,17 @@ end
 $fn$;
 revoke execute on function public.grade_history_restore(uuid, timestamptz, boolean) from public, anon;
 grant execute on function public.grade_history_restore(uuid, timestamptz, boolean) to authenticated;
+
+-- الجدول يُنشأ هنا قبل أول استعمال له
+-- تخصيص التطبيق لكل معلم: الأقسام والأدوات الظاهرة (المخفي يبقى ببياناته)
+create table if not exists public.user_app_settings (
+  user_id uuid primary key default auth.uid() references auth.users(id) on delete cascade,
+  features jsonb not null default '{}'::jsonb check (jsonb_typeof(features) = 'object' and pg_column_size(features) < 4000),
+  updated_at timestamptz not null default now()
+);
+alter table public.user_app_settings enable row level security;
+drop policy if exists "المعلم يدير إعداداته فقط" on public.user_app_settings;
+create policy "المعلم يدير إعداداته فقط" on public.user_app_settings for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
 -- ============================================================
 -- قفل الفترات المنتهية

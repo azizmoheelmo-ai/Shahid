@@ -10,7 +10,7 @@ const path = require('path');
 for(const f of ['app/app-07-backup-export.js', 'sql-updates-run-in-supabase.sql']){
   const src = fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
   test(f + ': لا سياسة قراءة على shawahid-photos بلا شرط المالك', () => {
-    const selects = [...src.matchAll(/create policy "[^"]+"\s+on storage\.objects for select\s+using \(([\s\S]*?)\);/g)].map(m => m[1]).filter(q => /shawahid-photos/.test(q));
+    const selects = [...src.matchAll(/create policy "[^"]+"\s+on storage\.objects for select(?: to authenticated)?\s+using \(([\s\S]*?)\);/g)].map(m => m[1]).filter(q => /shawahid-photos/.test(q));
     assert.ok(selects.length > 0, 'لم أجد سياسة القراءة');
     for(const q of selects) assert.match(q, /auth\.uid\(\)\)?::text = \(storage\.foldername\(name\)\)\[1\]/, 'سياسة قراءة بلا شرط المالك: '+q);
   });
