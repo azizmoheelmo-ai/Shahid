@@ -51,6 +51,15 @@ public class MadrasatiActivity extends AppCompatActivity {
     private ProgressBar bar;
     private String appHost = "";
     private String lastError = "";
+    private int progress = 0;
+    private boolean started = false;   // وصل أول رد من الموقع
+    /** الموقع لا يرد: بلا هذا تبقى الشاشة بيضاء بلا سبب (تجربة المالك 2026-12-22) */
+    private static final int SLOW_MS = 20000;
+    private final Runnable slow = () -> {
+        if (started) return;
+        lastError = "لا رد من الموقع خلال 20 ثانية";
+        hostView.setText("⏳ الموقع لا يرد حتى الآن. جرّب إيقاف VPN أو تغيير الشبكة، ثم «تحديث»");
+    };
     /** أسماء النطاقات فقط (بلا مسار ولا معاملات: قد تحمل رموز دخول) */
     private final Set<String> hosts = new LinkedHashSet<>();
 
@@ -88,6 +97,7 @@ public class MadrasatiActivity extends AppCompatActivity {
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new WebChromeClient() {
             @Override public void onProgressChanged(WebView v, int p) {
+                progress = p;
                 bar.setProgress(p);
                 bar.setVisibility(p >= 100 ? View.INVISIBLE : View.VISIBLE);
             }
@@ -97,6 +107,15 @@ public class MadrasatiActivity extends AppCompatActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() { if (web.canGoBack()) web.goBack(); else finish(); }
         });
+        start();
+    }
+
+    private void start() {
+        started = false;
+        lastError = "";
+        hostView.setText("⏳ جارٍ الاتصال بـ " + Uri.parse(START_URL).getHost() + " …");
+        hostView.removeCallbacks(slow);
+        hostView.postDelayed(slow, SLOW_MS);
         web.loadUrl(START_URL);
     }
 
@@ -108,14 +127,13 @@ public class MadrasatiActivity extends AppCompatActivity {
 
         LinearLayout top = new LinearLayout(this);
         top.addView(button("إغلاق", v -> finish()));
-        top.addView(button("تحديث", v -> web.reload()));
+        top.addView(button("تحديث", v -> { if (started) web.reload(); else start(); }));
         top.addView(button("نسخ التقرير", v -> copyReport()));
         top.addView(button("خروج", v -> confirmSignOut()));
         root.addView(top);
 
         hostView = new TextView(this);
         hostView.setTextColor(Color.DKGRAY);
-        hostView.setTextDirection(View.TEXT_DIRECTION_LTR);
         hostView.setPadding(dp(12), 0, dp(12), dp(6));
         root.addView(hostView);
 
@@ -156,6 +174,7 @@ public class MadrasatiActivity extends AppCompatActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && WebView.getCurrentWebViewPackage() != null) wv = WebView.getCurrentWebViewPackage().versionName;
         String r = "تجربة مدرستي\nAndroid " + Build.VERSION.RELEASE + " · WebView " + wv
             + "\nالنطاقات: " + (hosts.isEmpty() ? "لا شيء" : String.join(" > ", hosts))
+            + "\nالتحميل: " + progress + "% · " + (started ? "وصل رد" : "لم يصل رد")
             + "\nآخر خطأ: " + (lastError.isEmpty() ? "لا يوجد" : lastError);
         ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         cm.setPrimaryClip(ClipData.newPlainText("madrasati", r));
@@ -181,7 +200,7 @@ public class MadrasatiActivity extends AppCompatActivity {
             CookieManager.getInstance().flush();
             if (isDestroyed()) return;
             web.clearHistory();
-            web.loadUrl(START_URL);
+            start();
         });
     }
 
@@ -192,6 +211,7 @@ public class MadrasatiActivity extends AppCompatActivity {
 
     @Override protected void onDestroy() {
         if (web != null) {
+            hostView.removeCallbacks(slow);
             ((ViewGroup) web.getParent()).removeView(web);
             web.destroy();
         }
@@ -219,16 +239,31 @@ public class MadrasatiActivity extends AppCompatActivity {
 
         @Override public void onPageStarted(WebView v, String url, Bitmap icon) {
             String h = Uri.parse(url).getHost();
+            started = true;
             hostView.setText(h == null ? "" : "🔒 " + h);
             if (h != null) hosts.add(h);
         }
 
         @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-            if (r.isForMainFrame()) lastError = r.getUrl().getHost() + ": " + e.getDescription();
+            if (!r.isForMainFrame()) return;
+            started = true;
+            lastError = r.getUrl().getHost() + ": " + e.getDescription();
+            hostView.setText("⚠️ " + lastError);
         }
 
         @Override public void onReceivedHttpError(WebView v, WebResourceRequest r, WebResourceResponse e) {
-            if (r.isForMainFrame()) lastError = r.getUrl().getHost() + ": HTTP " + e.getStatusCode();
+            if (!r.isForMainFrame()) return;
+            started = true;
+            lastError = r.getUrl().getHost() + ": HTTP " + e.getStatusCode();
+            hostView.setText("⚠️ " + lastError);
+        }
+
+        /** الافتراضي يلغي الاتصال (شهادة غير موثوقة) بلا أي رسالة: نُبقي الإلغاء ونُظهر السبب */
+        @Override public void onReceivedSslError(WebView v, android.webkit.SslErrorHandler h, android.net.http.SslError e) {
+            h.cancel();
+            started = true;
+            lastError = Uri.parse(e.getUrl()).getHost() + ": شهادة الموقع غير موثوقة (" + e.getPrimaryError() + ")";
+            hostView.setText("⚠️ " + lastError);
         }
 
         @Override public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail d) {

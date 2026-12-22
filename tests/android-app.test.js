@@ -122,7 +122,9 @@ test('تجربة مدرستي: معزولة عن شاهد، ولا تظهر إل
   const act = read(dir + 'MadrasatiActivity.java');
   const code = act.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/ .*$/gm, '');
   /* لا جسر ولا حقن ولا قراءة للكوكيز: صفحة خارجية يكتب فيها المعلم كلمة مروره */
-  assert.ok(!/addJavascriptInterface|addWebMessageListener|evaluateJavascript|getCookie\(|BridgeActivity|onReceivedSslError/.test(code));
+  assert.ok(!/addJavascriptInterface|addWebMessageListener|evaluateJavascript|getCookie\(|BridgeActivity/.test(code));
+  assert.ok(/\.cancel\(\)/.test(code) && !/\.proceed\(/.test(code), 'شهادة غير موثوقة تُرفض دائمًا');
+  assert.match(code, /postDelayed\(slow, SLOW_MS\)/, 'موقع لا يرد: رسالة لا شاشة بيضاء');
   assert.ok(!/deleteAllData/.test(code), 'deleteAllData يمحو بيانات شاهد المحلية');
   assert.match(code, /!h\.equals\(appHost\.toLowerCase/, 'نطاق شاهد محجوب (localStorage مشترك وفيه الجلسة)');
   assert.match(code, /MIXED_CONTENT_NEVER_ALLOW/);
