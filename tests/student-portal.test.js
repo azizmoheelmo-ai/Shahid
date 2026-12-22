@@ -326,7 +326,7 @@ function portalClient(log){
       const f = []; let op = 'select', values = null;
       const run = () => { log.push({ table, op, filters: f.slice(), values }); return { data: [], error: null }; };
       const api = {
-        select(){ return api; }, order(){ return api; },
+        select(){ return api; }, range(){ return api; }, order(){ return api; },
         eq(c, v){ f.push([c, v]); return api; }, in(c, v){ f.push([c, v]); return api; },
         upsert(v, o){ op = 'upsert'; values = { rows: v, opts: o }; return api; },
         then(a, b){ return Promise.resolve(run()).then(a, b); }
@@ -344,6 +344,7 @@ test('النشر: صفوف باسم المعلم وحده لكل طلاب الش
   const app = loadApp({ supabaseClient: portalClient(log), currentUser: { id: 'u1' } });
   runInAppContext(app, `showToast = () => {};
     crmStudentsOfSection = () => [{ id: 'st1', full_name: 'أ', section_id: 'sec1' }, { id: 'st2', full_name: 'ب', section_id: 'sec1' }];
+    crmIncidentTypes = [{ id: 'T', problem_name: 'x' }]; /* جدول عام بلا معلم */
     loadCrmGradeSheet = async () => ({ sectionId: 'sec1', year: '1447', semester: 1, columns: [], scores: [] });
     loadSectionHomework = async () => ({ homeworks: [], statusRows: [] });
     studentClassLabel = () => ({ grade: 'الثاني', section: '3' });
@@ -526,4 +527,72 @@ test('بطاقات الدخول: «لمن لا رمز له» بلا تأكيد �
   calls = log.filter(l => l.rpc === 'portal_issue_codes').map(l => l.args.p_student_ids);
   assert.deepEqual(calls.flat(), ['s3', 's4', 's5', 's6', 's7', 's8', 's9'], 's2 فعّل للتو فلا يُمسّ');
   log.filter(l => l.table === 'student_portal_accounts').forEach(l => assert.ok(l.filters.some(([c, v]) => c === 'teacher_id' && v === 'u1')));
+});
+
+/* فيديو المالك 2026-12-22: النشر يقرأ طالبًا طالبًا (نحو 2.3 ثانية لكل طالب)، فخرج المعلم قبل اكتماله ولم تُنشر أي صفحة */
+function sectionDb(n){
+  const ids = Array.from({ length: n }, (_, i) => 'st' + i);
+  const db = {
+    classroom_lessons: [1, 2, 3].map(i => ({ id: 'L' + i, section_id: i === 3 ? 'old' : 'sec1', lesson_date: '2026-10-0' + i, period: i, created_at: '2026-10-0' + i + 'T08:00:00Z' })),
+    classroom_attendance: ids.flatMap((id, i) => [{ lesson_id: 'L1', status: 'absent' }, { lesson_id: 'L3', status: 'late' }].slice(0, i % 3).map(a => ({ ...a, student_id: id }))),
+    classroom_incidents: [{ id: 'i1', student_id: 'st1', incident_type_id: 'T', incident_date: '2026-10-01', notes: 'x' }],
+    classroom_incident_types: [{ id: 'T', problem_name: 'تأخر' }],
+    classroom_positive_notes: [{ id: 'p1', student_id: 'st0', note_date: '2026-10-02', note_text: 'أحسن' }],
+    classroom_followups: [{ id: 'f1', student_id: 'st2', status: 'open', reason_text: 'سبب', created_at: '2026-10-03' }],
+    classroom_private_notes: [{ id: 'n1', student_id: 'st0', body: 'سرية' }],
+    classroom_tasks: [{ id: 'k1', title: 'مشروع', max_score: 10, academic_year: '1447', semester: 1, created_at: '2' }, { id: 'k0', title: 'قديم', max_score: 5, academic_year: '1446', semester: 1, created_at: '1' }],
+    classroom_task_students: ids.slice(0, 2).flatMap(id => [{ task_id: 'k1', student_id: id, score: id === 'st0' ? 7 : null, group_no: 2 }, { task_id: 'k0', student_id: id, score: 1 }]),
+    classroom_rubric_marks: [{ student_id: 'st0', column_id: 'c1', criterion_id: 'r1', level: 3 }, { student_id: 'st1', column_id: 'c1', criterion_id: 'r1', level: 1 }],
+    classroom_rubric_notes: [{ student_id: 'st0', column_id: 'c1', note: 'ملاحظة' }]
+  };
+  Object.values(db).forEach(rows => rows.forEach((r, i) => { r.teacher_id = 'u1'; if(!r.id) r.id = 'x' + String(i).padStart(4, '0'); }));
+  /* صف لمعلم آخر على الطالب نفسه: لا يصل أبدًا */
+  db.classroom_incidents.push({ id: 'i2', student_id: 'st1', teacher_id: 'u2', incident_type_id: 'T', incident_date: '2026-10-05', notes: 'غريب' });
+  const s = { reads: 0, now: 0, rounds: 0, up: [] };
+  s.client = { from(t){
+    let rows = (db[t] || []).slice(), up = null; const q = {};
+    ['select', 'order', 'limit', 'is'].forEach(m => { q[m] = () => q; });
+    q.eq = (k, v) => { rows = rows.filter(r => r[k] === undefined || r[k] === v); return q; };
+    q.in = (k, v) => { rows = rows.filter(r => r[k] === undefined || v.includes(r[k])); return q; };
+    q.lt = (k, v) => { rows = rows.filter(r => r[k] < v); return q; };
+    q.range = (a, b) => { rows = rows.slice(a, Math.min(b + 1, a + 1000)); return q; };
+    q.upsert = r => { up = r; return q; };
+    q.then = (ok, no) => { const d = s.now + 1; s.reads++; s.rounds = Math.max(s.rounds, d); return new Promise(r => setTimeout(r, 2)).then(() => { s.now = Math.max(s.now, d); if(up) s.up.push(...up); return { data: up ? null : rows.slice(0, 1000).map(r => ({ ...r })), count: rows.length, error: null }; }).then(ok, no); };
+    return q;
+  }, auth: { getSession: async () => ({ data: { session: null } }), onAuthStateChange: () => ({ data: { subscription: { unsubscribe(){} } } }) }, storage: { from: () => ({}) } };
+  return Object.assign(s, { ids, db });
+}
+const publishSetup = (app, ids) => runInAppContext(app, `showToast = () => {};
+  crmGradeLevels = []; crmSections = []; crmStudents = ${JSON.stringify(ids.map(id => ({ id, full_name: id, section_id: 'sec1', created_at: id === 'st3' ? '2026-10-02T00:00:00Z' : '2026-09-01T00:00:00Z' })))};
+  crmStudentsOfSection = () => crmStudents; crmCurrentTerm = () => ({ year: '1447', semester: 1 });
+  followupsOn = () => true; appToolOn = () => true; rubricOn = () => true; rubricIsColumn = () => true; rubricCriteriaOf = () => [{ id: 'r1', name: 'المعيار', points: 10 }];
+  studentClassLabel = () => ({ grade: 'الثاني', section: '3' });
+  loadCrmGradeSheet = async () => ({ sectionId: 'sec1', year: '1447', semester: 1, columns: [{ id: 'c1', name: 'اختبار', category: 'tests', max_score: 10 }], scores: crmStudents.map(s => ({ column_id: 'c1', student_id: s.id, score: 7 })), breakdown: new Map() });
+  loadSectionHomework = async () => ({ homeworks: [], statusRows: [] });`);
+
+test('النشر: قراءة الشعبة دفعة واحدة تعطي صفحة كل طالب مطابقة لقراءته وحده، بلا بيانات معلم آخر ولا ملاحظات خاصة', async () => {
+  const s = sectionDb(4), app = loadApp({ supabaseClient: s.client, currentUser: { id: 'u1' } });
+  publishSetup(app, s.ids);
+  await runInAppContext(app, `portalPublishSection('sec1')`);
+  const single = JSON.parse(await runInAppContext(app, `(async () => { const g = await loadCrmGradeSheet('sec1'), hw = await loadSectionHomework(), out = [];
+    for(const st of crmStudents) out.push(portalPayload(await srCollect(st.id, 'analytical', { g, hw }), { hw, today: localIsoDate() }));
+    return JSON.stringify(out); })()`));
+  const pick = p => ({ a: p.attendance, i: p.incidents, p: p.positives, f: p.followups, t: p.tasks, d: p.dx, r: (p.rubric || []).map(x => [x.name, x.score, x.criteria]), n: p.student.name, o: p.overall });
+  const got = JSON.parse(JSON.stringify(s.up.map(r => r.payload)));
+  assert.equal(got.length, 4);
+  assert.deepEqual(got.map(p => p.attendance && p.attendance.recorded), [2, 2, 2, 1], 'أُضيف بعد الحصة الأولى: لا تُحسب له');
+  got.forEach((p, i) => assert.deepEqual(pick(p), pick(single[i])));
+  assert.equal(got[1].incidents.length, 1); assert.equal(got[1].incidents[0].type, 'تأخر');
+  assert.deepEqual(got[0].tasks.map(t => t.title), ['مشروع (جماعية · المجموعة 2)']); assert.equal(got[2].followups.length, 1);
+  assert.equal(got[2].attendance.list.length, 2); assert.equal(got[0].rubric.length, 1); assert.equal(got[0].rubric[0].note, 'ملاحظة');
+  assert.doesNotMatch(JSON.stringify(got), /سرية|غريب/);
+});
+
+test('النشر: عدد الطلبات والجولات ثابت مهما كثر الطلاب، وحضور يتجاوز ألف صف يُقرأ كله', async () => {
+  const run = async (n, more) => { const s = sectionDb(n); if(more) more(s); const app = loadApp({ supabaseClient: s.client, currentUser: { id: 'u1' } }); publishSetup(app, s.ids);
+    await runInAppContext(app, `portalPublishSection('sec1')`); assert.equal(s.up.length, n); return s; };
+  const big = await run(40);
+  assert.ok(big.reads <= 16, 'طلبات: ' + big.reads); assert.ok(big.rounds <= 6, 'جولات متتالية: ' + big.rounds);
+  const s = await run(3, x => { for(let i = 0; i < 1500; i++) x.db.classroom_attendance.push({ id: 'y' + String(i).padStart(4, '0'), teacher_id: 'u1', lesson_id: 'L2', status: 'absent', student_id: 'st2' }); });
+  assert.equal(s.up.find(r => r.student_id === 'st2').payload.attendance.list.length, 1502);
 });

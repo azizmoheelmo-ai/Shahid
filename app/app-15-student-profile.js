@@ -220,22 +220,61 @@ async function loadCrmStudentProfileData(student){
   /* المهام الأدائية المكلَّف بها في الفصل المعروض */
   let tasks = [];
   if(typeof loadStudentTasks === 'function' && typeof crmCurrentTerm === 'function' && appToolOn('tasks')) tasks = await loadStudentTasks(student.id, crmCurrentTerm());
-  const incidents = (incRes.data || []).map(i => {
-    const type = crmIncidentTypes.find(t => t.id === i.incident_type_id);
-    return Object.assign({}, i, { typeName: type ? type.problem_name : 'مخالفة' });
-  });
+  return Object.assign(crmProfileRecord(student, { attendance, lessonDates, lessons: lessonsRes.count, oldLessons: (oldRes.data || []).map(l => l.id), incidents: incRes.data, positives: posRes.data, followups: fuRes.data, tasks }),
+    { grades, privateNotes: privRes.data || [] });
+}
+
+/* تجميع سجل الطالب من صفوفه — مشترك بين ملف طالب واحد وقراءة الشعبة دفعة واحدة، فلا يختلف الحساب بينهما */
+function crmProfileRecord(student, d){
   return {
-    attendance: attendance.map(a => Object.assign({}, a, { lesson: lessonDates.get(a.lesson_id) || null })),
-    recordedLessons: Math.max(0, (lessonsRes.count || 0) - lessonsBeforeStudent((oldRes.data || []).map(l => l.id), attendance)),
+    attendance: d.attendance.map(a => Object.assign({}, a, { lesson: d.lessonDates.get(a.lesson_id) || null })),
+    recordedLessons: Math.max(0, (d.lessons || 0) - lessonsBeforeStudent(d.oldLessons, d.attendance)),
     currentSectionId: student.section_id || null,
     studentId: student.id,
-    grades,
-    tasks,
-    incidents,
-    positives: posRes.data || [],
-    privateNotes: privRes.data || [],
-    followups: (fuRes.data || []).filter(followupVisible) /* متابعات أداة مخفية لا تظهر */
+    tasks: d.tasks,
+    incidents: (d.incidents || []).map(i => {
+      const type = crmIncidentTypes.find(t => t.id === i.incident_type_id);
+      return Object.assign({}, i, { typeName: type ? type.problem_name : 'مخالفة' });
+    }),
+    positives: d.positives || [],
+    followups: (d.followups || []).filter(followupVisible) /* متابعات أداة مخفية لا تظهر */
   };
+}
+
+/* سجلات طلاب شعبة واحدة معًا (Map: الطالب ← سجله) لنشر صفحاتهم (app-58): كانت تُقرأ طالبًا طالبًا، نحو 2.3 ثانية
+   لكل طالب، فيخرج المعلم قبل اكتمال النشر (فيديو المالك 2026-12-22). بلا كشف الدرجات ولا الملاحظات الخاصة: لا يحتاجهما النشر.
+   القراءة على صفحات (fetchAllRows): حضور شعبة قد يتجاوز حدّ الألف صف. يرمي عند أي فشل. */
+async function loadCrmSectionProfiles(sectionId, students){
+  const uid = currentUser.id;
+  const parts = chunkArray(students.map(s => s.id), 100);
+  const all = async (table, cols) => {
+    const res = await Promise.all(parts.map(part => fetchAllRows((from, to) => sb.from(table).select('student_id, ' + cols)
+      .eq('teacher_id', uid).in('student_id', part).order('id', { ascending: true }).range(from, to))));
+    const bad = res.find(r => r.error);
+    if(bad) throw bad.error;
+    const by = new Map();
+    res.forEach(r => r.data.forEach(({ student_id, ...row }) => { if(!by.has(student_id)) by.set(student_id, []); by.get(student_id).push(row); }));
+    return by;
+  };
+  const withLessons = async () => {
+    const by = await all('classroom_attendance', 'lesson_id, status');
+    const ids = [...new Set([...by.values()].flat().map(a => a.lesson_id))];
+    const res = await Promise.all(chunkArray(ids, 100).map(part => sb.from('classroom_lessons').select('id, section_id, lesson_date, period').eq('teacher_id', uid).in('id', part)));
+    const bad = res.find(r => r.error);
+    if(bad) throw bad.error;
+    return [by, new Map(res.flatMap(r => r.data || []).map(l => [l.id, l]))];
+  };
+  const [[att, lessonDates], inc, pos, fu, held, tasks] = await Promise.all([
+    withLessons(),
+    all('classroom_incidents', 'id, incident_date, occurrence_number, current_stage, incident_type_id, notes, referral_letter_generated, referral_receipt_photo_url'),
+    all('classroom_positive_notes', 'id, note_date, note_text'),
+    all('classroom_followups', 'id, group_id, reason_type, reason_text, review_date, status, outcome, next_step, closed_at, created_at, agreement, result'),
+    fetchAllRows((from, to) => sb.from('classroom_lessons').select('id, created_at').eq('teacher_id', uid).eq('section_id', sectionId).order('id', { ascending: true }).range(from, to)),
+    typeof loadTasksOfStudents === 'function' && typeof crmCurrentTerm === 'function' && appToolOn('tasks') ? loadTasksOfStudents(students.map(s => s.id), crmCurrentTerm()) : new Map()
+  ]);
+  if(held.error) throw held.error;
+  return new Map(students.map(s => [s.id, crmProfileRecord(s, { attendance: att.get(s.id) || [], lessonDates, lessons: held.data.length,
+    oldLessons: s.created_at ? held.data.filter(l => Date.parse(l.created_at) < Date.parse(s.created_at)).map(l => l.id) : [], incidents: inc.get(s.id), positives: pos.get(s.id), followups: fu.get(s.id), tasks: tasks.get(s.id) || [] })]));
 }
 
 async function renderCrmStudentProfile(){
