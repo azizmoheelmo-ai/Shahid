@@ -64,6 +64,7 @@ async function showPortalHub(sectionId, tab, cache){
   if(typeof window !== 'undefined' && window.scrollTo) window.scrollTo({ top: 0, behavior: 'smooth' });
   const sid = sectionId && crmSectionById(sectionId) ? sectionId : null;
   spToken++;
+  if(spProg) spProgClose(spProg.st);
   piState = null;
   spState = { token: spToken, hub: true, sectionId: sid, tab: PH_TABS.some(([k]) => k === tab) ? tab : 'inbox', filter: 'all',
     accounts: new Map(), snaps: new Map(), issued: new Map(), busy: false, publishing: false, error: false, loaded: false };
@@ -81,8 +82,12 @@ function phShowPane(which){
 }
 
 /* الخروج لإدارة الصف بلا إعادة تحميل (بياناتها في الذاكرة) */
-/* رموز صدرت ولم تُطبع بعد (بعد الطباعة لا تنبيه) */
-function phUnprinted(st){ return !!st && !!st.issued && st.issued.size > (st.printedN || 0); }
+/* رموز ستضيع بالمغادرة: لم تُطبع، ولم يقبلها تخزين الجهاز (spCodesKeep) */
+function phUnprinted(st){
+  if(!st || !st.issued || !st.issued.size || st.issued.size <= (st.printedN || 0)) return false;
+  const kept = currentUser ? spCodesRead(currentUser.id) : {};
+  return [...st.issued.keys()].some(id => !kept[id]);
+}
 
 function phExit(){
   const st = spState;
@@ -91,6 +96,7 @@ function phExit(){
     showToast('الرموز الجديدة لا تُستعاد بعد الخروج — اطبعها أولًا، أو اضغط «رجوع» مرة ثانية', 'error');
     return;
   }
+  if(spProg) spProgClose(spProg.st);
   spState = null; piState = null;
   hideAllMainViews();
   setActiveBottomTab('classroom');
@@ -102,7 +108,7 @@ function phSetTab(tab){
   const st = spState;
   if(!st || !spOpen() || !PH_TABS.some(([k]) => k === tab)) return;
   phKeepDrafts(st);
-  st.tab = tab; st.openRow = null; st.confirmIssue = null; st.confirmAll = null; st.confirmAllSecs = false; st.confirmExit = false; st.confirmSwitch = null;
+  st.tab = tab; st.openRow = null; st.confirmIssue = null; st.confirmAll = null; st.confirmAllSecs = false; st.confirmExit = false; st.confirmSwitch = null; st.sheet = null;
   spRender();
 }
 
@@ -203,6 +209,7 @@ function phCacheUse(st, cache){
   st.interact = Object.assign({}, it, { unread: map(it.unread), agreed: map(it.agreed), selfWeek: map(it.selfWeek), hwPending: map(it.hwPending) });
   st.queue = Object.assign({}, q, { threads: q.threads.filter(t => ids.has(t.studentId)), hwPending: q.hwPending.filter(f => ids.has(f.student_id)), hwDone: q.hwDone.filter(f => ids.has(f.student_id)).slice(0, 20) });
   st.loaded = true;
+  spCodesApply(st, currentUser.id, [...ids]);
   return true;
 }
 
@@ -421,10 +428,10 @@ function phPermHtml(st){
   const cur = piPresetOf(flags);
   const dis = st.busy || st.publishing || st.permBusy;
   const sid = phId(st.sectionId);
-  const seg = `<div class="tlx-seg sp-seg">${PI_PRESETS.map(([k, l]) => `<button type="button" class="${k === cur ? 'is-on' : ''}" ${dis ? 'disabled' : ''} onclick="portalSetPreset('${sid}', '${k}')">${l}</button>`).join('')}</div>`;
+  const opts = PI_PRESETS.map(([k, l, , d]) => `<button type="button" class="tlx-choice${k === cur ? ' is-on' : ''}" aria-pressed="${k === cur}" ${dis ? 'disabled' : ''} onclick="portalSetPreset('${sid}', '${k}')"><span class="tlx-ic">${phIcon(k)}</span><span class="tlx-row-main"><b>${l}</b><small>${d}</small></span><i aria-hidden="true">${k === cur ? '✓' : ''}</i></button>`).join('');
   const p = PI_PRESETS.find(x => x[0] === cur);
   const on = PI_UI_FEATURES.filter(([f]) => flags[f]).map(x => x[2]);
-  const desc = p ? p[3] : `مخصّص: ${on.length ? 'مسموح ' + on.join('، ') : 'لا تفاعل'}. اختر واحدًا لتوحيده.`;
+  const desc = p ? '' : `مخصّص: ${on.length ? 'مسموح ' + on.join('، ') : 'لا تفاعل'}. اختر واحدًا لتوحيده.`;
   const students = crmStudentsOfSection(st.sectionId);
   const exc = students.map(s => {
     const own = PI_UI_FEATURES.filter(([f]) => portalPermAt(it.perms, uid, 'student', s.id, f) !== null);
@@ -434,51 +441,110 @@ function phPermHtml(st){
       <small>${escapeHtml(own.map(([f, , short]) => short + ' ' + (fl[f] ? 'مسموح' : 'ممنوع')).join('، '))}</small></span><span class="tlx-chev" aria-hidden="true">‹</span></button>`;
   }).filter(Boolean);
   const others = phSections().filter(s => s.id !== st.sectionId).length;
-  return `${seg}<p class="sp-txt">${escapeHtml(desc)}</p>
+  return `${desc ? `<p class="tlx-note">${escapeHtml(desc)}</p>` : ''}${opts}
     ${exc.length ? `<div class="tlx-grp is-calm">استثناءات طلاب (${exc.length})</div><div class="tlx-box">${exc.join('')}</div>` : '<p class="sp-txt">لاستثناء طالب: افتح محادثته ← «أذوناته».</p>'}
     ${p && others ? `<div class="tlx-btns sp-gap"><button type="button" class="tlx-btn is-ghost${st.confirmAllSecs ? ' is-confirm' : ''}" ${dis ? 'disabled' : ''} onclick="portalPresetAllSections('${cur}')">${st.confirmAllSecs ? `تأكيد: «${p[1]}» لكل الشعب` : `طبّق «${p[1]}» على كل شعبي`}</button></div>` : ''}`;
+}
+
+/* أيقونات خطية (DESIGN.md ق5). مسارات ثابتة، لا نص من المستخدم */
+const PH_ICONS = {
+  print: '<path d="M7 9V4h10v5M7 17H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2M7 14h10v6H7z"/>',
+  publish: '<path d="M12 16V5M8 9l4-4 4 4M5 19h14"/>',
+  allow: '<path d="M9 12l2 2 4-4M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/>',
+  view: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-4 3-6 6-6s6 2 6 6M16 5a3.5 3.5 0 0 1 0 6.5M18 14.5c2 .8 3 2.6 3 5.5"/>',
+  talk: '<path d="M4 5h16v11H9l-5 4z"/>',
+  full: '<path d="M12 4l2.5 5 5.5.8-4 3.9 1 5.5-5-2.6-5 2.6 1-5.5-4-3.9 5.5-.8z"/>'
+};
+function phIcon(k){ return `<svg viewBox="0 0 24 24" aria-hidden="true">${PH_ICONS[k] || ''}</svg>`; }
+
+/* دالة صرفة: أين وصلت الشعبة، وما الزر الرئيسي الواحد الآن.
+   n: { total, none, unused, active, issued, printed, unpub } — issued: رموز على هذا الجهاز، وprinted منها ما طُبع. */
+function phSetupPlan(n){
+  const at = n.none === n.total ? 0 : (n.unpub ? 1 : (n.active || (n.issued && n.printed === n.issued) ? 3 : 2));
+  if(n.none) return { at, main: 'new' };
+  if(n.unpub) return { at, main: 'publish' };
+  if(n.issued) return { at, main: 'print' };
+  if(n.unused && !n.active) return { at, main: 'unused' };
+  return { at, main: 'publish' };
 }
 
 function phSetupHtml(st){
   if(!st.sectionId) return phSectionsHtml(st, 'setup');
   const nowMs = Date.now();
   const students = crmStudentsOfSection(st.sectionId);
-  const keyOf = s => phAccKey(st.accounts.get(s.id), nowMs);
-  const none = students.filter(s => keyOf(s) === 'none').length;
-  const unused = students.filter(s => keyOf(s) === 'unused').length;
-  const active = students.filter(s => keyOf(s) === 'active').length;
-  const stopped = students.filter(s => keyOf(s) === 'stopped').length;
-  const issued = students.filter(s => st.issued.has(s.id)).length;
+  if(!students.length) return '<div class="tlx-box tlx-empty"><b>لا طلاب في الشعبة</b><small>أضف طلابها أولًا من «الطلاب».</small></div>';
+  const of = k => students.filter(s => phAccKey(st.accounts.get(s.id), nowMs) === k).length;
+  const mine = students.filter(s => st.issued.has(s.id));
+  const n = { total: students.length, none: of('none'), unused: of('unused'), active: of('active'), issued: mine.length,
+    printed: mine.filter(s => st.issued.get(s.id).printed).length, unpub: students.filter(s => st.accounts.has(s.id) && !st.snaps.has(s.id)).length };
+  const stopped = of('stopped');
+  const { at, main } = phSetupPlan(n);
   const dis = st.busy || st.publishing || st.permBusy ? 'disabled' : '';
-  const lastPub = [...st.snaps.values()].sort().pop() || '';
-  const unpub = students.filter(s => st.accounts.has(s.id) && !st.snaps.has(s.id)).length;
+  const lastPub = students.map(s => st.snaps.get(s.id) || '').sort().pop() || '';
+  const pubText = lastPub ? 'آخر نشر: ' + spDate(lastPub) : 'لم تُنشر بعد';
+  const people = x => arabicCountPhrase(x, CRM_STUDENT_COUNT_FORMS);
+  const sure = st.confirmAll === 'unused';
+  const entered = n.active ? (n.active === n.total ? 'دخل كل الطلاب' : 'دخل ' + people(n.active)) : '';
+  const left = n.unused ? `لم يدخل بعد: ${n.unused}` : '';
+
   /* زر رئيسي واحد (DESIGN.md ق1) */
-  let main, more = [];
-  if(issued){
-    main = `<p class="tlx-note sp-gap">الرموز الجديدة تظهر الآن فقط ولا تُستعاد: اطبع بطاقاتها قبل مغادرة الشاشة.</p>
-      <button type="button" class="tlx-btn is-navy sp-main" ${dis} onclick="spPrintCards('issued')">طباعة البطاقات الجديدة (${issued})</button>`;
-  } else if(none){
-    main = `<button type="button" id="spCardsBtn" class="tlx-btn is-navy sp-main" ${dis} onclick="spCardsAll('new')">${st.busy ? 'جارٍ تجهيز الرموز...' : `تجهيز وطباعة بطاقات لمن لا رمز له (${none})`}</button>
-      <p class="sp-txt">يصدر رمزًا لكل طالب ليس بيده رمز صالح، ثم يطبع بطاقاتهم. لا يمسّ أحدًا غيرهم.</p>`;
-  } else {
-    main = active ? `<button type="button" class="tlx-btn is-navy sp-main" ${dis} onclick="spPrintCards('active')">طباعة بطاقات من فعّل صفحته (${active})</button>
-      <p class="sp-txt">بطاقة بلا رمز: يدخل الطالب بكلمة مروره.</p>` : '';
-  }
-  if(unused) more.push(`<button type="button" class="tlx-btn is-ghost${st.confirmAll === 'unused' ? ' is-confirm' : ''}" ${dis} onclick="spCardsAll('unused')">${st.confirmAll === 'unused' ? `تأكيد: تُلغى رموز ${unused} وُزّعت` : `رموز جديدة لمن لم يستعمل رمزه (${unused})`}</button>`);
-  if((issued || none) && active) more.push(`<button type="button" class="tlx-btn is-ghost" ${dis} onclick="spPrintCards('active')">بطاقات من فعّل صفحته (${active})</button>`);
-  return `<div class="tlx-strip"><span>فعّل صفحته<b>${active}</b></span><span>لم يستعمل رمزه<b>${unused}</b></span><span>لا رمز له<b>${none}</b></span></div>
-    ${stopped ? `<p class="sp-txt">موقوفة: ${stopped} (تعيدها من تبويب «الطلاب»).</p>` : ''}
-    <div class="tlx-sec">بطاقات الدخول</div>
-    ${main}
-    ${more.length ? `<div class="tlx-btns ph-col sp-gap">${more.join('')}</div>` : ''}
-    ${unused ? `<p class="sp-txt">${st.confirmAll === 'unused' ? 'البطاقات التي وزّعتها عليهم لن تعمل بعدها. اضغط مرة ثانية للتأكيد.' : 'لمن ضاعت بطاقته قبل أن يدخل: رمز جديد يُلغي القديم.'}</p>` : ''}
-    <div class="tlx-sec">النشر</div>
-    <div class="tlx-btns"><button type="button" id="spPublishBtn" class="tlx-btn is-ghost" ${dis} onclick="spPublish()">${st.publishing ? 'جارٍ النشر...' : 'نشر آخر الدرجات للطلاب'}</button></div>
-    <p class="sp-txt">${lastPub ? 'آخر نشر: ' + escapeHtml(spDate(lastPub)) + ' · ' : ''}${unpub ? `لم تُنشر صفحة ${unpub} · ` : ''}تعديل الدرجات لا يصل للطلاب حتى تنشر، وتُنشر تلقائيًا بعد قفل أي فترة.</p>
-    <div class="tlx-sec">ما يُسمح للطلاب من صفحاتهم</div>
-    ${phPermHtml(st)}
-    ${spFold('info', 'ماذا يرى الطالب؟', '', `<p class="sp-txt">يدخل الطالب من <bdi dir="ltr">${escapeHtml(portalUrl())}</bdi> أو بمسح رمز بطاقته، ويرى آخر ما نشرته: درجاته بالبنود والاختبارات والمهام والواجبات والحضور والتشخيص والمتابعات والمواقف — عدا ملاحظاتك الخاصة.</p>
-      <p class="sp-txt">بطاقة من فعّل حسابه تُطبع بلا رمز: يدخل بكلمة مروره مرة، ثم تفتح صفحته مباشرة 30 يومًا.</p>`)}`;
+  const m = {
+    new: { t: n.none === n.total ? 'لنبدأ بالبطاقات' : `${n.none} بلا رمز صالح`, p: n.none === n.total ? ['ضغطة واحدة تجهّز الرموز وتنشر الصفحات وتفتح الطباعة.'] : ['أُضيفوا بعد البقية أو انتهت رموزهم.', entered],
+      id: 'spCardsBtn', icon: 'print', b: st.busy ? 'جارٍ تجهيز الرموز...' : `${n.none === n.total ? 'تجهيز البطاقات وطباعتها' : 'تجهيز بطاقاتهم وطباعتها'} (${n.none})`, go: "spCardsAll('new')", h: n.none === n.total ? 'لا تحتاج أي خطوة قبلها' : 'لا يمسّ بطاقات غيرهم' },
+    publish: { t: n.unpub ? 'بقي نشر الصفحات' : (entered || 'الصفحات منشورة'), p: n.unpub ? [`لم تُنشر صفحة ${people(n.unpub)}`] : [pubText, left],
+      id: 'spPublishBtn', icon: 'publish', b: st.publishing ? 'جارٍ النشر...' : (n.unpub ? 'نشر صفحات الطلاب' : 'نشر آخر الدرجات للطلاب'), go: 'spPublish()', h: n.unpub ? 'لا يرى الطالب شيئًا قبل النشر' : 'تعديل الدرجات لا يصل للطلاب حتى تنشر' },
+    print: { t: entered || (n.printed === n.issued ? 'بانتظار دخول الطلاب' : 'جاهزة للطباعة'), p: [pubText, entered ? left : 'لم يدخل أحد بعد'],
+      id: 'spPrintBtn', icon: 'print', b: `طباعة بطاقات ${entered ? 'الباقين' : 'الدخول'} (${n.issued})`, go: "spPrintCards('issued')",
+      h: n.unused > n.issued ? `بطاقات ${n.unused - n.issued} غيرهم ليست محفوظة على هذا الجهاز` : 'اطبعها متى شئت، محفوظة على هذا الجهاز وحده' },
+    unused: { t: 'لم يدخل أحد بعد', p: [pubText, 'رموزها ليست محفوظة على هذا الجهاز'],
+      id: 'spNewBtn', icon: 'key', b: sure ? `تأكيد: تُلغى رموز ${n.unused} وُزّعت` : `رموز جديدة وطباعتها (${n.unused})`, go: "spCardsAll('unused')", warn: sure,
+      h: sure ? 'البطاقات التي وزّعتها عليهم لن تعمل بعدها. اضغط مرة ثانية للتأكيد.' : 'بطاقاتهم معهم؟ لا تحتاج شيئًا. الرموز الجديدة تُلغيها.' }
+  }[main];
+  const row = (icon, title, sub, go, o = {}) => `<button type="button" ${o.id ? `id="${o.id}"` : ''} class="tlx-row${o.bad ? ' is-danger' : ''}" ${o.free ? '' : dis} onclick="${go}"><span class="tlx-ic">${phIcon(icon)}</span><span class="tlx-row-main"><b>${escapeHtml(title)}</b><small>${escapeHtml(sub)}</small></span>${o.pill ? `<span class="tlx-pill ${o.cls || ''}">${escapeHtml(o.pill)}</span>` : ''}<span class="tlx-chev" aria-hidden="true">‹</span></button>`;
+  const rows = [];
+  if(n.unused && n.active) rows.push(row('users', 'من لم يدخل بعد', 'اعرض أسماءهم', 'phShowUnused()', { pill: String(n.unused), cls: 'is-gold', free: true }));
+  if(n.issued && main !== 'print') rows.push(row('print', `طباعة البطاقات المحفوظة (${n.issued})`, 'رموزهم على هذا الجهاز', "spPrintCards('issued')"));
+  if(main !== 'publish' && at > 0) rows.push(row('publish', st.publishing ? 'جارٍ النشر...' : 'نشر آخر الدرجات للطلاب', pubText, 'spPublish()', { id: 'spPublishBtn' }));
+  const it = st.interact, sec = crmSectionById(st.sectionId);
+  const cur = it && it.ready ? piPresetOf(portalResolveFlags(it.perms, { teacherId: currentUser.id, studentId: '', sectionId: st.sectionId, gradeId: sec && sec.grade_level_id })) : '';
+  const preset = PI_PRESETS.find(x => x[0] === cur);
+  rows.push(row('allow', 'ما يُسمح للطلاب', 'المراسلة ورفع الحلول', "phSheet('perm')", { pill: cur ? (preset ? preset[1] : 'مخصّص') : '', cls: 'is-blue', free: true }));
+  rows.push(row('view', 'ماذا يرى الطالب؟', 'درجاته وحضوره وواجباته', "phSheet('info')", { free: true }));
+  if(n.active) rows.push(row('print', `بطاقات من دخل (${n.active})`, 'بلا رمز: يدخل بكلمة مروره', "spPrintCards('active')"));
+  if(n.unused && main !== 'unused') rows.push(row('key', sure ? `تأكيد: تُلغى رموز ${n.unused} وُزّعت` : `رموز جديدة لمن لم يدخل (${n.unused})`, sure ? 'اضغط مرة ثانية للتأكيد' : 'لمن ضاعت بطاقته: تُلغي بطاقاتهم القديمة', "spCardsAll('unused')", { bad: true }));
+
+  return `<section class="tlx-status">
+      <div class="tlx-status-top"><div class="tlx-ring" role="img" aria-label="دخل ${n.active} من ${n.total}"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="52"/>${n.active ? `<circle class="is-fill${n.active === n.total ? ' is-ok' : ''}" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="${Math.round(n.active / n.total * 1000) / 10} 100"/>` : ''}</svg><span><b>${n.active}</b><small>من ${n.total}</small></span></div>
+        <div><b class="tlx-status-t">${escapeHtml(m.t)}</b>${m.p.filter(Boolean).map(x => `<small>${escapeHtml(x)}</small>`).join('')}${stopped ? `<small>موقوفة: ${stopped} (تعيدها من «الطلاب»)</small>` : ''}</div></div>
+      <ol class="tlx-steps">${['الرموز', 'النشر', 'الطباعة', 'دخول الطلاب'].map((x, i) => `<li class="${i < at ? 'is-ok' : i === at ? 'is-on' : ''}"${i === at ? ' aria-current="step"' : ''}><i aria-hidden="true">${i < at ? '✓' : i + 1}</i>${x}</li>`).join('')}</ol>
+      <button type="button" id="${m.id}" class="tlx-btn is-navy is-main${m.warn ? ' is-confirm' : ''}" ${dis} onclick="${m.go}">${phIcon(m.icon)}${escapeHtml(m.b)}</button>
+      <p class="tlx-status-h">${escapeHtml(m.h)}</p>
+      ${phUnprinted(st) ? '<p class="tlx-note">تعذّر حفظ الرموز على هذا الجهاز: اطبعها قبل مغادرة الشاشة.</p>' : ''}
+    </section>
+    <div class="tlx-box">${rows.join('')}</div>
+    ${phSheetHtml(st)}`;
+}
+
+/* ورقة سفلية لخيار واحد من القائمة. داخل ما يعيد phRender رسمه، فتبقى مفتوحة أثناء الحفظ */
+function phSheet(key){ const st = spState; if(!st || !spOpen()) return; st.sheet = key || null; st.confirmAllSecs = false; spRender(); }
+function phSheetHtml(st){
+  if(st.sheet !== 'perm' && st.sheet !== 'info') return '';
+  const title = st.sheet === 'perm' ? 'ما يُسمح للطلاب' : 'ماذا يرى الطالب؟';
+  const body = st.sheet === 'perm' ? phPermHtml(st) : `<p class="sp-txt">يدخل الطالب من <bdi dir="ltr">${escapeHtml(portalUrl())}</bdi> أو بمسح رمز بطاقته، ويرى آخر ما نشرته: درجاته بالبنود والاختبارات والمهام والواجبات والحضور والتشخيص والمتابعات والمواقف — عدا ملاحظاتك الخاصة.</p>
+    <p class="sp-txt">تعديل الدرجات لا يصل له حتى تنشر، وتُنشر الصفحات تلقائيًا بعد قفل أي فترة.</p>
+    <p class="sp-txt">بطاقة من دخل صفحته تُطبع بلا رمز: يدخل بكلمة مروره مرة، ثم تفتح صفحته مباشرة 30 يومًا.</p>`;
+  return `<div class="crm-bsheet-overlay" onclick="if(event.target===this)phSheet(null)"><div class="crm-bsheet" role="dialog" aria-modal="true" aria-label="${title}"><div class="crm-bsheet-grab"></div>
+    <div class="crm-bsheet-head"><b>${title}</b><button type="button" class="crm-bsheet-x" aria-label="إغلاق" onclick="phSheet(null)">✕</button></div>
+    <div class="crm-bsheet-body ph-sheet"><p class="sp-txt">${escapeHtml(crmSectionLabel(st.sectionId))}</p>${body}</div></div></div>`;
+}
+
+function phShowUnused(){
+  const st = spState;
+  if(!st || !spOpen()) return;
+  phSetTab('students');
+  phSetFilter('unused');
 }
 
 /* ============ الإذن: خيار واحد لكل شعبة ============ */
@@ -534,6 +600,7 @@ async function phOpenThread(studentId, tab){
   const st = spState;
   if(!st || !spOpen() || !piId(studentId) || st.busy || st.publishing || st.permBusy || st.hwBusy) return;
   phKeepDrafts(st);
+  st.sheet = null;
   piStart(st.sectionId, tab);
   await piShowThread(studentId);
 }
@@ -578,6 +645,12 @@ function phRender(){
     ${phUnprinted(st) && st.tab !== 'setup' ? `<p class="tlx-note">صدرت رموز جديدة لم تُطبع بعد — <button type="button" class="tlx-crumb" onclick="phSetTab('setup')">اطبعها من «الإعداد»</button></p>` : ''}
     ${tabs}
     <div class="ph-body">${body}</div>`;
+  /* الشعبة المختارة ظاهرة دائمًا في شريط الشعب */
+  const on = box.querySelector && box.querySelector('.ph-secs .is-on');
+  if(on && on.getBoundingClientRect && on.parentElement){
+    const a = on.getBoundingClientRect(), c = on.parentElement.getBoundingClientRect();
+    if(a.left < c.left || a.right > c.right) on.parentElement.scrollLeft += (a.left + a.right - c.left - c.right) / 2;
+  }
 }
 
 /* ============ المداخل ============ */

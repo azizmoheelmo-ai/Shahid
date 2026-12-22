@@ -509,15 +509,15 @@ test('بطاقات الدخول: «لمن لا رمز له» بلا تأكيد �
   await runInAppContext(app, `openStudentPortal('sec1')`);
   assert.equal(runInAppContext(app, 'spState.tab'), 'setup', 'من الكشف: تبويب الإعداد');
   const body = () => runInAppContext(app, `document.getElementById('spBody').innerHTML`);
-  assert.match(body(), /تجهيز وطباعة بطاقات لمن لا رمز له \(140\)/, '130 بلا حساب + 10 انتهى رمزهم');
-  assert.match(body(), /لم يستعمل رمزه<b>8<\/b>/);
+  assert.match(body(), /تجهيز بطاقاتهم وطباعتها \(140\)/, '130 بلا حساب + 10 انتهى رمزهم');
+  assert.match(body(), /رموز جديدة لمن لم يدخل \(8\)/);
   await runInAppContext(app, `Promise.all([spCardsAll('new'), spCardsAll('new')])`);
   let calls = log.filter(l => l.rpc === 'portal_issue_codes').map(l => l.args.p_student_ids);
   assert.deepEqual(calls.map(c => c.length), [100, 40], 'بلا تأكيد، دفعات ≤ 100، ونقرة مزدوجة = إصدار واحد');
   for(let i = 0; i < 10; i++) assert.ok(!calls.flat().includes('s' + i), 's' + i + ' لا يُمسّ (مفعّل/موقوف/بيده رمز صالح)');
   assert.deepEqual(JSON.parse(runInAppContext(app, 'JSON.stringify(window.__print)')), ['issued'], 'تُطبع البطاقات الجديدة وحدها');
   assert.equal(app.__pub, 1, 'من لم تُنشر صفحته تُنشر');
-  assert.match(body(), /طباعة البطاقات الجديدة \(140\)/);
+  assert.match(body(), /طباعة البطاقات المحفوظة \(140\)/);
   log.length = 0;
   await runInAppContext(app, `spCardsAll('unused')`);
   assert.equal(log.filter(l => l.rpc).length, 0, 'النقرة الأولى تأكيد فقط');
@@ -527,6 +527,68 @@ test('بطاقات الدخول: «لمن لا رمز له» بلا تأكيد �
   calls = log.filter(l => l.rpc === 'portal_issue_codes').map(l => l.args.p_student_ids);
   assert.deepEqual(calls.flat(), ['s3', 's4', 's5', 's6', 's7', 's8', 's9'], 's2 فعّل للتو فلا يُمسّ');
   log.filter(l => l.table === 'student_portal_accounts').forEach(l => assert.ok(l.filters.some(([c, v]) => c === 'teacher_id' && v === 'u1')));
+});
+
+/* ============ رموز البطاقات على جهاز المعلم (4.14) ============ */
+const EXP = '2027-01-21T00:00:00+00:00', NOW = Date.parse('2026-12-23T00:00:00Z');
+
+test('spCodeState: يُطبع الرمز المطابق لحساب الطالب الآن فقط', () => {
+  const app = loadApp();
+  const c = { login: 'L1', code: '123456', exp: EXP };
+  const acc = o => Object.assign({ login_id: 'L1', setup_expires_at: '2027-01-21T00:00:00Z' }, o);
+  const s = (x, a, n) => app.spCodeState(x, a, n || NOW);
+  assert.equal(s(c, acc()), 'ok');
+  assert.equal(s(c, acc({ activated_at: '2026-12-22T09:00:00Z', setup_expires_at: null })), 'drop', 'دخل الطالب');
+  assert.equal(s(c, acc({ setup_expires_at: '2027-01-22T00:00:00Z' })), 'drop', 'صدر رمز أحدث من جهاز آخر');
+  assert.equal(s(c, acc(), Date.parse('2027-02-01')), 'drop', 'انتهت مدته');
+  assert.equal(s(c, acc({ login_id: 'L2' })), 'drop');
+  assert.equal(s(c, acc({ disabled: true })), 'wait', 'موقوفة: لا تُطبع ولا تُمحى');
+  assert.equal(s(c, acc({ activated_at: '2026-11-01T00:00:00Z' })), 'wait', 'قراءة أقدم من الإصدار');
+  assert.equal(s(c, undefined), 'wait');
+  assert.equal(s({}, acc()), 'drop');
+});
+
+test('الرموز محفوظة على الجهاز: تعود بعد مغادرة الشاشة، وتُمحى بدخول الطالب وبحساب آخر وبالخروج، وتخزين تالف لا يكسر الشاشة', async () => {
+  const log = [];
+  let rows = [];
+  const app = loadApp({ supabaseClient: cardsClient(log, () => rows), currentUser: { id: 'u1' } });
+  runInAppContext(app, `showToast = () => {}; crmSectionById = id => ({ id, name: '1' }); crmSectionLabel = () => 'ش'; spPublish = async () => {}; spPrintCards = async () => {};
+    crmStudentsOfSection = () => ['a', 'b'].map(id => ({ id, full_name: id, section_id: 'sec1' }));`);
+  const kept = u => app.localStorage.getItem('sp_codes_' + u);
+  const body = () => runInAppContext(app, `document.getElementById('spBody').innerHTML`);
+  const exp = new Date(Date.now() + 29 * 864e5).toISOString();
+  runInAppContext(app, `spCodesKeep('u1', [{ student_id: 'a', login_id: 'La', code: '111111', expires_at: '${exp}' }, { student_id: 'b', login_id: 'Lb', code: '222222', expires_at: '${exp}' }])`);
+  rows = [{ student_id: 'a', login_id: 'La', setup_expires_at: exp }, { student_id: 'b', login_id: 'Lb', setup_expires_at: exp }];
+  await runInAppContext(app, `openStudentPortal('sec1')`);
+  assert.equal(runInAppContext(app, 'spState.issued.size'), 2, 'شاشة جديدة: الرموز حاضرة للطباعة');
+  assert.doesNotMatch(body(), /تعذّر حفظ الرموز/);
+  rows[0] = { student_id: 'a', login_id: 'La', activated_at: new Date().toISOString() };
+  await runInAppContext(app, 'spLoad()');
+  assert.deepEqual(Object.keys(JSON.parse(kept('u1'))), ['b'], 'دخل الطالب: يُمحى رمزه');
+  runInAppContext(app, `spCodesKeep('u2', [{ student_id: 'z', login_id: 'Lz', code: '9', expires_at: '${exp}' }])`);
+  assert.equal(kept('u2'), null, 'نتيجة وصلت بعد تبديل الحساب لا تُحفظ');
+  app.localStorage.setItem('sp_codes_u1', '{تالف');
+  await runInAppContext(app, 'spLoad()');
+  assert.match(body(), /tlx-status/);
+  app.localStorage.setItem('sp_codes_u1', '{"b":{}}'); app.localStorage.setItem('sp_codes_u2', '{"b":{}}');
+  await runInAppContext(app, `currentUser = { id: 'u2' }; spCodesForget('u2')`);
+  assert.equal(kept('u1'), null, 'حساب آخر على الجهاز نفسه');
+  assert.notEqual(kept('u2'), null);
+  await runInAppContext(app, 'sb.auth.signOut = async () => ({}); handleLogout()');
+  assert.equal(kept('u2'), null, 'الخروج يمحو الكل');
+});
+
+test('phSetupPlan: خطوة الشعبة وزرها الرئيسي في كل حالة', () => {
+  const app = loadApp();
+  const p = o => { const r = app.phSetupPlan(Object.assign({ total: 33, none: 0, unused: 0, active: 0, issued: 0, printed: 0, unpub: 0 }, o)); return [r.at, r.main]; };
+  assert.deepEqual(p({ none: 33 }), [0, 'new']);
+  assert.deepEqual(p({ unused: 33, issued: 33, unpub: 33 }), [1, 'publish']);
+  assert.deepEqual(p({ unused: 33, issued: 33 }), [2, 'print'], 'بعد النشر: الطباعة');
+  assert.deepEqual(p({ unused: 33, issued: 33, printed: 33 }), [3, 'print']);
+  assert.deepEqual(p({ active: 20, unused: 13, issued: 13, printed: 13 }), [3, 'print']);
+  assert.deepEqual(p({ active: 20, unused: 13 }), [3, 'publish'], 'الرموز ليست هنا: إلغاؤها ليس الزر الرئيسي');
+  assert.deepEqual(p({ unused: 33 }), [2, 'unused']);
+  assert.deepEqual(p({ active: 33 }), [3, 'publish']);
 });
 
 /* فيديو المالك 2026-12-22: النشر يقرأ طالبًا طالبًا (نحو 2.3 ثانية لكل طالب)، فخرج المعلم قبل اكتماله ولم تُنشر أي صفحة */

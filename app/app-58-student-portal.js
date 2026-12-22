@@ -228,6 +228,69 @@ async function portalAutoPublish(){
   }
 }
 
+/* ============ رموز البطاقات على جهاز المعلم (قرار المالك 2026-12-22) ============
+   القاعدة تحفظ الرمز مشفّرًا فلا يُستعاد؛ فيبقى ما صدر من هذا الجهاز عليه وحده لتُطبع البطاقة متى شاء المعلم. لا يُرسل لأي خادم.
+   المفتاح لكل معلم، وفتح حساب آخر أو الخروج يمحوه. ولا يُستعمل رمز إلا إن طابق حساب الطالب الآن: دخل الطالب، أو صدر له
+   رمز أحدث (ولو من جهاز آخر)، أو انتهت مدته ← يُمحى، فلا تُطبع بطاقة لا تعمل. */
+const SP_CODES_KEY = 'sp_codes_';
+const SP_CODE_LIFE_MS = 30 * 864e5; /* مدة الرمز في portal_issue_codes */
+
+function spCodesForget(exceptUid){
+  try{
+    for(let i = localStorage.length - 1; i >= 0; i--){
+      const k = localStorage.key(i);
+      if(k && k.indexOf(SP_CODES_KEY) === 0 && k !== SP_CODES_KEY + exceptUid) localStorage.removeItem(k);
+    }
+  } catch(e){ /* تخزين معطّل: لا شيء محفوظ أصلًا */ }
+}
+function spCodesRead(uid){
+  try{ const o = JSON.parse(localStorage.getItem(SP_CODES_KEY + uid) || '{}'); return o && typeof o === 'object' ? o : {}; } catch(e){ return {}; }
+}
+function spCodesWrite(uid, all){
+  try{
+    if(Object.keys(all).length) localStorage.setItem(SP_CODES_KEY + uid, JSON.stringify(all));
+    else localStorage.removeItem(SP_CODES_KEY + uid);
+  } catch(e){ /* تعذّر الحفظ: يبقى التنبيه «اطبعها قبل المغادرة» (phUnprinted) */ }
+}
+/* فور عودة الدالة، قبل أي فحص للشاشة: من غادر أثناء الإصدار يجد رموزه */
+function spCodesKeep(uid, rows){
+  if(!currentUser || currentUser.id !== uid) return;
+  spCodesForget(uid);
+  const all = spCodesRead(uid);
+  (rows || []).forEach(r => { if(Date.parse(r.expires_at)) all[r.student_id] = { login: r.login_id, code: r.code, exp: r.expires_at }; });
+  spCodesWrite(uid, all);
+}
+/* دالة صرفة: 'ok' صالح للطباعة · 'drop' لم يعد يعمل · 'wait' لا يُعرض ولا يُمحى (صفحة موقوفة، أو قراءة أقدم من الإصدار) */
+function spCodeState(c, acc, nowMs){
+  const exp = Date.parse(c && c.exp);
+  if(!c || !c.login || !c.code || !(exp > nowMs)) return 'drop';
+  if(!acc) return 'wait';
+  if(acc.login_id !== c.login) return 'drop';
+  if(acc.activated_at) return Date.parse(acc.activated_at) > exp - SP_CODE_LIFE_MS ? 'drop' : 'wait';
+  const now = Date.parse(acc.setup_expires_at);
+  return now === exp ? (acc.disabled ? 'wait' : 'ok') : (now > exp ? 'drop' : 'wait');
+}
+/* المحفوظ لطلاب الشاشة ← st.issued، بعد كل قراءة للحسابات */
+function spCodesApply(st, uid, ids){
+  spCodesForget(uid);
+  const all = spCodesRead(uid), nowMs = Date.now();
+  let changed = false;
+  ids.forEach(id => {
+    const c = Object.prototype.hasOwnProperty.call(all, id) ? all[id] : null;
+    if(!c) return;
+    const s = spCodeState(c, st.accounts.get(id), nowMs);
+    if(s === 'ok') st.issued.set(id, { login: c.login, code: c.code, exp: c.exp, printed: !!c.printed });
+    else if(s === 'drop'){ delete all[id]; changed = true; st.issued.delete(id); }
+    else if((st.accounts.get(id) || {}).disabled) st.issued.delete(id); /* وغيرها قراءة أقدم: ما صدر الآن يبقى */
+  });
+  if(changed) spCodesWrite(uid, all);
+}
+function spCodesPrinted(st, uid, ids){
+  const all = spCodesRead(uid);
+  ids.forEach(id => { if(all[id]) all[id].printed = true; const i = st.issued.get(id); if(i) i.printed = true; });
+  spCodesWrite(uid, all);
+}
+
 /* ============ الشاشة (app-61) ============ */
 
 /* الشاشة ظاهرة وحالتها هي الأحدث (مغادرة الشاشة أو فتحها لشعبة أخرى تُهمل أي نتيجة متأخرة) */
@@ -266,6 +329,7 @@ async function spLoad(){
   if(spState !== st || !spOpen() || !currentUser || currentUser.id !== uid || st.loadSeq !== seq) return;
   /* تعذّر التحديث وعلى الشاشة بيانات: تبقى مع التنبيه، فلا يظهر الجميع «لا رمز له» */
   if(!error || !st.loaded){ st.accounts = accounts; st.snaps = snaps; }
+  if(!error) spCodesApply(st, uid, ids);
   st.error = error; st.loaded = true; st.interact = interact; st.queue = queue;
   if(typeof phCacheAdd === 'function') phCacheAdd(st, uid, ids);
   spRender();
@@ -294,7 +358,7 @@ function spStudentRowHtml(st, s, nowMs){
   const iss = st.issued.get(s.id);
   const sid = phId(s.id);
   if(!sid) return '';
-  const open = st.openRow === s.id || !!iss;
+  const open = st.openRow === s.id;
   const it = st.interact && st.interact.ready ? st.interact : null;
   const n = (it && it.unread.get(s.id)) || 0;
   const dis = st.busy || st.publishing || st.permBusy ? 'disabled' : '';
@@ -390,17 +454,30 @@ function spProgSaved(st, n, total){
   spProgPaint(p);
 }
 
-/* اكتمل فعلًا: تُكمل الحلقة وتظهر ✓ لحظة قبل الإغلاق */
-function spProgDone(st, title){
+/* اكتمل فعلًا: تُكمل الحلقة وتظهر ✓ لحظة قبل الإغلاق. ask = عدد بطاقات لم تُطبع: يبقى حتى يختار المعلم، ويعيد true للطباعة */
+function spProgDone(st, title, ask){
   const p = spProg;
-  if(!p || p.st !== st) return Promise.resolve();
+  if(!p || p.st !== st) return Promise.resolve(false);
   p.done = true; p.base = p.cap = 100; p.title = title;
   spProgPaint(p);
-  return new Promise(r => setTimeout(r, SPG_DONE_MS));
+  const el = document.getElementById('spProg');
+  if(!ask || !el) return new Promise(r => setTimeout(() => r(false), SPG_DONE_MS));
+  return new Promise(r => {
+    p.answer = r;
+    const box = document.createElement('div');
+    box.className = 'spg-ask';
+    box.innerHTML = `<button type="button" class="tlx-btn is-navy" id="spgPrint" onclick="spProgAnswer(true)">${phIcon('print')}طباعة البطاقات (${Number(ask)})</button>
+      <button type="button" class="tlx-btn is-ghost" onclick="spProgAnswer(false)">لاحقًا</button>`;
+    const card = el.querySelector('.spg-card');
+    card.setAttribute('role', 'dialog'); card.setAttribute('aria-modal', 'true'); card.setAttribute('aria-label', title); /* زر الرجوع في التطبيق يضغط «لاحقًا» */
+    card.appendChild(box);
+  });
 }
+function spProgAnswer(yes){ const p = spProg; if(p && p.answer) p.answer(!!yes); }
 
 function spProgClose(st){
   if(!spProg || spProg.st !== st) return;
+  if(spProg.answer) spProg.answer(false);
   spProg = null;
   const el = document.getElementById('spProg');
   if(el){ el.hidden = true; el.innerHTML = ''; }
@@ -415,6 +492,7 @@ function spProgTick(p, last){
     p.shown = spgNext(p.shown, p.base, p.cap, p.done ? dt * 2 : dt);
     p.nShown = Math.min(p.n, p.nShown + dt * Math.max(0.03, (p.n - p.nShown) / 250));
     spProgPaint(p);
+    if(p.answer && p.shown > 99.5) return; /* ينتظر اختيار المعلم: لا حركة ولا استهلاك */
     spProgTick(p, now);
   });
 }
@@ -433,39 +511,45 @@ function spProgPaint(p){
   el.querySelectorAll('.spg-steps span').forEach((s, i) => { s.className = p.done || i < p.at ? 'is-ok' : i === p.at ? 'is-on' : ''; });
 }
 
-async function spPublish(){
+async function spPublish(quiet){
   const st = spState;
   if(!st || !st.sectionId || st.busy || st.publishing || st.permBusy) return;
   const own = spProgOpen(st, ['read', 'save']);
+  let print = false;
   try{
     spProgStep(st, 'read');
-    await spPublishNow(st);
+    print = await spPublishNow(st, own && !quiet);
   } finally { if(own) spProgClose(st); }
+  if(print && spState === st && spOpen()) await spPrintCards('issued');
 }
 
-async function spPublishNow(st){
+/* ask: نشر وحده (لا ضمن تجهيز البطاقات الذي يفتح الطباعة بنفسه) — يعرض الطباعة إن بقيت بطاقات لم تُطبع */
+async function spPublishNow(st, ask){
   const n = await spRun('publishing', () => portalPublishSection(st.sectionId, (done, total) => spProgSaved(st, done, total)));
-  if(n === null) return;
-  const shown = n ? spProgDone(st, 'اكتمل النشر') : null;
-  showToast(n ? `نُشرت صفحات ${n} ${n === 1 ? 'طالب' : 'طلاب'} ✓` : 'لا طلاب في الشعبة', 'ok');
-  await Promise.all([spLoad(), shown]);
+  if(n === null) return false;
+  const left = ask ? crmStudentsOfSection(st.sectionId).filter(s => st.issued.has(s.id) && !st.issued.get(s.id).printed).length : 0;
+  const shown = n ? spProgDone(st, 'اكتمل النشر', left) : false;
+  if(!n || !left) showToast(n ? `نُشرت صفحات ${arabicCountPhrase(n, CRM_STUDENT_COUNT_FORMS)} ✓` : 'لا طلاب في الشعبة', 'ok'); /* وإلا فالعدّاد يقولها */
+  return (await Promise.all([spLoad(), shown]))[1] === true;
 }
 
 async function spIssue(ids){
   const st = spState;
   if(!st || !ids.length) return;
-  const out = await spRun('busy', async () => {
+  const out = await spRun('busy', async uid => {
     const { data, error } = await sb.rpc('portal_issue_codes', { p_student_ids: ids });
     if(error) throw error;
+    spCodesKeep(uid, data);
     return data || [];
   });
   if(!out) return;
   out.forEach(r => st.issued.set(r.student_id, { login: r.login_id, code: r.code, exp: r.expires_at }));
   /* صفحة لم تُنشر بعد: تُنشر مع أول رمز ليجد الطالب صفحته عند أول دخول */
   const unpublished = ids.some(id => !st.snaps.has(id));
+  if(out.length === 1) st.openRow = out[0].student_id; /* رمزه وزر واتساب ظاهران */
   await spLoad();
   showToast(`صدر ${out.length} ${out.length === 1 ? 'رمز' : 'رموز'} — اطبعها أو أرسلها الآن`, 'ok');
-  if(unpublished && spState === st) await spPublish();
+  if(unpublished && spState === st) await spPublish(true); /* رمز لطالب: يُرسل أو يُطبع من صفّه، بلا سؤال الطباعة */
 }
 
 function spIssueMissing(){
@@ -495,13 +579,13 @@ async function spCardsAll(kind){
   if(kind === 'unused' && st.confirmAll !== 'unused'){ st.confirmAll = 'unused'; spRender(); return; }
   st.confirmAll = null;
   spProgOpen(st, ['codes', 'read', 'save']);
-  let ready = false;
-  try{ ready = await spCardsIssue(st, kind); }
+  let fresh = null;
+  try{ fresh = await spCardsIssue(st, kind); }
   finally { spProgClose(st); }
-  if(ready && spState === st && spOpen()) await spPrintCards('issued');
+  if(fresh && spState === st && spOpen()) await spPrintCards('issued', fresh);
 }
 
-/* الإصدار ثم النشر إن لزم؛ يعيد true حين تكون بطاقات جديدة جاهزة للطباعة */
+/* الإصدار ثم النشر إن لزم؛ يعيد معرّفات من صدرت رموزهم الآن (بطاقاتهم وحدها تُطبع)، أو null */
 async function spCardsIssue(st, kind){
   const out = await spRun('busy', async uid => {
     const ids = crmStudentsOfSection(st.sectionId).map(s => s.id);
@@ -517,21 +601,22 @@ async function spCardsIssue(st, kind){
     for(const part of chunkArray(need, 100)){
       const { data, error } = await sb.rpc('portal_issue_codes', { p_student_ids: part });
       if(error) throw error;
+      spCodesKeep(uid, data); /* كل دفعة وحدها: فشل التالية لا يُضيعها */
       rows = rows.concat(data || []);
     }
     return { rows, need };
   });
-  if(!out) return false;
+  if(!out) return null;
   out.rows.forEach(r => st.issued.set(r.student_id, { login: r.login_id, code: r.code, exp: r.expires_at }));
-  if(spState !== st || !spOpen()) return false; /* غادر الشاشة أثناء الإصدار: لا نشر ولا طباعة (الرموز تضيع كما نبّهت الشاشة) */
-  if(!out.rows.length){ showToast('لا أحد يحتاج رمزًا الآن', 'ok'); await spLoad(); return false; }
+  if(spState !== st || !spOpen()) return null; /* غادر الشاشة أثناء الإصدار: لا نشر ولا طباعة، والرموز محفوظة على الجهاز */
+  if(!out.rows.length){ showToast('لا أحد يحتاج رمزًا الآن', 'ok'); await spLoad(); return null; }
   const unpublished = out.need.some(id => !st.snaps.has(id));
   await spLoad();
-  if(spState !== st || !spOpen()) return false;
+  if(spState !== st || !spOpen()) return null;
   showToast(`صدر ${out.rows.length} ${out.rows.length === 1 ? 'رمز' : 'رموز'} — تُفتح الطباعة الآن`, 'ok');
   if(unpublished) await spPublish();
   else await spProgDone(st, 'الرموز جاهزة');
-  return true; /* فشل النشر لا يمنع الطباعة: الرموز لا تُستعاد */
+  return out.rows.map(r => r.student_id); /* فشل النشر لا يمنع الطباعة */
 }
 
 async function spIssueOne(studentId){
@@ -617,12 +702,12 @@ function spCardable(st, studentId, mode){
 
 let spCardsSavedTitle = null;
 
-async function spPrintCards(mode){
+async function spPrintCards(mode, only){
   const st = spState;
   const area = document.getElementById('printArea');
   if(mode === true) mode = 'all';
   if(!st || !area || st.printing || !st.sectionId || !['issued', 'active', 'all'].includes(mode)) return;
-  const students = crmStudentsOfSection(st.sectionId).filter(s => spCardable(st, s.id, mode));
+  const students = crmStudentsOfSection(st.sectionId).filter(s => spCardable(st, s.id, mode) && (!Array.isArray(only) || only.includes(s.id)));
   if(!students.length) return;
   st.printing = true;
   try{ await ensureQrLib(); }
@@ -634,7 +719,10 @@ async function spPrintCards(mode){
     const iss = st.issued.get(s.id);
     return iss ? { name: s.full_name, login: iss.login, code: iss.code } : { name: s.full_name, login: st.accounts.get(s.id).login_id };
   }), { subject: gradeReportSubject(prefs), section: crmSectionLabel(st.sectionId), url: portalUrl() });
-  if(mode !== 'active') st.printedN = st.issued.size; /* طُبعت: لا تنبيه «لم تُطبع» بعدها */
+  if(mode !== 'active'){
+    st.printedN = st.issued.size; /* طُبعت: لا تنبيه «لم تُطبع» بعدها */
+    if(currentUser) spCodesPrinted(st, currentUser.id, students.map(s => s.id));
+  }
   printCleanupNow();
   area.innerHTML = html;
   /* عنوان الصفحة أثناء الطباعة = اسم ملف PDF المقترح: «بطاقات-الدخول-<الشعبة>-<التاريخ>» */
@@ -645,4 +733,5 @@ async function spPrintCards(mode){
     area.innerHTML = '';
     if(spCardsSavedTitle !== null){ document.title = spCardsSavedTitle; spCardsSavedTitle = null; }
   });
+  if(spState === st && spOpen()) spRender(); /* «الطباعة» صارت مكتملة في الخطوات */
 }
