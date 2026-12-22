@@ -67,7 +67,7 @@ async function showPortalHub(sectionId, tab, cache){
   if(spProg) spProgClose(spProg.st);
   piState = null;
   spState = { token: spToken, hub: true, sectionId: sid, tab: PH_TABS.some(([k]) => k === tab) ? tab : 'inbox', filter: 'all',
-    accounts: new Map(), snaps: new Map(), issued: new Map(), busy: false, publishing: false, error: false, loaded: false };
+    accounts: new Map(), snaps: new Map(), issued: new Map(), codes: new Map(), busy: false, publishing: false, error: false, loaded: false };
   phShowPane('sp');
   const box = document.getElementById('spBody');
   if(phCacheUse(spState, cache)) spRender();
@@ -82,11 +82,11 @@ function phShowPane(which){
 }
 
 /* الخروج لإدارة الصف بلا إعادة تحميل (بياناتها في الذاكرة) */
-/* رموز ستضيع بالمغادرة: لم تُطبع، ولم يقبلها تخزين الجهاز (spCodesKeep) */
+/* رموز ستضيع بالمغادرة: لم تُطبع، ولم تُحفظ في الحساب ولا على الجهاز */
 function phUnprinted(st){
   if(!st || !st.issued || !st.issued.size || st.issued.size <= (st.printedN || 0)) return false;
-  const kept = currentUser ? spCodesRead(currentUser.id) : {};
-  return [...st.issued.keys()].some(id => !kept[id]);
+  const local = currentUser ? spCodesLocal(currentUser.id) : {};
+  return [...st.issued.keys()].some(id => !st.codes.has(id) && !local[id]);
 }
 
 function phExit(){
@@ -192,7 +192,7 @@ function phCacheAdd(st, uid, ids){
   const list = (old, add, of) => (old || []).filter(x => !now.has(of(x))).concat(add);
   const byAt = (a, b) => String(a.created_at).localeCompare(String(b.created_at));
   const ci = c ? c.interact : {}, cq = c ? c.queue : {};
-  st.cache = { uid, ids: new Set([...(c ? c.ids : []), ...ids]), accounts: map(c && c.accounts, st.accounts), snaps: map(c && c.snaps, st.snaps),
+  st.cache = { uid, ids: new Set([...(c ? c.ids : []), ...ids]), accounts: map(c && c.accounts, st.accounts), snaps: map(c && c.snaps, st.snaps), codes: map(c && c.codes, st.codes),
     interact: Object.assign({}, it, { unread: map(ci.unread, it.unread), agreed: map(ci.agreed, it.agreed), selfWeek: map(ci.selfWeek, it.selfWeek), hwPending: map(ci.hwPending, it.hwPending) }),
     queue: Object.assign({}, q, { threads: list(cq.threads, q.threads, t => t.studentId).sort((a, b) => byAt(b.last, a.last)),
       hwPending: list(cq.hwPending, q.hwPending, f => f.student_id).sort(byAt), hwDone: list(cq.hwDone, q.hwDone, f => f.student_id).sort((a, b) => byAt(b, a)) }) };
@@ -209,6 +209,7 @@ function phCacheUse(st, cache){
   st.interact = Object.assign({}, it, { unread: map(it.unread), agreed: map(it.agreed), selfWeek: map(it.selfWeek), hwPending: map(it.hwPending) });
   st.queue = Object.assign({}, q, { threads: q.threads.filter(t => ids.has(t.studentId)), hwPending: q.hwPending.filter(f => ids.has(f.student_id)), hwDone: q.hwDone.filter(f => ids.has(f.student_id)).slice(0, 20) });
   st.loaded = true;
+  st.codes = map(cache.codes || new Map());
   spCodesApply(st, currentUser.id, [...ids]);
   return true;
 }
@@ -460,7 +461,7 @@ const PH_ICONS = {
 function phIcon(k){ return `<svg viewBox="0 0 24 24" aria-hidden="true">${PH_ICONS[k] || ''}</svg>`; }
 
 /* دالة صرفة: أين وصلت الشعبة، وما الزر الرئيسي الواحد الآن.
-   n: { total, none, unused, active, issued, printed, unpub } — issued: رموز على هذا الجهاز، وprinted منها ما طُبع. */
+   n: { total, none, unused, active, issued, printed, unpub } — issued: رموز محفوظة، وprinted منها ما طُبع. */
 function phSetupPlan(n){
   const at = n.none === n.total ? 0 : (n.unpub ? 1 : (n.active || (n.issued && n.printed === n.issued) ? 3 : 2));
   if(n.none) return { at, main: 'new' };
@@ -497,15 +498,15 @@ function phSetupHtml(st){
       id: 'spPublishBtn', icon: 'publish', b: st.publishing ? 'جارٍ النشر...' : (n.unpub ? 'نشر صفحات الطلاب' : 'نشر آخر الدرجات للطلاب'), go: 'spPublish()', h: n.unpub ? 'لا يرى الطالب شيئًا قبل النشر' : 'تعديل الدرجات لا يصل للطلاب حتى تنشر' },
     print: { t: entered || (n.printed === n.issued ? 'بانتظار دخول الطلاب' : 'جاهزة للطباعة'), p: [pubText, entered ? left : 'لم يدخل أحد بعد'],
       id: 'spPrintBtn', icon: 'print', b: `طباعة بطاقات ${entered ? 'الباقين' : 'الدخول'} (${n.issued})`, go: "spPrintCards('issued')",
-      h: n.unused > n.issued ? `بطاقات ${n.unused - n.issued} غيرهم ليست محفوظة على هذا الجهاز` : 'اطبعها متى شئت، محفوظة على هذا الجهاز وحده' },
-    unused: { t: 'لم يدخل أحد بعد', p: [pubText, 'رموزها ليست محفوظة على هذا الجهاز'],
+      h: n.unused > n.issued ? `بطاقات ${n.unused - n.issued} غيرهم صدرت قبل حفظ الرموز` : 'اطبعها متى شئت، من أي جهاز تدخل منه حسابك' },
+    unused: { t: 'لم يدخل أحد بعد', p: [pubText, 'بطاقاتهم صدرت قبل حفظ الرموز'],
       id: 'spNewBtn', icon: 'key', b: sure ? `تأكيد: تُلغى رموز ${n.unused} وُزّعت` : `رموز جديدة وطباعتها (${n.unused})`, go: "spCardsAll('unused')", warn: sure,
       h: sure ? 'البطاقات التي وزّعتها عليهم لن تعمل بعدها. اضغط مرة ثانية للتأكيد.' : 'بطاقاتهم معهم؟ لا تحتاج شيئًا. الرموز الجديدة تُلغيها.' }
   }[main];
   const row = (icon, title, sub, go, o = {}) => `<button type="button" ${o.id ? `id="${o.id}"` : ''} class="tlx-row${o.bad ? ' is-danger' : ''}" ${o.free ? '' : dis} onclick="${go}"><span class="tlx-ic">${phIcon(icon)}</span><span class="tlx-row-main"><b>${escapeHtml(title)}</b><small>${escapeHtml(sub)}</small></span>${o.pill ? `<span class="tlx-pill ${o.cls || ''}">${escapeHtml(o.pill)}</span>` : ''}<span class="tlx-chev" aria-hidden="true">‹</span></button>`;
   const rows = [];
   if(n.unused && n.active) rows.push(row('users', 'من لم يدخل بعد', 'اعرض أسماءهم', 'phShowUnused()', { pill: String(n.unused), cls: 'is-gold', free: true }));
-  if(n.issued && main !== 'print') rows.push(row('print', `طباعة البطاقات المحفوظة (${n.issued})`, 'رموزهم على هذا الجهاز', "spPrintCards('issued')"));
+  if(n.issued && main !== 'print') rows.push(row('print', `طباعة البطاقات المحفوظة (${n.issued})`, 'بلا رموز جديدة', "spPrintCards('issued')"));
   if(main !== 'publish' && at > 0) rows.push(row('publish', st.publishing ? 'جارٍ النشر...' : 'نشر آخر الدرجات للطلاب', pubText, 'spPublish()', { id: 'spPublishBtn' }));
   const it = st.interact, sec = crmSectionById(st.sectionId);
   const cur = it && it.ready ? piPresetOf(portalResolveFlags(it.perms, { teacherId: currentUser.id, studentId: '', sectionId: st.sectionId, gradeId: sec && sec.grade_level_id })) : '';
@@ -521,7 +522,7 @@ function phSetupHtml(st){
       <ol class="tlx-steps">${['الرموز', 'النشر', 'الطباعة', 'دخول الطلاب'].map((x, i) => `<li class="${i < at ? 'is-ok' : i === at ? 'is-on' : ''}"${i === at ? ' aria-current="step"' : ''}><i aria-hidden="true">${i < at ? '✓' : i + 1}</i>${x}</li>`).join('')}</ol>
       <button type="button" id="${m.id}" class="tlx-btn is-navy is-main${m.warn ? ' is-confirm' : ''}" ${dis} onclick="${m.go}">${phIcon(m.icon)}${escapeHtml(m.b)}</button>
       <p class="tlx-status-h">${escapeHtml(m.h)}</p>
-      ${phUnprinted(st) ? '<p class="tlx-note">تعذّر حفظ الرموز على هذا الجهاز: اطبعها قبل مغادرة الشاشة.</p>' : ''}
+      ${phUnprinted(st) ? '<p class="tlx-note">تعذّر حفظ الرموز في حسابك: اطبعها قبل مغادرة الشاشة.</p>' : ''}
     </section>
     <div class="tlx-box">${rows.join('')}</div>
     ${phSheetHtml(st)}`;

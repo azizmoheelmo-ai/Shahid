@@ -228,10 +228,10 @@ async function portalAutoPublish(){
   }
 }
 
-/* ============ رموز البطاقات على جهاز المعلم (قرار المالك 2026-12-22) ============
-   القاعدة تحفظ الرمز مشفّرًا فلا يُستعاد؛ فيبقى ما صدر من هذا الجهاز عليه وحده لتُطبع البطاقة متى شاء المعلم. لا يُرسل لأي خادم.
-   المفتاح لكل معلم، وفتح حساب آخر أو الخروج يمحوه. ولا يُستعمل رمز إلا إن طابق حساب الطالب الآن: دخل الطالب، أو صدر له
-   رمز أحدث (ولو من جهاز آخر)، أو انتهت مدته ← يُمحى، فلا تُطبع بطاقة لا تعمل. */
+/* ============ رموز البطاقات محفوظة في حساب المعلم (قرار المالك 2026-12-22) ============
+   الجدول student_portal_card_codes: تكتبه دالة الإصدار نفسها، ولا يقرؤه إلا صاحب الحساب، فتُطبع البطاقة من أي جهاز.
+   القاعدة تحذف الرمز متى دخل الطالب أو صدر له أحدث؛ وspCodeState يتحقق هنا أيضًا فلا تُطبع بطاقة لا تعمل.
+   sp_codes_*: ما حفظه 4.14 على الجهاز — يُنقل إلى الحساب مرة ثم يُمحى (spCodesMigrate)، ولا يُكتب فيه شيء بعد الآن. */
 const SP_CODES_KEY = 'sp_codes_';
 const SP_CODE_LIFE_MS = 30 * 864e5; /* مدة الرمز في portal_issue_codes */
 
@@ -243,22 +243,8 @@ function spCodesForget(exceptUid){
     }
   } catch(e){ /* تخزين معطّل: لا شيء محفوظ أصلًا */ }
 }
-function spCodesRead(uid){
+function spCodesLocal(uid){
   try{ const o = JSON.parse(localStorage.getItem(SP_CODES_KEY + uid) || '{}'); return o && typeof o === 'object' ? o : {}; } catch(e){ return {}; }
-}
-function spCodesWrite(uid, all){
-  try{
-    if(Object.keys(all).length) localStorage.setItem(SP_CODES_KEY + uid, JSON.stringify(all));
-    else localStorage.removeItem(SP_CODES_KEY + uid);
-  } catch(e){ /* تعذّر الحفظ: يبقى التنبيه «اطبعها قبل المغادرة» (phUnprinted) */ }
-}
-/* فور عودة الدالة، قبل أي فحص للشاشة: من غادر أثناء الإصدار يجد رموزه */
-function spCodesKeep(uid, rows){
-  if(!currentUser || currentUser.id !== uid) return;
-  spCodesForget(uid);
-  const all = spCodesRead(uid);
-  (rows || []).forEach(r => { if(Date.parse(r.expires_at)) all[r.student_id] = { login: r.login_id, code: r.code, exp: r.expires_at }; });
-  spCodesWrite(uid, all);
 }
 /* دالة صرفة: 'ok' صالح للطباعة · 'drop' لم يعد يعمل · 'wait' لا يُعرض ولا يُمحى (صفحة موقوفة، أو قراءة أقدم من الإصدار) */
 function spCodeState(c, acc, nowMs){
@@ -273,22 +259,35 @@ function spCodeState(c, acc, nowMs){
 /* المحفوظ لطلاب الشاشة ← st.issued، بعد كل قراءة للحسابات */
 function spCodesApply(st, uid, ids){
   spCodesForget(uid);
-  const all = spCodesRead(uid), nowMs = Date.now();
-  let changed = false;
+  const local = spCodesLocal(uid), nowMs = Date.now();
   ids.forEach(id => {
-    const c = Object.prototype.hasOwnProperty.call(all, id) ? all[id] : null;
+    const c = st.codes.get(id) || (Object.prototype.hasOwnProperty.call(local, id) ? local[id] : null) || st.issued.get(id);
     if(!c) return;
-    const s = spCodeState(c, st.accounts.get(id), nowMs);
+    const acc = st.accounts.get(id), s = spCodeState(c, acc, nowMs);
     if(s === 'ok') st.issued.set(id, { login: c.login, code: c.code, exp: c.exp, printed: !!c.printed });
-    else if(s === 'drop'){ delete all[id]; changed = true; st.issued.delete(id); }
-    else if((st.accounts.get(id) || {}).disabled) st.issued.delete(id); /* وغيرها قراءة أقدم: ما صدر الآن يبقى */
+    else if(s === 'drop' || (acc && acc.disabled)) st.issued.delete(id); /* وغيرها قراءة أقدم: ما صدر الآن يبقى */
   });
-  if(changed) spCodesWrite(uid, all);
+}
+/* الخادم يقبل ما يطابق حساب الطالب الآن وحده؛ والفشل يُبقي نسخة الجهاز للمرة القادمة. لا يرمي */
+async function spCodesMigrate(st, uid){
+  if(!currentUser || currentUser.id !== uid) return;
+  const local = spCodesLocal(uid);
+  const rows = Object.keys(local).filter(id => local[id] && local[id].code).map(id => ({ student_id: id, code: String(local[id].code), printed: !!local[id].printed }));
+  try{
+    for(const part of chunkArray(rows, 200)){
+      const { error } = await sb.rpc('portal_keep_codes', { p_codes: part });
+      if(error) return;
+    }
+    localStorage.removeItem(SP_CODES_KEY + uid);
+  } catch(e){ return; }
+  Object.keys(local).forEach(id => { const c = st.issued.get(id); if(c && !st.codes.has(id)) st.codes.set(id, c); });
 }
 function spCodesPrinted(st, uid, ids){
-  const all = spCodesRead(uid);
-  ids.forEach(id => { if(all[id]) all[id].printed = true; const i = st.issued.get(id); if(i) i.printed = true; });
-  spCodesWrite(uid, all);
+  const left = ids.filter(id => st.issued.has(id) && !st.issued.get(id).printed);
+  left.forEach(id => { st.issued.get(id).printed = true; const c = st.codes.get(id); if(c) c.printed = true; });
+  /* علامة «طُبعت» للعرض فقط: فشلها لا يعطّل الطباعة */
+  chunkArray(left, 100).forEach(part => Promise.resolve(sb.from('student_portal_card_codes').update({ printed_at: new Date().toISOString() })
+    .eq('teacher_id', uid).in('student_id', part)).catch(() => {}));
 }
 
 /* ============ الشاشة (app-61) ============ */
@@ -309,17 +308,21 @@ async function spLoad(){
   const seq = st.loadSeq = (st.loadSeq || 0) + 1; /* تحميلان متداخلان: الأحدث وحده يُرسم */
   const ids = phStudents(st).map(s => s.id);
   let error = null;
-  const accounts = new Map(), snaps = new Map();
+  const accounts = new Map(), snaps = new Map(), codes = new Map();
   /* كل الطلبات معًا: كانت واحدًا بعد الآخر (17 طلبًا، نحو 7 ثوانٍ على الجوال — فيديو المالك 2026-12-22) */
   const base = async () => {
     try{
       const res = await Promise.all(chunkArray(ids, 100).flatMap(part => [
         sb.from('student_portal_accounts').select('student_id, login_id, disabled, activated_at, last_login_at, setup_expires_at, locked_until').eq('teacher_id', uid).in('student_id', part),
-        sb.from('student_portal_snapshots').select('student_id, published_at').eq('teacher_id', uid).in('student_id', part)
+        sb.from('student_portal_snapshots').select('student_id, published_at').eq('teacher_id', uid).in('student_id', part),
+        sb.from('student_portal_card_codes').select('student_id, login_id, code, expires_at, printed_at').eq('teacher_id', uid).in('student_id', part)
       ]));
+      /* تعذّر الرموز خطأ كغيره: بدونها يظهر «رموز جديدة» لمن رموزه محفوظة */
       const bad = res.find(r => r.error);
       if(bad) throw bad.error;
-      res.forEach((r, i) => (r.data || []).forEach(x => i % 2 ? snaps.set(x.student_id, x.published_at) : accounts.set(x.student_id, x)));
+      const put = [x => accounts.set(x.student_id, x), x => snaps.set(x.student_id, x.published_at),
+        x => codes.set(x.student_id, { login: x.login_id, code: x.code, exp: x.expires_at, printed: !!x.printed_at })];
+      res.forEach((r, i) => (r.data || []).forEach(put[i % 3]));
     } catch(e){ error = e; }
   };
   /* الإذن والرسائل والحلول (app-60/61): لا يرمي، ويُعلَم غيابه قبل تحديث القاعدة */
@@ -329,7 +332,7 @@ async function spLoad(){
   if(spState !== st || !spOpen() || !currentUser || currentUser.id !== uid || st.loadSeq !== seq) return;
   /* تعذّر التحديث وعلى الشاشة بيانات: تبقى مع التنبيه، فلا يظهر الجميع «لا رمز له» */
   if(!error || !st.loaded){ st.accounts = accounts; st.snaps = snaps; }
-  if(!error) spCodesApply(st, uid, ids);
+  if(!error){ st.codes = codes; spCodesApply(st, uid, ids); if(Object.keys(spCodesLocal(uid)).length) spCodesMigrate(st, uid); }
   st.error = error; st.loaded = true; st.interact = interact; st.queue = queue;
   if(typeof phCacheAdd === 'function') phCacheAdd(st, uid, ids);
   spRender();
@@ -539,7 +542,6 @@ async function spIssue(ids){
   const out = await spRun('busy', async uid => {
     const { data, error } = await sb.rpc('portal_issue_codes', { p_student_ids: ids });
     if(error) throw error;
-    spCodesKeep(uid, data);
     return data || [];
   });
   if(!out) return;
@@ -601,14 +603,13 @@ async function spCardsIssue(st, kind){
     for(const part of chunkArray(need, 100)){
       const { data, error } = await sb.rpc('portal_issue_codes', { p_student_ids: part });
       if(error) throw error;
-      spCodesKeep(uid, data); /* كل دفعة وحدها: فشل التالية لا يُضيعها */
       rows = rows.concat(data || []);
     }
     return { rows, need };
   });
   if(!out) return null;
   out.rows.forEach(r => st.issued.set(r.student_id, { login: r.login_id, code: r.code, exp: r.expires_at }));
-  if(spState !== st || !spOpen()) return null; /* غادر الشاشة أثناء الإصدار: لا نشر ولا طباعة، والرموز محفوظة على الجهاز */
+  if(spState !== st || !spOpen()) return null; /* غادر الشاشة أثناء الإصدار: لا نشر ولا طباعة، والرموز محفوظة في حسابه */
   if(!out.rows.length){ showToast('لا أحد يحتاج رمزًا الآن', 'ok'); await spLoad(); return null; }
   const unpublished = out.need.some(id => !st.snaps.has(id));
   await spLoad();

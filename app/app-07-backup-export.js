@@ -3790,6 +3790,40 @@ revoke all on public.student_portal_accounts from anon, authenticated;
 grant select (id, teacher_id, student_id, login_id, setup_expires_at, disabled, locked_until, activated_at, last_login_at, created_at)
   on public.student_portal_accounts to authenticated;
 
+-- رموز بطاقات الدخول كما صدرت (4.15، قرار المالك 2026-12-22): ليطبعها المعلم من أي جهاز يدخل منه حسابه.
+-- - لا سياسة مسؤول ولا نسخة احتياطية: صاحب الحساب وحده. ولا يكتب فيه المعلم مباشرة (الإصدار بالدالة)، إلا «طُبعت».
+-- - يُحذف رمز الطالب آليًا حين يدخل أو يصدر له رمز أحدث (التريجر)، والمنتهي لا يُقرأ ويُحذف مع أي إصدار.
+create table if not exists public.student_portal_card_codes (
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  student_id uuid not null,
+  login_id text not null,
+  code text not null check (code ~ '^[0-9]{6}$'),
+  expires_at timestamptz not null,
+  printed_at timestamptz,
+  primary key (teacher_id, student_id),
+  foreign key (teacher_id, student_id) references public.student_portal_accounts(teacher_id, student_id) on update cascade on delete cascade
+);
+create index if not exists student_portal_card_codes_expires_idx on public.student_portal_card_codes(expires_at);
+alter table public.student_portal_card_codes enable row level security;
+drop policy if exists "card codes: owner read" on public.student_portal_card_codes;
+create policy "card codes: owner read" on public.student_portal_card_codes for select using (auth.uid() = teacher_id and expires_at > now());
+drop policy if exists "card codes: owner printed" on public.student_portal_card_codes;
+create policy "card codes: owner printed" on public.student_portal_card_codes for update using (auth.uid() = teacher_id) with check (auth.uid() = teacher_id);
+revoke all on public.student_portal_card_codes from anon, authenticated;
+grant select on public.student_portal_card_codes to authenticated;
+grant update (printed_at) on public.student_portal_card_codes to authenticated;
+
+create or replace function public.portal_card_code_stale() returns trigger
+language plpgsql security definer set search_path = '' as $b$
+begin
+  delete from public.student_portal_card_codes c where c.teacher_id = new.teacher_id and c.student_id = new.student_id;
+  return null;
+end $b$;
+revoke execute on function public.portal_card_code_stale() from public, anon, authenticated;
+drop trigger if exists trg_portal_card_code_stale on public.student_portal_accounts;
+create trigger trg_portal_card_code_stale after update of setup_hash on public.student_portal_accounts
+  for each row when (old.setup_hash is distinct from new.setup_hash) execute function public.portal_card_code_stale();
+
 create table if not exists public.student_portal_snapshots (
   id uuid primary key default gen_random_uuid(),
   teacher_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
@@ -3842,7 +3876,7 @@ begin
 end $b$;
 revoke execute on function public.portal_new_code() from public, anon, authenticated;
 
--- المعلم: يصدر رمز أول مرة لطلابه (ينشئ الحساب إن لم يوجد). يُرجع الرمز مرة واحدة فقط (لا يُخزَّن إلا مشفّرًا).
+-- المعلم: يصدر رمز أول مرة لطلابه (ينشئ الحساب إن لم يوجد). التحقق بالتشفير وحده، والنص لبطاقات صاحب الحساب (student_portal_card_codes).
 -- الإصدار يُبطل كلمة المرور السابقة وكل جلسات الطالب ويفتح القفل ويعيد تفعيل الصفحة.
 create or replace function public.portal_issue_codes(p_student_ids uuid[])
 returns table (student_id uuid, login_id text, code text, expires_at timestamptz)
@@ -3852,6 +3886,7 @@ begin
   if v_uid is null then raise exception 'not authenticated'; end if;
   if public.am_disabled() then raise exception 'forbidden'; end if;
   if p_student_ids is null or cardinality(p_student_ids) = 0 or cardinality(p_student_ids) > 200 then raise exception 'bad list'; end if;
+  delete from public.student_portal_card_codes c where c.expires_at <= now();
   foreach v_sid in array (select array_agg(distinct x) from unnest(p_student_ids) x) loop
     if not exists (select 1 from public.classroom_students s where s.id = v_sid and s.teacher_id = v_uid) then continue; end if;
     v_code := public.portal_new_code();
@@ -3870,12 +3905,36 @@ begin
         if v_try >= 5 then raise; end if;
       end;
     end loop;
+    insert into public.student_portal_card_codes (teacher_id, student_id, login_id, code, expires_at)
+      values (v_uid, v_sid, v_login, v_code, v_exp); -- القديم حذفه التريجر
     student_id := v_sid; login_id := v_login; code := v_code; expires_at := v_exp;
     return next;
   end loop;
 end $b$;
 revoke execute on function public.portal_issue_codes(uuid[]) from public, anon;
 grant execute on function public.portal_issue_codes(uuid[]) to authenticated;
+
+-- المعلم: ينقل إلى حسابه رموزًا حفظها 4.14 على جهازه. لا يُقبل إلا رمز يطابق حساب الطالب الآن (صالح ولم يُستعمل).
+create or replace function public.portal_keep_codes(p_codes jsonb)
+returns integer language plpgsql volatile security definer set search_path = '' as $b$
+declare v_uid uuid := auth.uid(); r record; a public.student_portal_accounts; v_n integer := 0;
+begin
+  if v_uid is null then raise exception 'not authenticated'; end if;
+  if public.am_disabled() then raise exception 'forbidden'; end if;
+  if p_codes is null or jsonb_typeof(p_codes) <> 'array' or jsonb_array_length(p_codes) > 200 then raise exception 'bad list'; end if;
+  for r in select x.student_id, x.code, x.printed from jsonb_to_recordset(p_codes) as x(student_id text, code text, printed boolean) loop
+    if r.code is null or r.code !~ '^[0-9]{6}$' then continue; end if;
+    select * into a from public.student_portal_accounts t where t.teacher_id = v_uid and t.student_id::text = r.student_id for update;
+    if a.id is null or a.setup_hash is null or a.setup_expires_at <= now() or extensions.crypt(r.code, a.setup_hash) <> a.setup_hash then continue; end if;
+    insert into public.student_portal_card_codes (teacher_id, student_id, login_id, code, expires_at, printed_at)
+      values (v_uid, a.student_id, a.login_id, r.code, a.setup_expires_at, case when r.printed then now() end)
+      on conflict (teacher_id, student_id) do nothing;
+    v_n := v_n + 1;
+  end loop;
+  return v_n;
+end $b$;
+revoke execute on function public.portal_keep_codes(jsonb) from public, anon;
+grant execute on function public.portal_keep_codes(jsonb) to authenticated;
 
 -- المعلم: يوقف صفحة طلاب أو يعيدها (الإيقاف يُخرج الطالب فورًا: كل طلب يفحص الحالة)
 create or replace function public.portal_set_disabled(p_student_ids uuid[], p_disabled boolean)
@@ -4554,7 +4613,7 @@ begin
     'survey_responses', 'tasks', 'user_app_settings', 'grade_history', 'classroom_improvements', 'classroom_improvement_scores',
     'classroom_grade_extra', 'classroom_grade_extra_moves', 'student_portal_accounts', 'student_portal_snapshots',
     'student_portal_permissions', 'student_portal_messages', 'student_portal_message_tombstones',
-    'student_portal_self_assessments', 'student_portal_homework_files', 'student_portal_homework_orphans'
+    'student_portal_self_assessments', 'student_portal_homework_files', 'student_portal_homework_orphans', 'student_portal_card_codes'
   ] loop
     if to_regclass(format('public.%I', v_t)) is null then continue; end if;
     execute format('drop policy if exists %I on public.%I', 'block_disabled_accounts', v_t);

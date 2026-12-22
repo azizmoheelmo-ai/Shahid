@@ -21,13 +21,14 @@ async function boot(page, o = {}){
     sb.from = t => { let up = null; const q = {};
       ['select', 'order', 'limit', 'range', 'eq', 'in', 'is', 'lt', 'gt', 'gte', 'not', 'neq'].forEach(m => { q[m] = () => q; });
       q.upsert = r => { up = r; return q; };
+      q.update = () => q;
       q.then = (a, b) => wait(up ? (o.saveMs || 500) : 60).then(() => {
         if(up && o.failSave) return { data: null, error: { message: 'x' } };
         if(up){ window.__saved += up.length; up.forEach(r => db[t].push({ student_id: r.student_id, published_at: '2026-12-22T10:00:00Z' })); }
         return { data: (db[t] || []).slice(), error: null, count: 0 };
       }).then(a, b);
       return q; };
-    sb.rpc = async (name, args) => { await wait(400); return { data: name === 'portal_issue_codes' ? args.p_student_ids.map((id, i) => ({ student_id: id, login_id: 'K7Q2X9M' + (i % 9), code: '123456', expires_at: '2027-01-21T00:00:00Z' })) : [], error: null }; };
+    sb.rpc = async (name, args) => { await wait(400); return { data: name === 'portal_issue_codes' ? args.p_student_ids.map((id, i) => ({ student_id: id, login_id: 'K7Q2X9M' + (i % 9), code: '123456', expires_at: new Date(Date.now() + 30 * 864e5).toISOString() })) : [], error: null }; };
     crmGradeLevels = [{ id: 'L', name: 'الثاني الثانوي' }]; crmSections = [{ id: 'S', name: '6', grade_level_id: 'L' }];
     crmStudents = Array.from({ length: 32 }, (_, i) => ({ id: 's' + i, full_name: 'طالب ' + i, section_id: 'S' }));
     crmIncidentTypes = [{ id: 'T', problem_name: 'x' }];
@@ -98,8 +99,9 @@ test('نشر وحده وبطاقات لم تُطبع: يبقى العدّاد ب
   await boot(page);
   await page.evaluate(async () => {
     const exp = new Date(Date.now() + 29 * 864e5).toISOString();
-    spCodesKeep('u1', crmStudents.map(s => ({ student_id: s.id, login_id: 'L' + s.id, code: '123456', expires_at: exp })));
-    const from = sb.from; sb.from = t => { const q = from(t); if(t !== 'student_portal_accounts') return q;
+    const codes = crmStudents.map(s => ({ student_id: s.id, login_id: 'L' + s.id, code: '123456', expires_at: exp }));
+    const from = sb.from; sb.from = t => { const q = from(t); if(t === 'student_portal_card_codes'){ q.update = () => q; q.then = (a, b) => Promise.resolve({ data: codes, error: null }).then(a, b); return q; }
+      if(t !== 'student_portal_accounts') return q;
       q.then = (a, b) => Promise.resolve({ data: crmStudents.map(s => ({ student_id: s.id, login_id: 'L' + s.id, setup_expires_at: exp })), error: null }).then(a, b); return q; };
     await showPortalHub('S', 'setup');
   });

@@ -355,7 +355,7 @@ test('الرموز الجديدة لا تضيع: المحادثة تُفتح د�
   const app = loadApp({ supabaseClient: msgClient(log), currentUser: { id: 'u1' } });
   setup(app);
   await runInAppContext(app, `openStudentPortal('${SEC}')`);
-  runInAppContext(app, `spState.issued.set('${ST1}', { login: 'K7Q2X9M4', code: '123456' }); spState.accounts.set('${ST1}', { student_id: '${ST1}', login_id: 'K7Q2X9M4' }); phSetTab('students'); spToggleRow('${ST1}');`);
+  runInAppContext(app, `spState.issued.set('${ST1}', { login: 'K7Q2X9M4', code: '123456', exp: '2099-01-01T00:00:00Z' }); spState.accounts.set('${ST1}', { student_id: '${ST1}', login_id: 'K7Q2X9M4' }); phSetTab('students'); spToggleRow('${ST1}');`);
   const html = runInAppContext(app, `document.getElementById('spBody').innerHTML`);
   assert.match(html, new RegExp(`class="tlx-btn is-navy sp-main sp-chat"\\s+onclick="phOpenThread\\('${ST1}'\\)"`), 'المحادثة متاحة مع وجود رموز');
   await runInAppContext(app, `phOpenThread('${ST1}')`);
