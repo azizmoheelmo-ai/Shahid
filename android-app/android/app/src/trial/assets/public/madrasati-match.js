@@ -67,5 +67,7 @@
     out.rows = rows.filter(function(r){ return !usedR[r.id]; });
     return out;
   }
-  window.__shMatch = {norm: norm, level: level, stamp: stamp, linkedTo: linkedTo, pair: pair};
+  /* ترتيب الحصص للقراءة: diff = اليوم − يوم الحصة. أمس، ثم اليوم، ثم الأقدم، ثم القادمة */
+  function dayRank(diff){ return diff > 0 ? diff : diff === 0 ? 1.5 : 10 - diff; }
+  window.__shMatch = {dayRank: dayRank, norm: norm, level: level, stamp: stamp, linkedTo: linkedTo, pair: pair};
 })();

@@ -195,5 +195,9 @@ test('مقارنة قائمة مدرستي بشاهد: جديد، فصل آخر�
   const q = plan({ ...base, students: [st('s3', 'هادي ناصر وهمي', 'B')], links: { s3: 'M20|x' }, rosters: { B: { rows: [row('M20', 'هادي ناصر علي وهمي')] } }, rows: [row('M3', 'هادي ناصر فواز وهمي')] });
   assert.deepStrictEqual(names([q.news.map(r => r.id), q.ask.length]), [['M3'], 0]);
   assert.deepStrictEqual(names(pickSlot([{ weekday: 0, period: 2 }, { weekday: 1, period: 4 }, { weekday: 2, period: 5 }, { weekday: 4, period: 1 }], '2026-12-22')), { dateIso: '2026-12-21', period: 4 });
+  assert.deepStrictEqual(names(pickSlot([{ weekday: 0, period: 5 }, { weekday: 2, period: 4 }], '2026-12-22')), { dateIso: '2026-12-22', period: 4 }, 'حصة اليوم قبل حصة قديمة');
+  /* قائمة بلا معرّفات */
+  const n = plan({ ...base, students: [st('s1', 'سالم علي الوهمي')], rows: [row('n:سالم علي الوهمي', 'سالم علي الوهمي'), row('n:x', 'نواف جديد تماما')] });
+  assert.deepStrictEqual(names([n.linked.length, n.sure.length, n.news.length]), [1, 0, 1]);
   assert.deepStrictEqual(names(pickSlot([], '2026-12-22')), { dateIso: '2026-12-22', period: null });
 });

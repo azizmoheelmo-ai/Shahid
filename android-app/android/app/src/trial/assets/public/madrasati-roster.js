@@ -27,6 +27,8 @@
     window.handleLogout = function(){ forget(); return out0.apply(this, arguments); };
   }
 
+  function noId(r){ return r.id.indexOf('n:') === 0; }   // المعرّف المؤقت فيه الاسم: لا يُحفظ في الربط
+
   // ---- المقارنة (دالة صرفة) --------------------------------------------------------------------------
   /* o: {sectionId, rows, students (النشطون كلهم), archived, links, rosters, sectionIds}
      sure/near: طلاب الفصل ومقابلهم في مدرستي. news: لا أثر لهم في شاهد. ask: لهم أثر فيُسأل عنهم.
@@ -41,6 +43,8 @@
       var r = o.rosters[s.sectionId]; if(!r) return true;
       return !r.rows.some(function(x){ return !ids[x.id] && (linkId(s) === x.id || M.norm(x.name) === M.norm(s.name)); });
     });
+    // قائمة بلا معرّفات (صفحة «إرسال للموافقة»): الاسم المطابق تمامًا لا يحتاج شيئًا
+    p.fresh = p.fresh.filter(function(x){ if(!noId(x.r) || x.s.name !== x.r.name) return true; p.linked.push(x); return false; });
     var pool = p.open.concat(elsewhere, o.archived.map(function(s){ return mk(s, 'restore'); }));
     var news = [], ask = [];
     p.rows.forEach(function(r){
@@ -58,12 +62,11 @@
   }
 
   // ---- فتح مدرستي ------------------------------------------------------------------------------------
-  /* حصة من جدول الفصل في هذا الأسبوع: الأقرب قبل اليوم، ثم اليوم، ثم القادمة */
+  /* حصة من جدول الفصل في هذا الأسبوع، بترتيب dayRank */
   function pickSlot(slots, todayIso){
-    var l = slots.map(function(s){ return {dateIso: addDaysIso(todayIso, s.weekday - weekdayOfIso(todayIso)), period: s.period}; });
-    var past = l.filter(function(x){ return x.dateIso < todayIso; }).sort(function(a, b){ return b.dateIso.localeCompare(a.dateIso); });
-    var next = l.filter(function(x){ return x.dateIso >= todayIso; }).sort(function(a, b){ return a.dateIso.localeCompare(b.dateIso); });
-    return past[0] || next[0] || {dateIso: todayIso, period: null};
+    var l = slots.map(function(s){ return {dateIso: addDaysIso(todayIso, s.weekday - weekdayOfIso(todayIso)), period: s.period, k: M.dayRank(weekdayOfIso(todayIso) - s.weekday)}; });
+    l.sort(function(a, b){ return a.k - b.k; });
+    return l[0] ? {dateIso: l[0].dateIso, period: l[0].period} : {dateIso: todayIso, period: null};
   }
   async function openFor(sectionId, b){
     var sec = crmSectionById(sectionId), g = sec && crmGradeLevels.find(function(x){ return x.id === sec.grade_level_id; });
@@ -96,7 +99,7 @@
     try{ got = JSON.parse((await native('madrasatiRoster')).roster || 'null'); }catch(e){}
     if(!got || !Array.isArray(got.rows) || !crmSectionById(got.sectionId)) return;
     var seen = {}, rows = got.rows.filter(function(r){
-      return r && typeof r.id === 'string' && r.id && r.id.length <= 64 && typeof r.name === 'string' && r.name.trim() && r.name.length <= 120 && !seen[r.id] && (seen[r.id] = 1);
+      return r && typeof r.id === 'string' && r.id && r.id.length <= 130 && typeof r.name === 'string' && r.name.trim() && r.name.length <= 120 && !seen[r.id] && (seen[r.id] = 1);
     });
     if(!rows.length || rows.length > 200) return;
     save(got.sectionId, rows);
@@ -217,7 +220,7 @@
     };
     var adopt = async function(s, r){
       if(!r || (s.name !== r.name && !(await put(s.id, {full_name: r.name}, s.name)))) return !r;
-      links[s.id] = M.stamp({name: r.name}, {id: r.id, key: M.norm(r.name)}); return true;
+      if(r && !noId(r)) links[s.id] = M.stamp({name: r.name}, {id: r.id, key: M.norm(r.name)}); return true;
     };
     var each = async function(list, kind, name, fn){
       for(var i = 0; i < list.length; i++){ var ok = false; try{ ok = await fn(list[i]); }catch(e){} if(ok) res[kind]++; else res.failed.push(name(list[i])); }
@@ -248,7 +251,7 @@
         res.add = add.length;
         add.forEach(function(r){
           var m = (ins.data || []).filter(function(x){ return x.full_name === r.name; });
-          if(m.length === 1) links[m[0].id] = M.stamp({name: r.name}, {id: r.id, key: M.norm(r.name)});
+          if(m.length === 1 && !noId(r)) links[m[0].id] = M.stamp({name: r.name}, {id: r.id, key: M.norm(r.name)});
         });
       }
     }

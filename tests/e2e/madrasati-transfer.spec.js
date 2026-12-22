@@ -246,3 +246,27 @@ test('النقل العادي: يعيد قائمة الفصل أيضًا، وي�
   await expect(page.locator('#flags')).toContainText('تحديث الطلاب من مدرستي');
   expect((await state(page)).roster).toMatchObject({ sectionId: 'A', open: false });
 });
+
+/* فيديو المالك 2026-12-22 (ثاني 7): حصة قبل يومين، والكشف بلا النموذج المعروف، وزره «إرسال للموافقة» */
+const APPROVAL = (names = NAMES) => head() + `<button type="button" onclick="window.__open=(window.__open||0)+1;document.getElementById('late').hidden=false">الحضور والتحفيز</button>
+  <div id="late" hidden><table><tr><th>اسم الطالب</th><th>حالة الحضور</th></tr>${names.map(n => `<tr><td>${n}</td><td><label>حاضر</label></td></tr>`).join('')}</table>
+  <button type="button" onclick="window.__sent=1">إرسال للموافقة</button></div>`;
+test('صفحة «إرسال للموافقة»: تُقرأ القائمة منها، ولا يُضغط الإرسال', async ({ page }) => {
+  await open(page, { '/Lessons/1': APPROVAL() });
+  await run(page, RJ()); await phase(page, 'roster');
+  expect((await state(page)).roster.rows.map(r => r.name)).toEqual(NAMES);
+  expect((await state(page)).roster.rows.every(r => r.id.startsWith('n:'))).toBe(true);
+  expect(await page.evaluate(() => [window.__open, window.__sent])).toEqual([1, undefined]);
+});
+test('صفحة «إرسال للموافقة»: صف غير مفهوم = لا قراءة ناقصة، ونقل الحضور يتوقف برسالة واضحة', async ({ page }) => {
+  await open(page, { '/Lessons/1': APPROVAL(['سامي وهمي', '12', 'رامي وهمي']), '/Lessons/2': APPROVAL() });
+  await run(page, RJ()); await page.waitForTimeout(2500); expect((await state(page)).roster).toBeUndefined();
+  await page.goto(O + '/Lessons/2'); await run(page, job()); await phase(page, 'stopped');
+  expect((await state(page)).msg).toContain('إرسال للموافقة'); expect(await page.evaluate(() => window.__sent)).toBeUndefined();
+});
+test('قراءة القائمة: بلا حصة في جدول شاهد يفتح الأقرب إلى اليوم لا أول خانة', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-22T09:00:00Z'));
+  const cell = (n, t) => `<td><a href="/Lessons/${n}">${t}</a></td>`;
+  await open(page, { '/Table': `<table><tr><th>اليوم</th><th>1</th></tr><tr><td>الأحد</td>${cell(5, 'project ثاني 1')}</tr><tr><td>الثلاثاء</td>${cell(6, 'project ثاني 1')}</tr><tr><td>الخميس</td>${cell(7, 'project ثاني 1')}</tr></table>`, '/Lessons/6': head() }, '/Table');
+  await run(page, RJ({ period: null })); await page.waitForURL('**/Lessons/6');
+});

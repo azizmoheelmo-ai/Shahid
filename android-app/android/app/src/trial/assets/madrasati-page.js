@@ -234,7 +234,7 @@
     }catch(e){ return v || {timetable: 1, school: 1, cell: 1, attend: 1}; }
   }
   function press(e){
-    if(!e || /حفظ|save|submit/i.test(norm(e.textContent) + ' ' + (e.id || '') + ' ' + (e.type === 'submit' && e.form ? 'submit' : ''))) return false;
+    if(!e || /حفظ|ارسال|موافق|save|submit/i.test(norm(e.textContent) + ' ' + (e.id || '') + ' ' + (e.type === 'submit' && e.form ? 'submit' : ''))) return false;
     e.click(); return true;
   }
   function byText(text, skip){
@@ -248,6 +248,12 @@
     var c = job.period ? timetableCell() : null, anyClass = new RegExp('(?:' + GORD.join('|') + ')[^\\d]{0,20}\\d');
     if(c && c.el){ var t = norm((c.el.closest('td, th') || c.el).innerText); if(!anyClass.test(t) || classOk(t)) return c; }
     var tds = arr(document.querySelectorAll('table td')).filter(function(td){ var x = norm(td.innerText); return x && x.length <= 200 && !td.closest(FORM) && visible(td) && classOk(x); });
+    // الأقرب إلى اليوم أولًا: الحصص الأقدم تعرضها مدرستي بصفحة «إرسال للموافقة» (فيديو المالك 2026-12-22)
+    var today = new Date().getDay(), far = function(td){
+      var h = td.parentElement.cells[0], w = h ? norm(h.innerText).split(/[^\u0621-\u064A]+/).map(function(x){ return DAYS.indexOf(x); }).filter(function(x){ return x >= 0; })[0] : undefined;
+      return w === undefined ? 20 : M.dayRank(today - w);
+    };
+    tds = tds.map(function(td, n){ return {td: td, k: far(td), n: n}; }).sort(function(a, b){ return a.k - b.k || a.n - b.n; }).map(function(x){ return x.td; });
     for(var i = 0; i < tds.length; i++){
       var k = arr(tds[i].querySelectorAll('a, button, [role="button"], [onclick]')).filter(visible);
       k = k.filter(function(e){ return !k.some(function(o){ return o !== e && o.contains(e); }); });
@@ -286,6 +292,29 @@
     if(Date.now() - clickedAt > 6000) banner(ask);
   }
   var lastCount = -1;
+  /* صفحة حضور بشكل آخر («إرسال للموافقة»): تُقرأ منها القائمة فقط، ولا يُعبّأ فيها شيء. جدول عنوانه «اسم الطالب» و«حالة الحضور».
+     بلا معرّف مدرستي: معرّف مؤقت يبدأ بـn: ولا يُحفظ به ربط. أي صف غير مفهوم = لا قراءة */
+  function otherTable(){
+    var out = null;
+    arr(document.querySelectorAll('table')).some(function(tb){
+      if(!visible(tb) || tb.rows.length < 2) return false;
+      var head = arr(tb.rows[0].cells).map(function(c){ return norm(c.innerText); }), col = head.indexOf('اسم الطالب');
+      if(col < 0 || !head.some(function(h){ return h.indexOf('حاله الحضور') === 0; })) return false;
+      var seen = {}, rows = arr(tb.rows).slice(1).filter(visible).map(function(tr){
+        var c = tr.cells[col], name = (tr.getAttribute('data-student-name') || (c ? c.innerText : '')).replace(/\s+/g, ' ').trim(), id = tr.getAttribute('data-student-id') || 'n:' + norm(name);
+        if(!/^[\u0600-\u06FF][\u0600-\u06FF .\-–()]+ [\u0600-\u06FF .\-–()]+$/.test(name) || name.length > 120 || seen[id]) return null;
+        seen[id] = 1; return {id: id, name: name};
+      });
+      if(rows.length && rows.every(Boolean)) out = rows;
+      return true;
+    });
+    return out;
+  }
+  function gotRoster(rows){
+    if(rows.length !== lastCount){ lastCount = rows.length; return; }   // ثبت العدد: اكتمل تحميل القائمة
+    clearInterval(timer); timer = null; giveRoster(rows, true); set('roster', '');
+    banner('✓ قرأت ' + rows.length + ' طالبًا. أرجع إلى شاهد…');
+  }
   /* قائمة الفصل كما في مدرستي (المعرّف والاسم)، تعود إلى شاهد على الجوال نفسه */
   function giveRoster(rows, open){
     if(job.sectionId) st.roster = {sectionId: job.sectionId, open: open, rows: rows.map(function(r){ return {id: r.id, name: r.name.replace(/\s+/g, ' ').trim()}; })};
@@ -297,11 +326,7 @@
       if(t.broken) return stop('تغيّرت صفحة الحضور في مدرستي ولا أستطيع التعبئة بأمان. انسخ التقرير وأرسله للمطوّر.');
       var proof = lessonProof();
       if(!proof){ proofSince = proofSince || Date.now(); if(Date.now() - proofSince > 6000) stop('هل هذه ' + lessonName() + '؟ لم أتأكد من: ' + why + '.'); return; }
-      if(job.mode === 'roster'){
-        if(t.rows.length !== lastCount){ lastCount = t.rows.length; return; }   // ثبت العدد: اكتمل تحميل القائمة
-        clearInterval(timer); timer = null; giveRoster(t.rows, true); set('roster', '');
-        return banner('✓ قرأت ' + t.rows.length + ' طالبًا. أرجع إلى شاهد…');
-      }
+      if(job.mode === 'roster') return gotRoster(t.rows);
       clearInterval(timer); timer = null;
       if(job.targets && oldMatches(t.rows, job.targets)) return saved();
       return review(t.rows, proof);
@@ -311,6 +336,11 @@
     if(manage && at.length){
       if(!lessonProof()){ proofSince = proofSince || Date.now(); if(Date.now() - proofSince > 8000) stop('هل هذه ' + lessonName() + '؟ لم أتأكد من: ' + why + '.'); return; }
       proofSince = 0;
+      if(byText('إرسال للموافقة').length){
+        var list = job.mode === 'roster' ? otherTable() : null;
+        if(list) return gotRoster(list);
+        if(job.mode !== 'roster' && Date.now() - clickedAt > 3000) return stop('مدرستي تعرض لهذه الحصة «إرسال للموافقة» بدل «حفظ»، والنقل لا يدعمها بعد. سجّلها في مدرستي بنفسك.');
+      }
       return auto('attend', at.length === 1 ? at[0] : null, 'الحصة مطابقة ✓ أفتح الحضور…', 'الحصة مطابقة ✓ اضغط «الحضور والتحفيز»');
     }
     if(cell) return auto('cell', cell.el, 'أفتح الحصة…', 'اضغط في الجدول: ' + lessonName());
