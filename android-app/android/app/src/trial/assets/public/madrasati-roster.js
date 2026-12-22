@@ -50,12 +50,14 @@
     p.rows.forEach(function(r){
       var c = pool.map(function(s){ return {s: s, lv: linkId(s) === r.id ? 4 : M.level(s.name, r.name)}; }).filter(function(x){ return x.lv > 0; })
         .sort(function(a, b){ return b.lv - a.lv; }).map(function(x){ return x.s; });
+      // «محمد آدم عبدالعظيم» في شاهد و«محمدادهم … عبدالعظيم» في مدرستي: طالب ناقص يشبهه، فلا يُضاف جديدًا بلا جواب (المالك 2026-12-22)
+      if(!c.length) c = p.open.filter(function(s){ return M.related(s.name, r.name); });
       if(c.length) ask.push({r: r, cands: c}); else news.push(r);
     });
     var others = o.sectionIds.filter(function(id){ return id !== o.sectionId; });
     var missing = p.open.map(function(s){
       var f = others.filter(function(id){ return o.rosters[id] && o.rosters[id].rows.some(function(x){ return linkId(s) === x.id || M.level(s.name, x.name) >= 2; }); });
-      return {s: s, foundIn: f};
+      return {s: s, foundIn: f, asked: ask.some(function(a){ return a.cands.some(function(c){ return c.kind === 'same' && c.id === s.id; }); })};
     });
     return {total: rows.length, here: here.length, linked: p.linked, sure: p.fresh.filter(function(x){ return x.level > 1; }), near: p.fresh.filter(function(x){ return x.level === 1; }),
       news: news, ask: ask, missing: missing, unread: others.filter(function(id){ return !o.rosters[id]; })};
@@ -137,6 +139,12 @@
     var renames = p.linked.filter(function(x){ return x.s.name !== x.r.name; }).map(function(x){ return {s: x.s, r: x.r}; });
     root.appendChild(el('p', 'في مدرستي ' + p.total + '، وفي شاهد ' + p.here + '. لن يتغيّر شيء حتى تضغط «نفّذ».', 'font-size:12.5px;color:var(--ui-body);margin:0 0 8px;line-height:1.8;'));
     if(p.here >= 6 && p.total < p.here / 2){ var w = el('p', 'قائمة مدرستي أقصر بكثير من قائمة شاهد. تأكد أنها الفصل الصحيح وأنها ظهرت كاملة قبل أي أرشفة أو نقل.'); w.className = 'tlx-note'; root.appendChild(w); }
+    sec('هل هو نفس الطالب؟', 'في مدرستي في هذا الفصل، ويشبهه اسم في شاهد. لا يُضاف ولا يتغيّر حتى تختار.', p.ask.map(function(a){
+      return choose(asks, a, a.r.name, 'اختر من هو في شاهد:', a.cands.map(function(s){
+        return [s.kind + ':' + s.id, s.kind === 'same' ? 'هو نفسه: ' + s.name + ' (في هذا الفصل)'
+          : s.kind === 'move' ? 'هو نفسه: ' + s.name + '، انقله من ' + (s.sectionId ? crmSectionLabel(s.sectionId) : 'بلا شعبة') : 'هو نفسه: ' + s.name + '، أعده من الأرشيف'];
+      }).concat([['new', 'طالب آخر، أضفه جديدًا']]));
+    }), 'mdrAsk');
     sec('عندك في شاهد وليسوا في مدرستي', 'راجعهم: قد يكون الطالب في فصل آخر أو ترك المدرسة.', p.missing.map(function(m){
       var opts = [];
       m.foundIn.forEach(function(id){ opts.push(['move:' + id, 'انقله إلى ' + crmSectionLabel(id) + ' (موجود هناك في مدرستي)']); });
@@ -145,14 +153,9 @@
       opts.push(['archive', 'أرشفه: نُقل خارج المدرسة (سجله محفوظ)']);
       var where = m.foundIn.length ? 'وجدته في مدرستي في: ' + m.foundIn.map(crmSectionLabel).join('، ')
         : p.unread.length ? 'لم أجده. وما قرأت بعد من مدرستي: ' + p.unread.map(crmSectionLabel).join('، ') : 'لم أجده في أي فصل من فصولك في مدرستي.';
+      if(m.asked) where = 'قد يكون أحد الأسماء في «هل هو نفس الطالب؟» فوق. أجب هناك أولًا. ' + where;
       return choose(misses, m, m.s.name, where, opts);
     }), 'mdrMissing');
-    sec('هل هو نفس الطالب؟', 'في مدرستي في هذا الفصل، ووجدت في شاهد اسمًا مثله.', p.ask.map(function(a){
-      return choose(asks, a, a.r.name, 'اختر من هو في شاهد:', a.cands.map(function(s){
-        return [s.kind + ':' + s.id, s.kind === 'same' ? 'هو نفسه: ' + s.name + ' (في هذا الفصل)'
-          : s.kind === 'move' ? 'هو نفسه: ' + s.name + '، انقله من ' + (s.sectionId ? crmSectionLabel(s.sectionId) : 'بلا شعبة') : 'هو نفسه: ' + s.name + '، أعده من الأرشيف'];
-      }).concat([['new', 'طالب آخر، أضفه جديدًا']]));
-    }), 'mdrAsk');
     sec('إملاء مختلف', 'ضع علامة إن كان الطالب نفسه.', p.near.map(function(x){ return tick({t: 'same', s: x.s, r: x.r}, false, x.r.name, 'في شاهد: ' + x.s.name); }), 'mdrNear');
     sec('طلاب جدد يُضافون', 'أزل العلامة عمّن لا تريده.', p.news.map(function(r){ return tick({t: 'new', r: r}, true, r.name); }), 'mdrNew');
     sec('أسماء تصير كما في مدرستي', '', renames.concat(p.sure).map(function(x){ return tick({t: 'same', s: x.s, r: x.r}, true, x.r.name, x.s.name === x.r.name ? 'مطابق' : 'في شاهد: ' + x.s.name); }), 'mdrNames');

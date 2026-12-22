@@ -67,7 +67,11 @@
     out.rows = rows.filter(function(r){ return !usedR[r.id]; });
     return out;
   }
+  /* شبه ضعيف: كلمة واحدة مشتركة أو بإملاء قريب. لا يكفي للربط، ويكفي لئلا يُضاف الاسم جديدًا بلا سؤال */
+  function related(a, b){
+    var y = words(b); return words(a).some(function(p){ return p.length >= 3 && y.some(function(q){ return near(p, q); }); });
+  }
   /* ترتيب الحصص للقراءة: diff = اليوم − يوم الحصة. أمس، ثم اليوم، ثم الأقدم، ثم القادمة */
   function dayRank(diff){ return diff > 0 ? diff : diff === 0 ? 1.5 : 10 - diff; }
-  window.__shMatch = {dayRank: dayRank, norm: norm, level: level, stamp: stamp, linkedTo: linkedTo, pair: pair};
+  window.__shMatch = {dayRank: dayRank, related: related, norm: norm, level: level, stamp: stamp, linkedTo: linkedTo, pair: pair};
 })();

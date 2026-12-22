@@ -58,16 +58,19 @@ test('المقارنة: لا تغيير قبل «نفّذ»، ثم إضافة و
   await back(page, 'A', ROWS); await expect(page.locator('#mdrCompare')).toBeVisible();
   await expect(page.locator('#mdrMissing')).toContainText('وجدته في مدرستي في: ثاني ثانوي — الشعبة 2');
   await expect(page.locator('#mdrMissing')).toContainText('لم أجده');
-  await expect(page.locator('#mdrNew input')).toHaveCount(2); await expect(page.locator('#mdrNew')).toContainText('<b>تماما</b>');
+  await expect(page.locator('#mdrNew input')).toHaveCount(1); await expect(page.locator('#mdrNew')).toContainText('<b>تماما</b>');
   expect(await page.locator('#mdrNear input:checked').count()).toBe(0);
   if(process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
   expect(await db(page)).toEqual(before);
   await page.getByLabel('راكان وهمي التجريبي').selectOption('move:B');
-  await page.getByLabel('زائد وهمي قديم').selectOption('same:M8');                       /* هو نفسه: فلا يُضاف M8 */
-  const m8 = page.getByLabel('غيث جديد وهمي', { exact: true });
+  /* «غيث جديد وهمي» يشبه طالبًا ناقصًا: سؤال بلا جواب مسبق، لا علامة إضافة */
+  await expect(page.locator('#mdrAsk')).toContainText('غيث جديد وهمي'); await expect(page.locator('#mdrNew')).not.toContainText('غيث');
+  await expect(page.getByLabel('غيث جديد وهمي')).toHaveValue('');
+  await page.getByLabel('زائد وهمي قديم').selectOption('same:M7');
+  const m8 = page.locator('#mdrNew input');
   await expect(m8).not.toBeChecked(); await expect(m8).toBeDisabled(); await expect(page.locator('#mdrNew')).toContainText('لن يُضاف: اخترت أنه «زائد وهمي قديم»');
   await page.getByLabel('زائد وهمي قديم').selectOption(''); await expect(m8).toBeChecked(); await expect(m8).toBeEnabled();      /* التراجع عن الاختيار يعيده */
-  await page.getByLabel('زائد وهمي قديم').selectOption('same:M8');
+  await page.getByLabel('غيث جديد وهمي').selectOption('same:s5');                         /* هو نفسه: فلا يُضاف */
   await page.getByLabel('هادي ناصر فواز وهمي').selectOption('move:s3');
   await page.getByLabel('بندر ساهر - التجريبي').selectOption('restore:s4');
   await page.getByLabel('وليد سالم فواز مضفر').check();
@@ -86,7 +89,7 @@ test('المقارنة: لا تغيير قبل «نفّذ»، ثم إضافة و
 test('تغيّر من جهاز آخر أثناء المراجعة: لا يُلمس ولا يتكرر ويُذكر، والأرشفة لا تحذف', async ({ page }) => {
   await open(page); await back(page, 'A', ROWS); await expect(page.locator('#mdrCompare')).toBeVisible();
   await page.evaluate(() => { __db.find(x => x.id === 's1').full_name = 'اسم معدّل'; __db.push(mk('zz', 'غيث جديد وهمي', 'A')); });
-  await page.getByLabel('زائد وهمي قديم').selectOption('archive'); await page.click('#mdrGo');
+  await page.getByLabel('زائد وهمي قديم').selectOption('archive'); await page.getByLabel('غيث جديد وهمي').selectOption('new'); await page.click('#mdrGo');
   await expect(page.locator('#mdrReport')).toContainText('لم يكتمل (2)');
   const d = await db(page);
   expect(d.s1[0]).toBe('اسم معدّل'); expect(d.s5).toEqual(['زائد وهمي قديم', 'A', false]);
