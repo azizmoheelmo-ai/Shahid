@@ -846,6 +846,105 @@ describe('المرحلة 2: أدوات التعديل — رمز خاص، معا
     await client.close(); await server.close();
   });
 
+  /* الحالة الحقيقية (2026-12-23): ثلاثة واجبات مسجَّلة «سلّم» من الموصل والدرجة بقيت 0 حتى فُتح الكشف */
+  const hwSeed = () => {
+    const db = seed();
+    const term = { academic_year: '1448-1449', semester: 1 };
+    db.classroom_grade_columns = [
+      { id: 'c2', teacher_id: 'u1', section_id: 's1', ...term, name: 'واجبات', kind: 'homework', max_score: 10 },
+      { id: 'cOld', teacher_id: 'u1', section_id: 's1', academic_year: '1447-1448', semester: 1, name: 'واجبات', kind: 'homework', max_score: 40 },
+      { id: 'c9', teacher_id: 'u2', section_id: 's1', ...term, name: 'واجبات', kind: 'homework', max_score: 20 },
+    ];
+    db.classroom_homework = ['h1', 'h2', 'h3'].map((id, i) => ({ id, teacher_id: 'u1', section_id: 's1', ...term, title: 'واجب ' + (i + 1), due_date: '2026-10-0' + (i + 1), grade_period: null }));
+    db.classroom_homework.push({ id: 'hOld', teacher_id: 'u1', section_id: 's1', academic_year: '1447-1448', semester: 1, title: 'قديم', due_date: '2025-10-01' });
+    db.classroom_homework_status = [
+      { id: 'x1', teacher_id: 'u1', homework_id: 'h1', student_id: 'st1', status: 'submitted' },
+      { id: 'x2', teacher_id: 'u1', homework_id: 'h2', student_id: 'st1', status: 'submitted' },
+    ];
+    db.classroom_grade_scores = [
+      { id: 'g1', teacher_id: 'u1', column_id: 'c2', student_id: 'st1', score: 0 },
+      { id: 'g2', teacher_id: 'u1', column_id: 'c2', student_id: 'st2', score: 4 },
+      { id: 'g9', teacher_id: 'u2', column_id: 'c9', student_id: 'st1', score: 3 },
+    ];
+    return db;
+  };
+  const scoreOf = (db, id) => (db.classroom_grade_scores.find(r => r.id === id) || {}).score;
+
+  test('set_homework_status يعيد حساب درجة «واجبات»: تظهر في المعاينة والتدقيق، ولا تمسّ غير الطالب المذكور', async () => {
+    const db = hwSeed(); const { client, server } = await connectedClient('u1', makeFakeSupabase(db), true);
+    const args = { section_id: 's1', homework_title: 'واجب 3', entries: [{ student_name: 'أحمد علي', status: 'submitted' }] };
+    const p = await call(client, 'set_homework_status', args);
+    assert.equal(p.changes.length, 2);
+    assert.match(p.changes[1].what, /واجبات/);
+    assert.equal(p.changes[1].before, 0); assert.equal(p.changes[1].after, 10);
+    assert.equal(scoreOf(db, 'g1'), 0, 'المعاينة لا تكتب');
+    const s = await call(client, 'set_homework_status', { ...args, save: true, confirm_token: p.confirm_token });
+    assert.equal(s.saved, true); assert.equal(s.applied_count, 2);
+    assert.equal(scoreOf(db, 'g1'), 10);
+    assert.equal(scoreOf(db, 'g2'), 4, 'طالب آخر لم يُمَسّ');
+    assert.equal(scoreOf(db, 'g9'), 3, 'صف معلم آخر لم يُمَسّ');
+    assert.equal(db.classroom_grade_scores.length, 3, 'لا كتابة في عمود سنة أخرى');
+    assert.ok(db.audit_log[0].details.changes.some(c => c.before === 0 && c.after === 10));
+    await client.close(); await server.close();
+  });
+
+  test('الحالة مسجَّلة أصلًا والدرجة قديمة: إعادة التسجيل تصحّح الدرجة وحدها، ثم لا شيء بعدها', async () => {
+    const db = hwSeed();
+    db.classroom_homework_status.push({ id: 'x3', teacher_id: 'u1', homework_id: 'h3', student_id: 'st1', status: 'submitted' });
+    const { client, server } = await connectedClient('u1', makeFakeSupabase(db), true);
+    const args = { section_id: 's1', homework_title: 'واجب 3', entries: [{ student_name: 'أحمد علي', status: 'submitted' }] };
+    const p = await call(client, 'set_homework_status', args);
+    assert.equal(p.changes_count, 1);
+    await call(client, 'set_homework_status', { ...args, save: true, confirm_token: p.confirm_token });
+    assert.equal(scoreOf(db, 'g1'), 10);
+    assert.equal(db.classroom_homework_status.length, 3);
+    assert.equal((await call(client, 'set_homework_status', args)).changes_count, 0);
+    await client.close(); await server.close();
+  });
+
+  test('طالب بلا درجة تُضاف له، ومتأخر/ناقص بوزنهما، والفترة الجارية لا تدخل الدرجة', async () => {
+    const db = hwSeed(); const { client, server } = await connectedClient('u1', makeFakeSupabase(db), true);
+    const p = await call(client, 'set_homework_status', { section_id: 's1', homework_title: 'واجب 1', entries: [{ student_name: 'أحمد سالم', status: 'late' }, { student_name: 'خالد سعد', status: 'partial' }] });
+    assert.deepEqual(p.changes.slice(2).map(c => [c.change, c.before, c.after]), [['إضافة', null, 2.5], ['تعديل', 4, 1.67]]);
+    db.classroom_homework[2].grade_period = 2;
+    db.user_app_settings = [{ user_id: 'u1', features: { periods: { '1448-1449|1': { 'kind:homework': { n: 2, starts: ['2026-10-03'] } } } } }];
+    const q = await call(client, 'set_homework_status', { section_id: 's1', homework_title: 'واجب 3', entries: [{ student_name: 'خالد سعد', status: 'submitted' }] });
+    assert.equal(q.changes[1].after, 0, 'واجب الثانية الجارية لا يُحسب، ولم يسلّم في الأولى');
+    await client.close(); await server.close();
+  });
+
+  test('درجة الواجبات في الموصل مطابقة لحساب التطبيق (app-20 + app-27) في حالات كثيرة', async () => {
+    const { homeworkColumnScore, homeworkPeriodCfg } = require('../api/_homework-score.js');
+    const { loadApp } = require('./load-app');
+    const app = loadApp();
+    let seedN = 7;
+    const rnd = n => { seedN = (seedN * 48271) % 2147483647; return seedN % n; };
+    const day = () => '2026-' + String(9 + rnd(4)).padStart(2, '0') + '-' + String(1 + rnd(28)).padStart(2, '0');
+    const term = { year: '1448-1449', semester: 1 }, seen = new Set();
+    for(let i = 0; i < 1500; i++){
+      const n = 1 + rnd(3);
+      const raw = { n, starts: Array.from({ length: rnd(n + 1) }, day), ended: rnd(3) === 0, live: rnd(3) === 0 };
+      const periods = [{ 'kind:homework': raw }, 'later', day(), undefined][Math.max(0, rnd(12) - 8)]; /* غالبًا الشكل الحالي، وأحيانًا القديم أو بلا إعداد */
+      const features = { periods: { '1448-1449|1': periods } };
+      const homeworks = Array.from({ length: rnd(7) }, (_, k) => ({ id: 'h' + k, due_date: day(), grade_period: [null, 1, 2, 3][rnd(4)] }));
+      const statusRows = [];
+      homeworks.forEach(h => ['a', 'b'].forEach(s => { const st = [null, 'submitted', 'late', 'partial'][rnd(4)]; if(st) statusRows.push({ homework_id: h.id, student_id: s, status: st }); }));
+      const today = day(), max = [5, 10, 15, 20][rnd(4)];
+      const appCfg = app.periodCfgOf({ periods: app.normalizePeriodsFeature(features.periods) }, term, 'kind:homework');
+      const want = app.homeworkPeriodScores(app.countedHomework(homeworks, statusRows, today), app.homeworkStatusIndex(statusRows), 'a', max, appCfg).final;
+      const got = homeworkColumnScore({ homeworks, statusRows, studentId: 'a', max, cfg: homeworkPeriodCfg(features, term.year, term.semester), today });
+      assert.equal(got, want, JSON.stringify({ features, homeworks, statusRows, today, max }));
+      seen.add(want);
+    }
+    assert.ok(seen.has(null) && seen.size > 50, 'الحالات متنوعة فعلًا');
+  });
+
+  test('«اليوم» في حساب الموصل بتوقيت الرياض لا بتوقيت الخادم', () => {
+    const { riyadhToday } = require('../api/_homework-score.js');
+    assert.equal(riyadhToday(new Date('2026-12-23T20:59:00Z')), '2026-12-23');
+    assert.equal(riyadhToday(new Date('2026-12-23T21:01:00Z')), '2026-12-24');
+  });
+
   test('التعديل مثبَّت على صاحب الرمز حتى لو تطابق المعرّف مع صف معلم آخر (دفاع بالعمق)', async () => {
     const db = seed();
     db.tasks = [{ id: 'same', user_id: 'u1', title: 'مهمة مشتركة', done: false, priority: 'medium' }, { id: 'same', user_id: 'u2', title: 'مهمة مشتركة', done: false, priority: 'medium' }];

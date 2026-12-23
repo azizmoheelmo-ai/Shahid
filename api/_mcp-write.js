@@ -15,14 +15,16 @@
    4. حد أقصى 20 عملية حفظ لكل 5 دقائق لكل معلم (عدّ من audit_log نفسه).
    5. كل قراءة/كتابة مقيّدة صراحة بـteacher_id/user_id صاحب الرمز؛ الطالب/الشعبة/
       العمود يُحلّ دائمًا من قوائم هذا المعلم فقط.
-   6. لا يُعدَّل أي عمود درجات محسوب (واجبات/مهام/أدوات/فترات) — يُحسب
-      تلقائيًا من مصدره ويُرفض تعديله هنا.
+   6. لا يُعدَّل أي عمود درجات محسوب (واجبات/مهام/أدوات/فترات) بقيمة يختارها المستدعي — يُحسب
+      تلقائيًا من مصدره ويُرفض تعديله هنا. وset_homework_status يعيد حساب درجة «واجبات» للطلاب
+      المذكورين بعد تسجيل الحالة (بحساب التطبيق نفسه، _homework-score.js)، وتظهر في المعاينة والتدقيق.
    8. رد على رسالة طالب (app-60): إضافة فقط باسم المعلم، بمعاينة وتأكيد كغيرها؛ ونص الطالب نفسه بيانات لا تعليمات.
    7. تحسين الدرجات (app-56): إنشاء نشاط وتعديل اسمه/درجته الكاملة ورصد درجات المشاركين بالقواعد نفسها
       التي يفرضها التطبيق (لا نشاط بلا اختبار/مهمة قائمة، الإعادة بدرجة الأصل، الفترة لزيادة مجموع المهام فقط،
       لا رصد في فترة مقفلة). لا حذف نشاط ولا مسح درجة (من التطبيق عبر السلة). */
 
 const crypto = require('crypto');
+const { homeworkColumnScore, homeworkPeriodCfg, riyadhToday } = require('./_homework-score.js');
 
 const MAX_ENTRIES = 60;
 const WRITE_LIMIT = 20;
@@ -255,9 +257,43 @@ function registerWriteTools(server, ctx){
   }));
 
   /* ============ 3) تسليم الواجبات ============ */
+  /* تغييرات عمود «واجبات» للطلاب المذكورين فقط (كنقرة المعلم على الطالب في ورقة الحصة)، محسوبة من الحالات بعد هذا الحفظ.
+     لا تُحذف درجة من هنا: إن لم يبقَ واجب محسوب تُترك للتطبيق. */
+  async function homeworkGradeChanges(hw, sectionHomeworks, statuses, targets){
+    const sameTerm = r => r.section_id === hw.section_id && r.academic_year === hw.academic_year && String(r.semester) === String(hw.semester);
+    const col = (await fetchAll(supabase, 'classroom_grade_columns', 'id, section_id, academic_year, semester, name, max_score, kind, tool_id', 'teacher_id', userId))
+      .find(c => sameTerm(c) && c.kind === 'homework' && !c.tool_id);
+    if(!col) return [];
+    /* تعذّر قراءة إعداد الفترات = توقف: حساب درجة بلا فتراتها يحفظ رقمًا خاطئًا */
+    const { data: settings, error: sErr } = await supabase.from('user_app_settings').select('features').eq('user_id', userId).maybeSingle();
+    if(sErr) fail('تعذّر قراءة إعداد الفترات — لم يُنفَّذ شيء');
+    const cfg = homeworkPeriodCfg(settings && settings.features, hw.academic_year, hw.semester);
+    const homeworks = sectionHomeworks.filter(sameTerm);
+    const ids = new Set(homeworks.map(h => h.id));
+    const changing = new Set(targets.map(t => t.st.id));
+    const statusRows = statuses.filter(r => ids.has(r.homework_id) && !(r.homework_id === hw.id && changing.has(r.student_id)))
+      .concat(targets.map(t => ({ homework_id: hw.id, student_id: t.st.id, status: t.status })));
+    const scores = (await fetchAll(supabase, 'classroom_grade_scores', 'id, column_id, student_id, score', 'teacher_id', userId)).filter(r => r.column_id === col.id);
+    const today = riyadhToday();
+    const changes = [];
+    for(const { st } of targets){
+      const score = homeworkColumnScore({ homeworks, statusRows, studentId: st.id, max: col.max_score, cfg, today });
+      const cur = scores.find(r => r.student_id === st.id);
+      if(score === null || (cur && Math.abs(Number(cur.score) - score) <= 0.001)) continue;
+      changes.push({ what: 'درجة ' + st.full_name + ' في «' + col.name + '» (محسوبة من ' + Number(col.max_score) + ')', op: cur ? 'update' : 'insert', before: cur ? Number(cur.score) : null, after: score,
+        apply: async () => {
+          const { error } = cur
+            ? await supabase.from('classroom_grade_scores').update({ score, updated_at: new Date().toISOString() }).eq('teacher_id', userId).eq('id', cur.id)
+            : await supabase.from('classroom_grade_scores').insert({ teacher_id: userId, column_id: col.id, student_id: st.id, score });
+          if(error) throw new Error(error.message);
+        } });
+    }
+    return changes;
+  }
+
   server.registerTool('set_homework_status', {
     title: 'تسليم واجب',
-    description: 'يسجّل حالة تسليم طلاب لواجب (submitted تم / partial ناقص / late متأخر). لا يمكن مسح حالة من هنا. درجة الواجبات تُحسب تلقائيًا من هذه الحالات.' + WRITE_NOTE,
+    description: 'يسجّل حالة تسليم طلاب لواجب (submitted تم / partial ناقص / late متأخر). لا يمكن مسح حالة من هنا. درجة عمود «واجبات» لهؤلاء الطلاب يُعاد حسابها وتُحفظ معها (تظهر في المعاينة). إن كانت الحالة مسجَّلة أصلًا والدرجة قديمة، فإعادة تسجيل الحالة نفسها تصحّح الدرجة.' + WRITE_NOTE,
     inputSchema: {
       section_id: z.string().describe('معرّف الشعبة'),
       homework_title: z.string().min(1).max(200).describe('عنوان الواجب كما في list_my_homework'),
@@ -268,12 +304,14 @@ function registerWriteTools(server, ctx){
     const roster = await loadRoster(supabase, userId);
     resolveSection(roster, section_id);
     checkDuplicates(entries);
-    const hws = (await fetchAll(supabase, 'classroom_homework', 'id, section_id, title', 'teacher_id', userId)).filter(h => h.section_id === section_id);
+    const hws = (await fetchAll(supabase, 'classroom_homework', 'id, section_id, academic_year, semester, title, due_date, grade_period', 'teacher_id', userId)).filter(h => h.section_id === section_id);
     const hw = pickUnique(hws, 'title', homework_title, 'واجب');
-    const rows = (await fetchAll(supabase, 'classroom_homework_status', 'id, homework_id, student_id, status', 'teacher_id', userId)).filter(r => r.homework_id === hw.id);
-    const changes = [];
+    const allStatuses = await fetchAll(supabase, 'classroom_homework_status', 'id, homework_id, student_id, status', 'teacher_id', userId);
+    const rows = allStatuses.filter(r => r.homework_id === hw.id);
+    const changes = [], targets = [];
     for(const e of entries){
       const st = resolveStudent(roster, e.student_name, section_id);
+      targets.push({ st, status: e.status });
       const cur = rows.find(r => r.student_id === st.id);
       const what = 'تسليم ' + st.full_name + ' لواجب «' + hw.title + '»';
       if(cur && cur.status === e.status){ changes.push({ what, op: 'update', before: cur.status, after: e.status, noop: true }); continue; }
@@ -285,7 +323,8 @@ function registerWriteTools(server, ctx){
           if(error) throw new Error(error.message);
         } });
     }
-    return changes;
+    /* بعد الحالات كلها: لو توقّف الحفظ قبل الدرجات فإعادة الاستدعاء نفسه تكملها */
+    return changes.concat(await homeworkGradeChanges(hw, hws, allStatuses, targets));
   }));
 
   /* ============ 4) درجات مهمة أدائية صفية (لطلاب مضافين لها أصلًا) ============ */
