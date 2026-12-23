@@ -252,6 +252,7 @@ public class MadrasatiActivity extends AppCompatActivity {
         if (phase.equals("filled") && s.has("targets")) {
             job.put("targets", s.getJSONObject("targets"));
             job.put("left", s.optInt("left"));
+            job.put("approval", s.optBoolean("approval"));
             remember("filled");
         } else if (phase.equals("saved")) {
             remember("saved");
@@ -266,6 +267,7 @@ public class MadrasatiActivity extends AppCompatActivity {
         o.put("phase", phase);
         o.put("sig", job.getString("sig"));
         o.put("left", job.optInt("left"));
+        o.put("approval", job.optBoolean("approval"));
         prefs().edit().putString("st_" + job.getString("lessonId"), o.toString()).commit();
     }
 

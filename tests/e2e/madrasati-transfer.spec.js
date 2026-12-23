@@ -262,6 +262,7 @@ test('صفحة «إرسال للموافقة»: صف غير مفهوم = لا ق
   await open(page, { '/Lessons/1': APPROVAL(['سامي وهمي', '12', 'رامي وهمي']), '/Lessons/2': APPROVAL() });
   await run(page, RJ()); await page.waitForTimeout(2500); expect((await state(page)).roster).toBeUndefined();
   await page.goto(O + '/Lessons/2'); await run(page, job()); await phase(page, 'stopped');
+  await expect(page.locator('#report')).toBeVisible();   /* «حاضر» بلا اختيار يُقرأ: لا تخمين، وزر التقرير ظاهر */
   expect((await state(page)).msg).toContain('إرسال للموافقة'); expect(await page.evaluate(() => window.__sent)).toBeUndefined();
 });
 test('قراءة القائمة: بلا حصة في جدول شاهد يفتح الأقرب إلى اليوم لا أول خانة', async ({ page }) => {
@@ -269,4 +270,78 @@ test('قراءة القائمة: بلا حصة في جدول شاهد يفتح �
   const cell = (n, t) => `<td><a href="/Lessons/${n}">${t}</a></td>`;
   await open(page, { '/Table': `<table><tr><th>اليوم</th><th>1</th></tr><tr><td>الأحد</td>${cell(5, 'project ثاني 1')}</tr><tr><td>الثلاثاء</td>${cell(6, 'project ثاني 1')}</tr><tr><td>الخميس</td>${cell(7, 'project ثاني 1')}</tr></table>`, '/Lessons/6': head() }, '/Table');
   await run(page, RJ({ period: null })); await page.waitForURL('**/Lessons/6');
+});
+
+/* ---- صفحات مدرستي وقت الدوام (فيديوهات المالك 2026-12-23): صفحة مستقلة والحصة جارية، و«إرسال للموافقة» بعدها ----
+   بلا #UpdateAttendStudents ولا معرّفات معروفة؛ التركيب الدقيق مجهول، فالاعتماد على الكلمات الظاهرة فقط */
+const loose = ({ names = NAMES, ids = false, wrap = false, bad = -1, btn = 'حفظ', toast = 'تم الحفظ بنجاح', off = [] } = {}) =>
+  `<input placeholder="ابحث باسم الطالب"><table><thead><tr><th>اسم الطالب</th><th>حالة الحضور والغياب</th></tr></thead><tbody>${names.map((n, i) => {
+    const one = (v, w, k) => wrap ? `<label><input type="radio" name="g${i}" value="${v}" ${k ? 'checked' : ''}> ${w}</label>`
+      : `<input type="radio" style="position:absolute;opacity:0" id="z${v}_${i}" name="g${i}" value="${v}" ${k ? 'checked' : ''}><label for="z${v}_${i}">${w}</label>`;
+    const o = off.includes(i);
+    return `<tr ${ids ? `data-student-id="M${i + 1}"` : ''}><td>${n}</td><td>${one('a', 'حاضر', !o)}${i === bad ? '<b>غائب</b>' : one('b', 'غائب', o)}</td></tr>`;
+  }).join('')}</tbody></table><button type="button" id="go" onclick="window.__saves=(window.__saves||0)+1;setTimeout(()=>{const d=document.createElement('div');d.textContent='${toast}';document.body.appendChild(d)},50)">${btn}</button>`;
+const LIVE = (o = {}, date = '1448/07/13', cls = 'ثاني 1') => `<nav><a href="/wrong">الجدول الدراسي</a> <a href="/wrong">الجدول اليومي</a> <span>الحضور والتحفيز</span></nav><h1>الحضور والتحفيز</h1>
+  <div><h3>معلومات الحصة</h3>${[['الفصل:', cls], ['المقرر:', 'اللغة الإنجليزية 2'], ['الحصة:', 'الثالثة'], ['التاريخ', date], ['اليوم:', 'الثلاثاء']].map(([a, b]) => `<div><p>${a}</p><b>${b}</b></div>`).join('')}</div>${loose(o)}`;
+const picked = page => page.evaluate(() => [...document.querySelectorAll('tbody tr')].map(t => t.querySelector('input:checked')?.value));
+
+for(const wrap of [false, true]) test('صفحة الحصة الجارية: تُعبّأ بالكلمات الظاهرة، ولا حفظ إلا بيد المعلم' + (wrap ? ' (الاختيار داخل الكلمة)' : ''), async ({ page }) => {
+  await open(page, { '/Live': LIVE({ wrap, off: [0] }) }, '/Live');
+  await run(page, job()); await linkThen(page);
+  await expect(page.locator('#changes')).toContainText('غائب ← سيصبح: حاضر');
+  await approve(page); await phase(page, 'filled');
+  expect(await picked(page)).toEqual(['a', 'b', 'a', 'b', 'a']);
+  expect(await page.evaluate(() => window.__saves || 0)).toBe(0);
+  const s = await state(page);
+  expect(JSON.stringify(s.links)).not.toMatch(/[\u0600-\u06FF]/);
+  await page.locator('#undo').click(); await phase(page, 'stopped');
+  expect(await picked(page)).toEqual(['b', 'a', 'a', 'a', 'a']);
+  /* الربط المؤكد لا يُسأل عنه ثانية، ولو كان محفوظًا من الصفحة القديمة بمعرّفها */
+  await page.reload(); await run(page, job({ links: s.links })); await phase(page, 'review');
+  const old = await page.evaluate(([st, rows]) => Object.fromEntries(st.map((x, i) => [x.id, window.__shMatch.stamp(x, { id: 'M' + (i + 1), key: window.__shMatch.norm(rows[i]) })])), [JOB.students, NAMES]);
+  await page.reload(); await run(page, job({ links: old })); await phase(page, 'review');
+  await page.locator('#fill').click(); await phase(page, 'filled'); await page.locator('#go').click(); await phase(page, 'saved');
+  await expect(page.locator('#msg')).toContainText('تم الحفظ'); expect(page.logs).toEqual([]);
+});
+test('«إرسال للموافقة»: يُعبّأ ولا يُرسل، ولا يُكتب «تم الحفظ» بل «أُرسل للموافقة» بعد ضغط المعلم ورسالة النجاح', async ({ page }) => {
+  const p = head() + `<button type="button" onclick="document.getElementById('w').hidden=false">الحضور والتحفيز</button><div id="w" hidden>${loose({ btn: 'إرسال للموافقة', toast: 'تم إرسال الطلب', ids: true })}</div>`;
+  await open(page, { '/Lessons/1': p }); await run(page, job()); await linkThen(page); await approve(page); await phase(page, 'filled');
+  expect(await picked(page)).toEqual(['a', 'b', 'a', 'b', 'a']); expect(await page.evaluate(() => window.__saves || 0)).toBe(0);
+  await expect(page.locator('#msg')).toContainText('إرسال للموافقة'); expect((await state(page)).approval).toBe(true);
+  await page.locator('#go').click(); await phase(page, 'saved');
+  await expect(page.locator('#msg')).toContainText('أُرسل للموافقة'); await expect(page.locator('#msg')).not.toContainText('تم الحفظ');
+});
+test('الصفحة الجديدة: مجموعة عذر مخفية بالكلمات نفسها لا تُربك، ومجموعتان ظاهرتان = توقف', async ({ page }) => {
+  const extra = h => LIVE().replace(/<\/td><\/tr>/g, () => { const n = 'x' + Math.random(); return `<div ${h}><label><input type="radio" name="${n}" value="1">حاضر</label><label><input type="radio" name="${n}" value="2">غائب</label></div></td></tr>`; });
+  await open(page, { '/Live': extra('hidden'), '/Two': extra('') }, '/Live');
+  await run(page, job()); await linkThen(page); await approve(page); await phase(page, 'filled');
+  expect(await picked(page)).toEqual(['a', 'b', 'a', 'b', 'a']);
+  await page.goto(O + '/Two'); await run(page, job()); await phase(page, 'stopped'); expect(await picked(page)).toEqual(['a', 'a', 'a', 'a', 'a']);
+});
+for(const [k, p] of [['صف بلا اختيار «غائب»', () => LIVE({ bad: 2 })], ['اسم مكرر', () => LIVE({ names: [...NAMES, NAMES[0]] })], ['تاريخ آخر', () => LIVE({}, '1448/07/14')], ['فصل آخر', () => LIVE({}, undefined, 'ثاني 7')]])
+  test('الصفحة الجديدة، يتوقف بلا لمس أحد: ' + k, async ({ page }) => {
+    await open(page, { '/Live': p() }, '/Live'); await run(page, job()); await phase(page, 'stopped');
+    expect(new Set(await picked(page))).toEqual(new Set(['a'])); await expect(page.locator('#fill')).toHaveCount(0);
+  });
+const DAILY = (date = '13 رجب 1448 - 22 ديسمبر 2026') => `<nav><a href="/wrong">الجدول الدراسي</a> <span>الجدول اليومي للمعلم</span></nav><h1>الجدول اليومي للمعلم</h1><div><b>${date}</b></div>
+  <a href="/Daily">الجدول اليومي</a><a href="/Weekly">الجدول الأسبوعي</a><h4>اليوم الحالي</h4><table>${[[1, 'ثاني 1'], [3, 'ثاني 1'], [4, 'ثاني 7']].map(([n, c]) =>
+  `<tr><td>حصة ${n}</td><td>✓</td><td><b>project</b><small>من: 07:30 ص إلى: 08:19 ص</small> <span>${c}</span><a href="${n === 3 ? '/Live' : '/wrong'}">الحضور والتحفيز</a></td></tr>`).join('')}</table>`;
+test('الجدول اليومي: يفتح حصتنا وحدها من بين حصص اليوم', async ({ page }) => {
+  await open(page, { '/Daily': DAILY(), '/Live': LIVE() }, '/Daily');
+  await run(page, job()); await page.waitForURL('**/Live'); await run(page, job()); await phase(page, 'link');
+});
+test('الجدول اليومي ليوم آخر: يفتح الأسبوعي بدل حصة يوم خاطئ', async ({ page }) => {
+  await open(page, { '/Daily': DAILY('14 رجب 1448 - 23 ديسمبر 2026'), '/Weekly': '<h1>الجدول الأسبوعي للمعلم</h1>' }, '/Daily');
+  await run(page, job()); await page.waitForURL('**/Weekly');
+});
+test('الجدول الأسبوعي الفاضي: ينتظر ثم يفتح اليومي لحصة اليوم', async ({ page }) => {
+  await page.addInitScript(() => { const D = Date, off = new D('2026-12-22T09:00:00+03:00').getTime() - D.now(); window.Date = class extends D { constructor(...a){ a.length ? super(...a) : super(D.now() + off); } static now(){ return D.now() + off; } }; });
+  await open(page, { '/Weekly': '<h1>الجدول الأسبوعي للمعلم</h1><a href="/Daily">الجدول اليومي</a><a href="/Weekly">الجدول الأسبوعي</a>', '/Daily': DAILY(), '/Live': LIVE() }, '/Weekly');
+  await run(page, job()); await page.waitForURL('**/Daily', { timeout: 12000 }); await run(page, job()); await page.waitForURL('**/Live');
+});
+test('التقرير من الصفحة الجديدة: تركيب الصف ظاهر، بلا أسماء ولا أرقام', async ({ page }) => {
+  await open(page, { '/Live': LIVE({ ids: true }) }, '/Live'); await page.evaluate(JS);
+  const t = await page.evaluate(() => window.__shMdr.probe());
+  expect(t).toContain('جدول الطلاب'); expect(t).toContain('type=radio'); expect(t).toContain('data-student-id'); expect(t).toContain('"غائب"');
+  expect(t).not.toMatch(/تجربة|تجربه|وهمي|1448|M1/);
 });
