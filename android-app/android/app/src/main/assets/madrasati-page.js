@@ -80,11 +80,12 @@
      وجود بطاقة حصة أخرى في الصفحة = توقف. why: ما الذي لم يتأكد، ليظهر للمعلم */
   var why = '';
   function lessonProof(){
+    var list = looseTb && looseTb.isConnected ? looseTb : null;
     var roster = job.mode === 'roster';   // قراءة قائمة الفصل: يكفي الفصل، بأي يوم وحصة
     var card = null, dates = [], other = false, period = false;
     var anyClass = new RegExp('(?:' + GORD.join('|') + ')\\s*(?:ثانوي|متوسط|ابتدائي|الثانوي|المتوسط|الابتدائي)?[\\s:\\/\\-–()|]*\\d{1,2}(?!\\d)');
     arr(document.body.querySelectorAll('*')).forEach(function(el){
-      if(/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION|SELECT)$/.test(el.tagName) || el.closest(FORM)) return;
+      if(/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION|SELECT)$/.test(el.tagName) || el.closest(FORM) || (list && list.contains(el))) return;
       var raw = el.textContent || ''; if(raw.length < 2 || raw.length > 4000 || !visible(el)) return;
       var vis = (el.innerText || '').replace(/\s+/g, ' ').trim(), t = norm(vis);
       if(!t || t.length > 300) return;
@@ -122,6 +123,52 @@
     }
     return {tr: tr, i: i, id: id, name: name, key: norm(name), main: main};
   }
+  /* صفحات حضور بتركيب آخر (2026-12-23): «معلومات الحصة» والحصة جارية، و«إرسال للموافقة» بعد انتهائها. لا نعتمد على معرّفاتها:
+     جدول عنوانه «اسم الطالب» و«حالة الحضور»، وفي كل صف اختيار واحد مكتوب عليه «حاضر» وآخر «غائب» من المجموعة نفسها.
+     أي صف لا يطابق ذلك تمامًا = لا تعبئة لأحد (bad) */
+  var looseTb = null, WORD = {'حاضر': 0, 'غائب': 12, 'متاخر': 34};
+  function labelOf(x){
+    var l = x.labels && x.labels.length === 1 ? x.labels[0] : null, n = x.nextElementSibling;
+    if(!l && n && n.tagName === 'LABEL' && !n.htmlFor) l = n;
+    return l;
+  }
+  function looseRow(tr, col, i){
+    var c = tr.cells[col], sets = {}, names, main;
+    var name = (tr.getAttribute('data-student-name') || (c ? c.textContent : '')).replace(/\s+/g, ' ').trim(), key = norm(name);
+    if(!/^[\u0600-\u06FF][\u0600-\u06FF .\-–()]+ [\u0600-\u06FF .\-–()]+$/.test(name) || name.length > 120) return null;
+    arr(tr.querySelectorAll('input[type="radio"]')).forEach(function(x){
+      var l = labelOf(x), v = WORD[norm(l ? l.textContent : '')], g;
+      if(v === undefined || !x.name) return;
+      g = sets[x.name] = sets[x.name] || {}; if(g[v]) g.twice = true; g[v] = x;
+    });
+    names = Object.keys(sets).filter(function(n){ return sets[n][0] && sets[n][12]; });
+    if(names.length > 1) names = names.filter(function(n){ return visible(labelOf(sets[n][0])) && visible(labelOf(sets[n][12])); });   // مجموعة العذر المخفية
+    if(names.length !== 1 || sets[names[0]].twice) return null;
+    main = sets[names[0]];
+    return {tr: tr, i: 'L' + i, id: tr.getAttribute('data-student-id') || 'n:' + key, name: name, key: key, main: main, loose: true};
+  }
+  function looseTable(){
+    looseTb = null;
+    var found = arr(document.querySelectorAll('table')).filter(function(tb){
+      if(!visible(tb) || tb.rows.length < 2) return false;
+      var head = arr(tb.rows[0].cells).map(function(c){ return norm(c.textContent); });
+      return head.indexOf('اسم الطالب') >= 0 && head.some(function(h){ return h.indexOf('حاله الحضور') === 0; });
+    });
+    if(!found.length) return null;
+    if(found.length > 1) return {bad: true};
+    var tb = found[0], col = arr(tb.rows[0].cells).map(function(c){ return norm(c.textContent); }).indexOf('اسم الطالب');
+    var trs = arr(tb.rows).slice(1), seen = {}, names = {};
+    if(trs.length === 1 && trs[0].cells.length === 1) return null;   // «جارٍ التحميل» أو «لا توجد بيانات»
+    var rows = trs.map(function(tr, i){ return looseRow(tr, col, i); });
+    if(rows.some(function(r){ var g = r && r.main[0].name; if(!r || seen[r.id] || names[g]) return true; seen[r.id] = names[g] = 1; return false; })) return {bad: true};
+    looseTb = tb;
+    return {rows: rows, loose: true};
+  }
+  /* بقية ما في الصف (عذر، ملاحظة): يُقارن ليُعرف أن شيئًا لم يتغير */
+  function rest(r){
+    return arr(r.tr.querySelectorAll('input, select, textarea')).filter(function(x){ return x.type !== 'hidden' && x.name !== r.main[0].name; })
+      .map(function(x){ return /^(radio|checkbox)$/.test(x.type) ? +x.checked : x.value; }).join('~');
+  }
   function details(r){ return arr(document.getElementsByName('List[' + r.i + '].AttendStatusId')); }
   function readDetail(r){
     var d = details(r), i;
@@ -131,16 +178,18 @@
   }
   /* رمز الحالة 0-4، أو null لغير المكتملة (كغائب بلا عذر محدد) */
   function read(r){
+    if(r.loose) return mainOf(r);
     var main = null; for(var v in r.main) if(r.main[v].checked) main = +v;
     var d = readDetail(r);
     if(main === 0) return d === null || d === 0 ? 0 : null;
     if(main === null || d === null) return null;
     return MAIN[d] === main && d !== 0 ? d : null;
   }
-  function raw(r){ var main = null; for(var v in r.main) if(r.main[v].checked) main = +v; return main + ':' + readDetail(r); }
+  function raw(r){ if(r.loose) return mainOf(r) + ':' + rest(r); var main = null; for(var v in r.main) if(r.main[v].checked) main = +v; return main + ':' + readDetail(r); }
   async function until(fn, ms){ var t0 = Date.now(); for(;;){ if(fn()) return true; if(Date.now() - t0 > ms) return false; await sleep(60); } }
   async function write(r, code){
     if(read(r) === code) return true;
+    if(r.loose) return mark(r, code);
     var m = r.main[MAIN[code]];
     if(!m.isConnected || m.disabled) return false;
     if(!m.checked) m.click();           // الاختيار الرئيسي أولًا، ثم العذر
@@ -170,10 +219,16 @@
     var x = r.main[v];
     if(mainOf(r) === v) return true;
     if(!x.isConnected || x.disabled) return false;
-    x.click();
+    (r.loose && labelOf(x) || x).click();   // كما يضغط المعلم
     return until(function(){ return mainOf(r) === v; }, 1500);
   }
   function table(){
+    var t = strictTable();
+    if(t && !t.broken && visible(t.rows[0].tr)) return t;
+    var l = looseTable();
+    return l && (!l.bad || !t) ? l : t;
+  }
+  function strictTable(){
     var trs = arr(document.querySelectorAll(ROW));
     if(!trs.length) return null;
     var rows = trs.map(rowInfo), seen = {};
@@ -182,8 +237,23 @@
   }
 
   // ---- المطابقة ------------------------------------------------------------------------------------
+  /* صفحة لا تكتب معرّف الطالب: الربط الذي أكّده المعلم يُعرف ببصمة الاسمين وحدها */
+  function noId(r){ return r.id.indexOf('n:') === 0; }
+  function noIdLinks(rows){
+    var links = Object.assign({}, job.links || {});
+    if(rows.some(noId)) job.students.forEach(function(s){
+      if(!links[s.id]) return;
+      var h = String(links[s.id]).split('|')[1], hit = rows.filter(function(r){ return noId(r) && (M.stamp(s, r).split('|').pop() === h || norm(s.name) === r.key); });
+      if(hit.length === 1) links[s.id] = M.stamp(s, hit[0]);
+    });
+    return links;
+  }
+  // ما يُحفظ على الجوال بلا أسماء: بصمة فقط حين لا يوجد معرّف
+  function keepLinks(add){
+    var out = {}; Object.keys(add).forEach(function(k){ if(add[k].indexOf('n:') !== 0) out[k] = add[k]; else if(!(job.links || {})[k]) out[k] = '-|' + add[k].split('|').pop(); }); return out;
+  }
   function match(rows){
-    var p = M.pair(job.students, rows, job.links || {}), out = {pairs: [], fresh: [], flags: [], open: p.open, rows: p.rows};
+    var p = M.pair(job.students, rows, noIdLinks(rows)), out = {pairs: [], fresh: [], flags: [], open: p.open, rows: p.rows};
     var mk = function(x){ return {s: x.s, r: x.r, level: x.level, cur: mainOf(x.r), code: SEND[x.s.status]}; };
     out.fresh = p.fresh.map(mk);
     out.pairs = p.linked.map(mk).filter(function(q){ if(q.code !== undefined) return true; out.flags.push({name: q.s.name, why: 'حالته في شاهد غير معروفة'}); return false; });
@@ -219,11 +289,19 @@
     if(buttons) b.appendChild(el('div', null, 'display:flex;gap:8px;margin-top:10px;', buttons));
   }
   function set(phase, msg){ st.phase = phase; st.msg = msg; }
-  function stop(msg){
-    clearInterval(timer); timer = null; set('stopped', msg);
-    banner('⛔ توقفت: ' + msg + '\nلم يُحفظ شيء.', [btn('حاول من جديد', 'retry', restart), btn('إخفاء', 'hide', function(){ host.remove(); })]);
+  /* الشكل غير المعروف لا يُصلح إلا بتركيب الصفحة: زر نسخه هنا، بلا أسماء ولا أرقام */
+  function reportBtn(){
+    return btn('نسخ التقرير', 'report', function(){
+      var x = document.createElement('textarea'), ok = false; x.value = probe(); x.style.cssText = 'position:fixed;top:0;opacity:0;';
+      document.body.appendChild(x); x.select(); try{ ok = document.execCommand('copy'); }catch(e){} x.remove();
+      this.textContent = ok ? 'نُسخ ✓ الصقه للمطوّر' : 'استعمل «نسخ التقرير» أعلى الشاشة';
+    }, true);
   }
-  function restart(){ snap = null; targets = null; steps({}); set('nav', ''); lastMsg = ''; proofSince = 0; lastCount = -1; loop(); }
+  function stop(msg, unknown){
+    clearInterval(timer); timer = null; set('stopped', msg);
+    banner('⛔ توقفت: ' + msg + '\nلم يُحفظ شيء.', (unknown ? [reportBtn()] : []).concat([btn('حاول من جديد', 'retry', restart), btn('إخفاء', 'hide', function(){ host.remove(); })]));
+  }
+  function restart(){ snap = null; targets = null; steps({}); set('nav', ''); lastMsg = ''; proofSince = badSince = emptySince = 0; lastCount = looseN = -1; loop(); }
 
   // ---- الوصول إلى صفحة الحضور ------------------------------------------------------------------------
   /* عدّاد خطوات بلا أسماء: كل خطوة تُضغط آليًا مرة واحدة، ثم يُطلب من المعلم ضغطها */
@@ -319,11 +397,39 @@
   function giveRoster(rows, open){
     if(job.sectionId) st.roster = {sectionId: job.sectionId, open: open, rows: rows.map(function(r){ return {id: r.id, name: r.name.replace(/\s+/g, ' ').trim()}; })};
   }
+  var badSince = 0, emptySince = 0, looseN = -1;
+  function since(v){ return v || Date.now(); }
+  function approval(){ return byText('إرسال للموافقة').length > 0; }
+  function today(){ var d = new Date(), p = function(n){ return (n < 10 ? '0' : '') + n; }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) === job.dateIso; }
+  /* «الجدول اليومي للمعلم»: زر «الحضور والتحفيز» في صف حصتنا وحدها، والتاريخ المكتوب أعلى الجدول تاريخها.
+     صفحة الحضور تتحقق بعده من الثلاثة من جديد */
+  function daily(body){
+    var at = body.indexOf('الجدول اليومي للمعلم'), all = arr(document.querySelectorAll('h1, h2, h3, h4')).some(function(h){ return norm(h.textContent) === 'الجدول اليومي للمعلم' && visible(h); });
+    if(!all || at < 0) return null;
+    var roster = job.mode === 'roster', top = body.slice(body.lastIndexOf('الجدول اليومي للمعلم')).slice(0, 400), d = datesIn(top, job.dateIso);
+    var hit = byText('الحضور والتحفيز').filter(function(b){
+      for(var e = b.parentElement; e && e !== document.body; e = e.parentElement){
+        var x = norm(e.innerText).replace(/الحضور والتحفيز/g, ' '), p = periodsIn(x);   // كلمة الزر قد تلتصق برقم الشعبة
+        if(p.length) return p.length === 1 && x.length <= 400 && classOk(x) && (roster || p[0] === job.period);
+      }
+      return false;
+    });
+    return {date: roster || (d.good > 0 && !d.bad), wrong: !roster && d.bad > 0, el: hit.length === 1 || (roster && hit.length) ? hit[0] : null};
+  }
   function tick(){
     if(busy) return;
-    var form = document.querySelector(FORM), t = form ? table() : null;
-    if(t && visible(t.broken ? form : t.rows[0].tr)){
-      if(t.broken) return stop('تغيّرت صفحة الحضور في مدرستي ولا أستطيع التعبئة بأمان. انسخ التقرير وأرسله للمطوّر.');
+    var form = document.querySelector(FORM), t = table();
+    if(t && t.bad){
+      if(job.mode !== 'roster'){
+        badSince = since(badSince);
+        if(Date.now() - badSince > 5000) return stop('صفحة الحضور هذه' + (approval() ? ' («إرسال للموافقة»)' : '') + ' بتركيب لا أعرفه، ولن أعبّئ بالتخمين. اضغط «نسخ التقرير» وأرسله للمطوّر.', true);
+        return banner('أقرأ قائمة الطلاب…');
+      }
+      t = null;
+    } else badSince = 0;
+    if(t && t.loose && t.rows.length !== looseN){ looseN = t.rows.length; return; }   // حتى يكتمل تحميل القائمة
+    if(t && visible(t.broken ? form : t.loose ? looseTb : t.rows[0].tr)){
+      if(t.broken) return stop('تغيّرت صفحة الحضور في مدرستي ولا أستطيع التعبئة بأمان. انسخ التقرير وأرسله للمطوّر.', true);
       var proof = lessonProof();
       if(!proof){ proofSince = proofSince || Date.now(); if(Date.now() - proofSince > 6000) stop('هل هذه ' + lessonName() + '؟ لم أتأكد من: ' + why + '.'); return; }
       if(job.mode === 'roster') return gotRoster(t.rows);
@@ -339,9 +445,31 @@
       if(byText('إرسال للموافقة').length){
         var list = job.mode === 'roster' ? otherTable() : null;
         if(list) return gotRoster(list);
-        if(job.mode !== 'roster' && Date.now() - clickedAt > 3000) return stop('مدرستي تعرض لهذه الحصة «إرسال للموافقة» بدل «حفظ»، والنقل لا يدعمها بعد. سجّلها في مدرستي بنفسك.');
+        if(job.mode !== 'roster' && Date.now() - clickedAt > 12000) return stop('صفحة «إرسال للموافقة» لم تعرض قائمة طلاب أعرفها.', true);
       }
       return auto('attend', at.length === 1 ? at[0] : null, 'الحصة مطابقة ✓ أفتح الحضور…', 'الحصة مطابقة ✓ اضغط «الحضور والتحفيز»');
+    }
+    var body = norm(document.body.innerText), dy = cell ? null : daily(body);
+    if(dy){
+      if(dy.el && dy.date) return auto('attend', dy.el, 'الحصة مطابقة ✓ أفتح الحضور…', 'الحصة مطابقة ✓ اضغط «الحضور والتحفيز»');
+      if(dy.wrong || (job.mode !== 'roster' && !today())){ var wk = byText('الجدول الأسبوعي'); return auto('weekly', wk.length === 1 ? wk[0] : null, 'أفتح الجدول الأسبوعي…', 'اضغط «الجدول الأسبوعي»، ثم ' + lessonName()); }
+      emptySince = since(emptySince);
+      if(Date.now() - emptySince > 5000) banner('اضغط «الحضور والتحفيز» في ' + lessonName());
+      return;
+    }
+    // صفحة الحضور المستقلة قبل ظهور الأسماء
+    if(!cell && body.indexOf('معلومات الحصه') >= 0 && body.indexOf('الحضور والتحفيز') >= 0){
+      emptySince = since(emptySince);
+      if(Date.now() - emptySince > 15000) return stop('لم أجد قائمة الطلاب في هذه الصفحة.', true);
+      return banner('أنتظر قائمة الطلاب…');
+    }
+    // الجدول الأسبوعي يفتح أحيانًا فاضيًا (فيديو المالك 2026-12-23): حصة اليوم تُفتح من اليومي
+    if(!cell && !manage && body.indexOf('الجدول الاسبوعي للمعلم') >= 0){
+      emptySince = since(emptySince);
+      if(Date.now() - emptySince < 5000) return banner('أنتظر حصص الجدول…');
+      var dl = byText('الجدول اليومي');
+      if(job.mode === 'roster' || today()) return auto('daily', dl.length === 1 ? dl[0] : null, 'الجدول الأسبوعي فاضٍ. أفتح اليومي…', 'اضغط «الجدول اليومي»، ثم ' + lessonName());
+      return banner('لم أجد خانة الحصة. اضغط «تحديث» أعلى الشاشة، أو اضغط في الجدول: ' + lessonName());
     }
     if(cell) return auto('cell', cell.el, 'أفتح الحصة…', 'اضغط في الجدول: ' + lessonName());
     var tt = byText('الجدول الدراسي');
@@ -381,11 +509,11 @@
     var err = el('div', '', 'font-size:13px;color:#8a2c2c;'); err.id = 'need';
     b.appendChild(el('div', null, 'position:sticky;bottom:-12px;background:#fff;padding:10px 0 12px;', [err, el('div', null, 'display:flex;gap:8px;', [btn('الأسماء صحيحة، تابع', 'link', function(){
       var now = table(), chosen = {}, add = {}, dup = false;
-      if(!now || now.broken || rows.some(function(r, i){ return !now.rows[i] || now.rows[i].tr !== r.tr || now.rows[i].id !== r.id || now.rows[i].key !== r.key; })) return stop('تغيّرت الصفحة أثناء المراجعة.');
+      if(!now || now.bad || now.broken || rows.some(function(r, i){ return !now.rows[i] || now.rows[i].tr !== r.tr || now.rows[i].id !== r.id || now.rows[i].key !== r.key; })) return stop('تغيّرت الصفحة أثناء المراجعة.');
       picks.forEach(function(x){ if(x[0].checked) add[x[1].s.id] = M.stamp(x[1].s, x[1].r); });
       sels.forEach(function(x){ var r = m.rows.filter(function(q){ return q.id === x[0].value; })[0]; if(!r) return; if(chosen[r.id]) dup = true; chosen[r.id] = 1; add[x[1].id] = M.stamp(x[1], r); });
       if(dup){ err.textContent = 'اخترت الاسم نفسه لطالبين. عدّل الاختيار.'; return; }
-      job.links = Object.assign({}, job.links, add); st.links = Object.assign({}, st.links, add);
+      st.links = Object.assign({}, st.links, keepLinks(add)); job.links = Object.assign({}, job.links, add);
       review(rows, proof, true);
     }, true), cancelBtn()])]));
   }
@@ -443,7 +571,7 @@
       try{
         var on = picks.filter(function(p){ return p.on.checked; }), now = table();
         // الصفحة قد تكون تغيّرت والنافذة مفتوحة: كل شيء يُفحص من جديد قبل أول نقرة
-        if(!now || now.broken || now.rows.length !== rows.length || !lessonProof() ||
+        if(!now || now.bad || now.broken || now.rows.length !== rows.length || !lessonProof() ||
            rows.some(function(r, i){ return now.rows[i].tr !== r.tr || now.rows[i].id !== r.id; })) return stop('تغيّرت الصفحة أثناء المراجعة.');
         snap = rows.map(function(r){ return {r: r, code: read(r), raw: raw(r)}; });
         var want = {}; on.forEach(function(p){ want[p.r.id] = p.code; });
@@ -453,7 +581,7 @@
         // إعادة القراءة: المطلوب كما طُلب، ومن لم يُطلب لم يتغيّر
         var bad = snap.some(function(x){ return !x.r.tr.isConnected || (want[x.r.id] !== undefined ? mainOf(x.r) !== want[x.r.id] : raw(x.r) !== x.raw); });
         if(bad) return await undo('الحالات بعد التعبئة لا تطابق المطلوب.');
-        targets = want;
+        targets = want; st.approval = approval();
         st.targets = want; st.left = m.flags.length + picks.length - on.length;
         set('filled', '');
         filled(on.length);
@@ -462,7 +590,7 @@
     }
   }
   function filled(n){
-    banner('عُبّئ ' + n + ' ولم يُحفظ. راجع ثم اضغط «حفظ» في الصفحة بنفسك.', [btn('تراجع', 'undo', async function(){
+    banner('عُبّئ ' + n + ' ولم يُحفظ. راجع ثم اضغط «' + (st.approval ? 'إرسال للموافقة' : 'حفظ') + '» في الصفحة بنفسك.', [btn('تراجع', 'undo', async function(){
       if(busy) return; busy = true; try{ await undo(null); } finally{ busy = false; }
     })], true);
     watchSave();
@@ -494,7 +622,7 @@
     if(t0 && t0.rows) t0.rows.forEach(function(r){ before[r.id] = r.tr.getAttribute('data-old-status'); });
     onClick = function(e){
       var b = e.isTrusted && e.target.closest && e.target.closest('button, a, input, [role="button"], [onclick]');
-      if(b && /حفظ/.test(norm(b.textContent || b.value))) clicked = true;   // ضغطة المعلم نفسه
+      if(b && (st.approval ? /ارسال للموافقه/ : /حفظ/).test(norm(b.textContent || b.value))) clicked = true;   // ضغطة المعلم نفسه
     };
     document.addEventListener('click', onClick, true);
     mo = new MutationObserver(function(list){
@@ -505,7 +633,7 @@
           var e = n.nodeType === 1 ? n : n.parentElement; if(!e || !visible(e) || e.closest(FORM)) return;
           var t = norm(e.innerText); if(!t || t.length > 200) return;
           if(/(لم يتم|تعذر|فشل|خطا|error|هل انت|هل تريد)/i.test(t)) return;
-          if(/(تم|تمت).{0,30}(الحفظ|حفظ|بنجاح)|حفظ.{0,30}بنجاح/.test(t)) confirmSaved();
+          if((/(تم|تمت).{0,30}(الحفظ|حفظ|بنجاح)|حفظ.{0,30}بنجاح/.test(t) || (st.approval && /(تم|تمت).{0,30}ارسال/.test(t)))) confirmSaved();
         });
       });
     });
@@ -526,12 +654,12 @@
   }
   function saved(){
     unwatch(); set('saved', '');
-    banner('✓ تم الحفظ في مدرستي.' + (st.left || job.left ? ' وبقي ' + (st.left || job.left) + ' يحتاج انتباهك.' : ''), [btn('إخفاء', 'hide', function(){ host.remove(); })], true);
+    banner((st.approval ? '✓ أُرسل للموافقة في مدرستي.' : '✓ تم الحفظ في مدرستي.') + (st.left || job.left ? ' وبقي ' + (st.left || job.left) + ' يحتاج انتباهك.' : ''), [btn('إخفاء', 'hide', function(){ host.remove(); })], true);
   }
 
   // ---- تقرير بنية الصفحة (بلا أسماء ولا أرقام) --------------------------------------------------------
   function probe(){
-    var K = /^(حاضر|غائب|متاخر|بعذر|بدون عذر|غائب بعذر|غائب بدون عذر|متاخر بعذر|متاخر بدون عذر|حفظ|الحضور والتحفيز|الجدول الدراسي|الصفحه الرئيسيه|اداره الحصص|التاريخ|الحصه|الفصل|الصف|الشعبه|الماده|اسم الطالب)\s*:?$/;
+    var K = /^(حاضر|غائب|متاخر|بعذر|بدون عذر|غائب بعذر|غائب بدون عذر|متاخر بعذر|متاخر بدون عذر|حفظ|ارسال للموافقه|معلومات الحصه|الحضور والتحفيز|الجدول الدراسي|الصفحه الرئيسيه|اداره الحصص|التاريخ|الحصه|الفصل|الصف|الشعبه|الماده|اسم الطالب)\s*:?$/;
     var m = function(s){ return String(s).replace(/\S*@\S*/g, '<mail>').replace(/[0-9a-f]{8}-[0-9a-f-]{20,}/gi, '<id>').replace(/[0-9٠-٩]+/g, '#').replace(/[\u0600-\u06FF]+/g, 'ع').slice(0, 70); };
     // شكل النص لا محتواه: التاريخ والحصة والفصل هي ما يلزم لإصلاح التحقق
     var shape = function(t){
@@ -539,17 +667,21 @@
       return norm(t).slice(0, 160).replace(/\d/g, '#').replace(/[\u0621-\u064A]+/g, function(x){ return w[x] || w[x.replace(/^ال/, '')] ? x : 'ع'; }).replace(/[A-Za-z]+/g, 'a');
     };
     var out = ['path ' + m(decodeURIComponent(location.pathname)) + ' w' + innerWidth], n = 0;
-    (function walk(e, d){
+    var tb = arr(document.querySelectorAll('table')).filter(function(x){ return visible(x) && /اسم الطالب/.test(norm(x.textContent)); })[0];
+    var walk = function(e, d){
       if(/^(SCRIPT|STYLE|LINK|META|NOSCRIPT|SVG|PATH|BR|TEMPLATE)$/i.test(e.tagName) || n > 700 || e === host || e.type === 'hidden' || e.type === 'password') return;
       n++; var s = e.tagName.toLowerCase();
-      ['id', 'class', 'name', 'type', 'role'].forEach(function(a){ var v = e.getAttribute(a); if(v) s += ' ' + a + '=' + m(v); });
+      ['id', 'class', 'name', 'type', 'role', 'for'].forEach(function(a){ var v = e.getAttribute(a); if(v) s += ' ' + a + '=' + m(v); });
+      arr(e.attributes).forEach(function(a){ if(/^(data-|on)/.test(a.name)) s += ' ' + m(a.name); });   // أسماؤها لا قيمها
       if(/^(radio|checkbox)$/.test(e.type)) s += ' value=' + String(e.value).slice(0, 3).replace(/[^\d]/g, '?') + (e.checked ? ' [on]' : '');
       if(!visible(e)) s += ' [مخفي]';
       var t = arr(e.childNodes).filter(function(x){ return x.nodeType === 3; }).map(function(x){ return x.data; }).join(' ').replace(/\s+/g, ' ').trim();
-      if(t) s += ' "' + (K.test(norm(t)) ? t : e.closest(FORM) ? '…' : shape(t)) + '"';
+      if(t) s += ' "' + (K.test(norm(t)) ? t : e.closest(FORM) || (tb && tb.contains(e)) ? '…' : shape(t)) + '"';
       out.push(new Array(Math.min(d, 25) + 1).join(' ') + s);
       var seen = {}; arr(e.children).forEach(function(c){ var k = c.tagName + c.className; seen[k] = (seen[k] || 0) + 1; if(seen[k] <= (/^T[DH]$/.test(c.tagName) ? 12 : 2)) walk(c, d + 1); });
-    })(document.body, 0);
+    };
+    if(tb){ out.push('-- جدول الطلاب'); walk(tb, 0); out.push('-- الصفحة'); }
+    n = 0; walk(document.body, 0);
     return out.join('\n');
   }
 
@@ -559,6 +691,7 @@
       if(job && job.run === j.run && timer) return;
       job = j; job.dayName = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'][new Date(job.dateIso + 'T12:00:00Z').getUTCDay()];
       if(job.targets) targets = job.targets;
+      st.approval = !!job.approval;
       set(job.targets ? 'filled' : 'nav', ''); loop();
     },
     state: function(){ return JSON.stringify(st); },

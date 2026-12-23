@@ -393,7 +393,7 @@
         var o = null; try{ o = JSON.parse(r.state); }catch(e){}
         if(!o || mdrSheet() !== s) return;
         t.textContent = o.sig !== mdrHash(mdrSig(s)) ? 'لم يُنقل (تغيّر الحضور بعد آخر نقل)'
-          : (o.phase === 'saved' ? 'تم الحفظ' : 'عُبّئ ولم يُحفظ') + (o.left ? '، وبقي ' + o.left + ' يحتاج انتباهك' : '');
+          : (o.phase === 'saved' ? (o.approval ? 'أُرسل للموافقة' : 'تم الحفظ') : (o.approval ? 'عُبّئ ولم يُرسل' : 'عُبّئ ولم يُحفظ')) + (o.left ? '، وبقي ' + o.left + ' يحتاج انتباهك' : '');
       }).catch(function(){});
     };
     window.renderCrmLessonSheet = function(){ var r = draw0.apply(this, arguments); try{ paint(); }catch(e){} return r; };
