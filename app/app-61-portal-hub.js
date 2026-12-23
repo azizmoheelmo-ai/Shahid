@@ -495,7 +495,7 @@ function phSetupHtml(st){
     new: { t: n.none === n.total ? 'لنبدأ بالبطاقات' : `${n.none} بلا رمز صالح`, p: n.none === n.total ? ['ضغطة واحدة تجهّز الرموز وتنشر الصفحات وتفتح الطباعة.'] : ['أُضيفوا بعد البقية أو انتهت رموزهم.', entered],
       id: 'spCardsBtn', icon: 'print', b: st.busy ? 'جارٍ تجهيز الرموز...' : `${n.none === n.total ? 'تجهيز البطاقات وطباعتها' : 'تجهيز بطاقاتهم وطباعتها'} (${n.none})`, go: "spCardsAll('new')", h: n.none === n.total ? 'لا تحتاج أي خطوة قبلها' : 'لا يمسّ بطاقات غيرهم' },
     publish: { t: n.unpub ? 'بقي نشر الصفحات' : (entered || 'الصفحات منشورة'), p: n.unpub ? [`لم تُنشر صفحة ${people(n.unpub)}`] : [pubText, left],
-      id: 'spPublishBtn', icon: 'publish', b: st.publishing ? 'جارٍ النشر...' : (n.unpub ? 'نشر صفحات الطلاب' : 'نشر آخر الدرجات للطلاب'), go: 'spPublish()', h: n.unpub ? 'لا يرى الطالب شيئًا قبل النشر' : 'تعديل الدرجات لا يصل للطلاب حتى تنشر' },
+      id: 'spPublishBtn', icon: 'publish', b: st.publishing ? 'جارٍ النشر...' : (n.unpub ? 'نشر صفحات الطلاب' : 'نشر آخر الدرجات للطلاب'), go: 'spPublish()', h: n.unpub ? 'لا يرى الطالب شيئًا قبل النشر' : (portalAutoOn() ? 'تعديل الدرجات يصل للطلاب وحده بعد دقائق' : 'تعديل الدرجات لا يصل للطلاب حتى تنشر') },
     print: { t: entered || (n.printed === n.issued ? 'بانتظار دخول الطلاب' : 'جاهزة للطباعة'), p: [pubText, entered ? left : 'لم يدخل أحد بعد'],
       id: 'spPrintBtn', icon: 'print', b: `طباعة بطاقات ${entered ? 'الباقين' : 'الدخول'} (${n.issued})`, go: "spPrintCards('issued')",
       h: n.unused > n.issued ? `بطاقات ${n.unused - n.issued} غيرهم صدرت قبل حفظ الرموز` : 'اطبعها متى شئت، من أي جهاز تدخل منه حسابك' },
@@ -525,6 +525,7 @@ function phSetupHtml(st){
       ${phUnprinted(st) ? '<p class="tlx-note">تعذّر حفظ الرموز في حسابك: اطبعها قبل مغادرة الشاشة.</p>' : ''}
     </section>
     <div class="tlx-box">${rows.join('')}</div>
+    ${n.total > n.none || lastPub ? portalAutoSwitchHtml() : ''}
     ${phSheetHtml(st)}`;
 }
 
@@ -534,7 +535,7 @@ function phSheetHtml(st){
   if(st.sheet !== 'perm' && st.sheet !== 'info') return '';
   const title = st.sheet === 'perm' ? 'ما يُسمح للطلاب' : 'ماذا يرى الطالب؟';
   const body = st.sheet === 'perm' ? phPermHtml(st) : `<p class="sp-txt">يدخل الطالب من <bdi dir="ltr">${escapeHtml(portalUrl())}</bdi> أو بمسح رمز بطاقته، ويرى آخر ما نشرته: درجاته بالبنود والاختبارات والمهام والواجبات والحضور والتشخيص والمتابعات والمواقف — عدا ملاحظاتك الخاصة.</p>
-    <p class="sp-txt">تعديل الدرجات لا يصل له حتى تنشر، وتُنشر الصفحات تلقائيًا بعد قفل أي فترة.</p>
+    <p class="sp-txt">${portalAutoOn() ? 'تعديل الدرجات يصل له وحده بعد دقيقة أو دقيقتين من آخر رصد، ما دام التطبيق مفتوحًا. وما عداها (كالحضور والمواقف) يصل مع أول تحديث أو نشر.' : 'تعديل الدرجات لا يصل له حتى تنشر.'} وتُنشر الصفحات تلقائيًا بعد قفل أي فترة.</p>
     <p class="sp-txt">بطاقة من دخل صفحته تُطبع بلا رمز: يدخل بكلمة مروره مرة، ثم تفتح صفحته مباشرة 30 يومًا.</p>`;
   return `<div class="crm-bsheet-overlay" onclick="if(event.target===this)phSheet(null)"><div class="crm-bsheet" role="dialog" aria-modal="true" aria-label="${title}"><div class="crm-bsheet-grab"></div>
     <div class="crm-bsheet-head"><b>${title}</b><button type="button" class="crm-bsheet-x" aria-label="إغلاق" onclick="phSheet(null)">✕</button></div>

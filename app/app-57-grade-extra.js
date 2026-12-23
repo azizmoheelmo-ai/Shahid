@@ -468,6 +468,7 @@ async function gradeExtraApply(moves, studentOf){
 
 /* بعد أي تغيير: يُعاد تحميل الكشف (الدرجات الفعلية تتغيّر)، ويُرسم الكشف الظاهر إن كان للشعبة نفسها */
 async function gradeExtraReload(ctx){
+  if(typeof portalPagesStale === 'function') portalPagesStale(ctx.sectionId);
   const fresh = await loadCrmGradeSheet(ctx.sectionId);
   if(typeof afterCrmGradesChanged === 'function') afterCrmGradesChanged();
   if(!fresh.error && typeof crmGrades !== 'undefined' && crmGrades && crmGrades.sectionId === ctx.sectionId && crmGrades.year === fresh.year && crmGrades.semester === fresh.semester){

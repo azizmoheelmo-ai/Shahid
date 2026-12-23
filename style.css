@@ -3539,6 +3539,8 @@ select.tlx-inp{min-height:44px;}
 .tlx-choice.is-on{border-color:var(--navy);background:var(--ui-info-bg);}
 .tlx-choice.is-on > i{background:var(--navy);border-color:var(--navy);}
 .tlx-choice:disabled{opacity:.55;cursor:default;}
+.ph-auto{margin-top:12px;}
+.ph-auto .cust-row{border:0;margin:0;background:none;}
 .ph-sheet{padding:4px 0 calc(18px + env(safe-area-inset-bottom, 0px));text-align:right;}
 .ph-sheet > .sp-txt:first-child{margin:0 0 10px;}
 .spg-ask{display:grid;gap:8px;margin-top:14px;}

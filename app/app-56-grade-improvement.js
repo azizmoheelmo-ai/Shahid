@@ -837,6 +837,7 @@ async function saveImproveSheet(){
 
 /* بعد أي تغيير: عمود المهام يُعاد حسابه (الزيادة داخله محفوظة)، والكشف الظاهر لنفس الشعبة يُعاد رسمه */
 async function improveAfterChange(sectionId, term, target){
+  if(typeof portalPagesStale === 'function') portalPagesStale(sectionId);
   if(target === 'task' && typeof syncTaskColumn === 'function'){
     try{
       const col = await findKindColumn(sectionId, term, 'task');

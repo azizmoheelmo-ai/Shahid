@@ -1234,6 +1234,7 @@ async function saveCrmGradeColumn(){
   if(d.category === 'tests') await tlApplyFromForm({ year: g.year, semester: g.semester }, before ? before.name : null, draft.name);
   closeCrmModal();
   crmGradeColumnDraft = null;
+  if(typeof portalPagesStale === 'function') portalPagesStale(); /* الاسم والدرجة العظمى لا يدخلان سجل الدرجات */
   afterCrmGradesChanged();
   renderCrmGrades();
 }
@@ -1264,9 +1265,10 @@ async function deleteCrmGradeColumn(columnId){
   if(!error) await improveAfterItemDelete(choice);
   crmGradeBusy = false;
   if(error){ await trashDiscard(prot.id); showToast('تعذّر الحذف: ' + gradeDbErrorMessage(error), 'error'); return; }
+  if(typeof portalPagesStale === 'function') portalPagesStale();
   afterCrmGradesChanged();
   renderCrmGrades();
-  trashOfferUndo('حُذف العمود', prot.id, async () => { afterCrmGradesChanged(); if(crmGrades) await renderCrmGrades(); });
+  trashOfferUndo('حُذف العمود', prot.id, async () => { if(typeof portalPagesStale === 'function') portalPagesStale(); afterCrmGradesChanged(); if(crmGrades) await renderCrmGrades(); });
 }
 
 /* شعب المعلم التي لها كشف في هذا الفصل (أعمدة أساسية) — والحالية دائمًا */
