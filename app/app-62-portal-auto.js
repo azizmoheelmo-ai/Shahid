@@ -15,7 +15,8 @@
    ============================================================ */
 
 const SPA_KEY = 'sp_auto_';
-const SPA_EVERY_MS = 60000;
+const SPA_EVERY_MS = 30000;
+const SPA_OPEN_MS = 3000; /* بعد فتح «إدارة الصف»: ما فات يُنشر فورًا، فجلسة قصيرة على الجوال تكفي */
 const SPA_SETTLE_MS = 55000;
 const SPA_RETRY_MS = 5 * 60000;
 const SPA_NO_PAGES_MS = 10 * 60000;
@@ -27,7 +28,7 @@ function portalAutoOn(){
   return !(typeof appFeatures !== 'undefined' && appFeatures && appFeatures.portalAuto === false);
 }
 
-/* على الجهاز لكل معلم: through = آخر سطر سجل شمله نشر الشعبة، marks = شعب تغيّر فيها ما لا يدخل السجل. أرقام فقط بلا درجات */
+/* على الجهاز لكل معلم: through = آخر سطر سجل شمله نشر الشعبة، marks = وقت آخر تغيير لا يدخل السجل. أرقام فقط بلا درجات */
 function spaStore(uid){
   let o = null;
   try{ o = JSON.parse(localStorage.getItem(SPA_KEY + uid) || '{}'); } catch(e){}
@@ -44,7 +45,7 @@ function portalPagesStale(sectionId){
   const ids = sectionId ? [sectionId] : (typeof crmSections !== 'undefined' ? crmSections : []).map(s => s.id);
   if(!ids.length) return;
   const s = spaStore(currentUser.id);
-  ids.forEach(id => { s.marks[id] = (Number(s.marks[id]) || 0) + 1; });
+  ids.forEach(id => { s.marks[id] = Math.max(Date.now(), (Number(s.marks[id]) || 0) + 1); });
   spaSave(currentUser.id, s);
 }
 
@@ -64,6 +65,12 @@ function spaPublishedSections(students, snaps, term){
 function spaIsStale(latest, publishedAt, through, mark){
   if(Number(mark) > 0) return true;
   return !!latest && Number(latest.id) > (Number(through) || 0) && Date.parse(latest.changed_at) > publishedAt - SPA_OVERLAP_MS;
+}
+
+/* دالة صرفة: هدأ الرصد؟ آخر تغيير مضى عليه SPA_SETTLE_MS بساعة الجهاز، أو رأيناه نفسه قبلها (ساعة جهاز متأخرة لا توقف النشر) */
+function spaSettled(latest, mark, seenAt, nowMs){
+  const last = Math.max(latest ? Date.parse(latest.changed_at) || 0 : 0, Number(mark) || 0);
+  return nowMs - last >= SPA_SETTLE_MS || (seenAt !== null && nowMs - seenAt >= SPA_SETTLE_MS);
 }
 
 async function spaLatest(uid, sectionId){
@@ -107,8 +114,9 @@ async function portalAutoTick(){
       if(!spaIsStale(latest, publishedAt, s.through[sec], mark)){ run.seen.delete(sec); continue; }
       const sig = (latest ? latest.id : 0) + '|' + mark, was = run.seen.get(sec);
       waiting = true;
-      if(!was || was.sig !== sig){ run.seen.set(sec, { sig, at: now }); continue; }
-      if(now - was.at < SPA_SETTLE_MS) continue;
+      const seenAt = was && was.sig === sig ? was.at : null;
+      if(seenAt === null) run.seen.set(sec, { sig, at: now });
+      if(!spaSettled(latest, mark, seenAt, now)) continue;
       const t = crmCurrentTerm();
       if(t.year + '|' + t.semester !== termKey || !portalAutoOn()) return; /* بدّل الفصل أو أطفأ التحديث أثناء الفحص */
       publishing = true;
@@ -134,6 +142,11 @@ async function portalAutoTick(){
   } finally {
     spAutoBusy = false;
   }
+}
+
+/* من فتح «إدارة الصف» بعد تحميل الطلاب (app-04) */
+function portalAutoOnOpen(){
+  if(typeof setTimeout === 'function') setTimeout(portalAutoTick, SPA_OPEN_MS);
 }
 
 /* المفتاح في «صفحات الطلاب ← الإعداد» */

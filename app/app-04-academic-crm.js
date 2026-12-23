@@ -1004,6 +1004,7 @@ async function showClassroomManagement(){
     loadCrmStudents()
   ]);
 
+  if(typeof portalAutoOnOpen === 'function') portalAutoOnOpen(); /* درجات عُدّلت ولم تصل لصفحات الطلاب (app-62) */
   crmStuView = { mode: 'home', sectionId: null };
   renderCrmStudentsList();
   renderCrmLinkBanner();
