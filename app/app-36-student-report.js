@@ -453,6 +453,7 @@ function buildStudentReportHtml2(ctx){
   if(hasRows){
     body += `<div class="sec long"><h2>${analytic ? 'درجات البنود مقارنةً بمتوسط الشعبة' : 'درجات البنود'}</h2>${srItemsTableHtml(ctx.rows, ctx.rules, analytic)}`;
     const notes = ['ما لم يُرصد لا يُحسب على الطالب.'];
+    if(gradeTestsModeNote() && ctx.rows.some(r => r.category === 'tests')) notes.push(gradeTestsModeNote());
     if(!ctx.noDx && dx && !dx.overallJudged) notes.push('لا أدلة كافية للحكم على المستوى العام' + (o.incomplete ? ' (الرصد غير مكتمل).' : '.'));
     notes.push(`المستوى: متفوق ${srNum(ctx.rules.top + '%')} فأكثر · يحتاج تحسين أقل من ${srNum(ctx.rules.pass + '%')} (حدّان يضبطهما المعلم).`);
     body += `<div class="fn">${notes.join(' ')}</div></div>`;

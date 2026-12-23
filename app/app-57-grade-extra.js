@@ -126,6 +126,43 @@ function extraAutoTargets(columns, scores, studentId, chosen){
   }).filter(Boolean).sort((a, b) => a.pct - b.pct || a.i - b.i);
 }
 
+/* ترحيل رصيد طالب إلى أعلى اختبار له (4.21، قرار المعلم): كل رصيده على اختباره الأساسي الأعلى قبل الترحيل.
+   ما رُحِّل سابقًا إلى اختبار أساسي آخر، أو إلى بند مكتمل فلم يُضف شيئًا، يُسحب أولًا (undo) ليُصرف على الأعلى — فلا يُحسب مرتين.
+   ولا يُسحب شيء إن كفى المتاح لملء الأعلى. entry = عنصر فهرس الرصيد. ترجع { target, undo: [moves], moves, from, to } أو null إن لم ترتفع درجته */
+function planBestTestMoves(columns, scores, studentId, entry, rate){
+  const r = Number(rate);
+  if(!entry || !(r > 0)) return null;
+  const rowOf = id => (scores || []).find(s => s.column_id === id && s.student_id === studentId);
+  const tests = gradeMainTests((columns || []).filter(c => c.category === 'tests'), c => Number(c.max_score)).map(c => {
+    const row = rowOf(c.id);
+    if(!row || row.score === null || row.score === undefined) return null;
+    const base = row.xfer ? row.xfer.orig : Number(row.score);
+    return base === null ? null : { id: c.id, max: Number(c.max_score), base, now: Number(row.score) };
+  }).filter(Boolean);
+  if(!tests.length) return null;
+  const best = tests.reduce((a, t) => {
+    const d = t.base / t.max - a.base / a.max;
+    return d > 1e-9 || (Math.abs(d) <= 1e-9 && t.now / t.max > a.now / a.max + 1e-9) ? t : a;
+  });
+  const from = Math.max(...tests.map(t => t.now / t.max));
+  const room = extraR2(best.max - best.now);
+  const main = new Set(tests.map(t => t.id));
+  const useless = m => { const row = rowOf(m.target_column_id); return !!(row && row.xfer && !(Number(row.xfer.add) > 0)); };
+  const build = undo => {
+    const back = new Map();
+    undo.forEach(m => { const k = m.column_id + '|' + Number(m.period); back.set(k, (back.get(k) || 0) + Number(m.used)); });
+    const sources = entry.sources.map(s => ({ column_id: s.column_id, period: s.period, avail: extraR2(s.avail + (back.get(s.column_id + '|' + s.period) || 0)) }));
+    const moves = planExtraMoves(sources, [{ id: best.id, room }], r);
+    return { target: best.id, undo, moves, from, to: (best.now + moves.reduce((a, m) => a + m.given, 0)) / best.max };
+  };
+  let plan = build([]);
+  if(room - r * plan.moves.reduce((a, m) => a + m.used, 0) >= r){
+    const undo = entry.moves.filter(m => m.target_column_id !== best.id && (main.has(m.target_column_id) || useless(m)));
+    if(undo.length) plan = build(undo);
+  }
+  return plan.moves.length && plan.to > from + 1e-9 ? plan : null;
+}
+
 /* نص قيمة النقطة → { value } أو { error } (أكبر من صفر، حتى 40، بمنزلتين) */
 function parseExtraRate(text){
   const raw = String(text == null ? '' : text).trim().replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[٫,]/g, '.');
@@ -288,10 +325,15 @@ function gradeExtraListHtml(ctx){
   const list = rows.map(({ st, e }) => `<button type="button" class="tlx-row" onclick="openGradeExtraStudent('${st.id}')">
       <span class="tlx-row-main"><b>${escapeHtml(st.full_name)}</b><small>${e.used > 0 ? `رُحِّل منه ${formatScore(e.used)}` : 'لم يُرحَّل شيء'}</small></span>
       <span class="tlx-pill ${e.avail > 0 ? 'is-gold' : 'is-ok'}">${e.avail > 0 ? 'رصيد ' + formatScore(e.avail) : 'رُحِّل كله'}</span><span class="tlx-chev" aria-hidden="true">‹</span></button>`).join('');
-  const auto = withAvail.length ? `<div class="tlx-sec">توزيع تلقائي</div>
-    ${gradeExtraRateHtml(ctx)}${gradeExtraTargetChipsHtml(ctx)}
+  const best = gradeExtraBestPlans(ctx, null).length;
+  const bestHtml = gradeTestsMode() !== 'avg' ? `<div class="tlx-sec">إلى أعلى اختبار</div>
+    ${gradeExtraRateHtml(ctx)}
+    <p class="crm-gs-note" style="margin:0 0 8px;">${best ? 'ينقل رصيد كل طالب إلى أعلى اختبار له، حتى يبلغ درجته العظمى. وما رُحِّل سابقًا إلى اختبار آخر يُسحب ويُنقل إليه.' : 'لا أحد ترتفع درجته بترحيل جديد: كل رصيد في مكانه، أو أعلى اختبار مكتمل.'}</p>
+    ${best ? `<button type="button" class="tlx-btn is-navy" id="gxBestAll" onclick="runGradeExtraBest(null)"${gradeExtraBusy ? ' disabled' : ''}>رحّل إلى أعلى اختبار (${best})</button>` : ''}` : '';
+  const auto = bestHtml + (withAvail.length ? `<div class="tlx-sec">توزيع تلقائي</div>
+    ${bestHtml ? '' : gradeExtraRateHtml(ctx)}${gradeExtraTargetChipsHtml(ctx)}
     <p class="crm-gs-note" style="margin:0 0 8px;">يملأ البنود الأقل نسبة أولًا لكل طالب، ولا يملأ بندًا لم يُرصد له بعد. ويمكن التراجع عن كل ترحيل.</p>
-    <button type="button" class="tlx-btn is-navy" id="gxAutoAll" onclick="runGradeExtraAuto(null)"${gradeExtraBusy ? ' disabled' : ''}>وزّع رصيد ${withAvail.length === 1 ? 'الطالب' : 'الطلاب (' + withAvail.length + ')'} تلقائيًا</button>` : '';
+    <button type="button" class="tlx-btn ${bestHtml ? 'is-ghost' : 'is-navy'}" id="gxAutoAll" onclick="runGradeExtraAuto(null)"${gradeExtraBusy ? ' disabled' : ''}>وزّع رصيد ${withAvail.length === 1 ? 'الطالب' : 'الطلاب (' + withAvail.length + ')'} تلقائيًا</button>` : '');
   return gradeExtraHead(ctx) + intro + `<div class="tlx-sec" style="margin-top:0;">الطلاب (${rows.length})</div><div class="tlx-box" style="margin-bottom:10px;">${list}</div>` + auto;
 }
 
@@ -439,7 +481,7 @@ async function gradeExtraReload(ctx){
 
 function gradeExtraSetBusy(on){
   gradeExtraBusy = on;
-  ['gxSave', 'gxAutoOne', 'gxAutoAll'].forEach(id => { const b = document.getElementById(id); if(b) b.disabled = on; });
+  ['gxSave', 'gxAutoOne', 'gxAutoAll', 'gxBestAll'].forEach(id => { const b = document.getElementById(id); if(b) b.disabled = on; });
   document.querySelectorAll('#gradeExtraBox .tlx-btn.is-ghost, #gradeExtraBox .tlx-x').forEach(b => { b.disabled = on; });
 }
 
@@ -481,7 +523,7 @@ async function runGradeExtraAuto(studentId){
   if(!plans.length){ showToast('لا بند مرصود فيه متسع لهذا الرصيد (أو قيمة النقطة أكبر من المتبقي)', 'error'); return; }
   const points = plans.reduce((a, p) => a + p.moves.reduce((b, m) => b + m.used, 0), 0);
   const ok = await showConfirm(`سيُرحَّل ${formatScore(points)} ${points === 1 ? 'نقطة' : 'نقاط'} من رصيد ${plans.length === 1 ? 'طالب واحد' : plans.length + ' طلاب'} (كل نقطة = ${formatScore(rate.value)}) إلى بنودهم الأقل نسبة. يمكن التراجع عن كل ترحيل من صفحة الطالب هنا.`);
-  if(gradeExtraCtx !== ctx) return;
+  if(gradeExtraCtx !== ctx || gradeExtraBusy) return; /* نقرتان قبل ظهور السؤال: الأولى فقط تُنفَّذ */
   if(!ok){ paintGradeExtra(); return; }
   paintGradeExtra(); /* السؤال استعمل النافذة نفسها */
   gradeExtraSetBusy(true);
@@ -494,6 +536,54 @@ async function runGradeExtraAuto(studentId){
     }
     if(failed) showToast(`تعذّر إكمال التوزيع (${done} ترحيل تم): ` + gradeExtraErrorText(failed), 'error');
     else showToast('وُزِّع الرصيد', 'ok');
+    await gradeExtraReload(ctx);
+  } finally {
+    gradeExtraSetBusy(false);
+    if(gradeExtraCtx === ctx) paintGradeExtra();
+  }
+}
+
+/* خطط «إلى أعلى اختبار» لطالب أو لكل الشعبة: [{ id, plan }] لمن ترتفع درجته فقط */
+function gradeExtraBestPlans(ctx, studentId){
+  const rate = parseExtraRate(ctx.rate);
+  if(rate.error) return [];
+  const ids = studentId ? [studentId] : crmStudentsOfSection(ctx.sectionId).map(s => s.id);
+  return ids.map(id => ({ id, plan: planBestTestMoves(ctx.g.columns, ctx.g.scores, id, gradeExtraOf(ctx.g, id), rate.value) })).filter(x => x.plan);
+}
+
+/* ينقل رصيد كل طالب إلى أعلى اختبار له. يعيد قراءة الكشف بعد التأكيد: الخطة من أحدث نسخة لا مما كان معروضًا */
+async function runGradeExtraBest(studentId){
+  const ctx = gradeExtraCtx;
+  if(!ctx || gradeExtraBusy) return;
+  const rate = parseExtraRate(ctx.rate);
+  if(rate.error){ showToast(rate.error, 'error'); return; }
+  const shown = gradeExtraBestPlans(ctx, studentId);
+  if(!shown.length){ showToast('لا أحد ترتفع درجته بالترحيل إلى أعلى اختبار', 'error'); return; }
+  const points = shown.reduce((a, p) => a + p.plan.moves.reduce((b, m) => b + m.used, 0), 0);
+  const back = shown.filter(p => p.plan.undo.length).length;
+  const ok = await showConfirm(`سيُرحَّل ${formatScore(points)} ${points === 1 ? 'نقطة' : 'نقاط'} (كل نقطة = ${formatScore(rate.value)}) إلى أعلى اختبار لـ${shown.length === 1 ? 'طالب واحد' : shown.length + ' طلاب'}.${back ? ` ومنهم ${back} يُسحب ما رُحِّل له سابقًا إلى بند آخر ويُنقل.` : ''} يمكن التراجع عن كل ترحيل من صفحة الطالب هنا.`);
+  if(gradeExtraCtx !== ctx || gradeExtraBusy) return; /* نقرتان قبل ظهور السؤال: الأولى فقط تُنفَّذ */
+  if(!ok){ paintGradeExtra(); return; }
+  paintGradeExtra(); /* السؤال استعمل النافذة نفسها */
+  gradeExtraSetBusy(true);
+  const uid = currentUser.id;
+  let failed = null, done = 0;
+  try{
+    const fresh = await loadCrmGradeSheet(ctx.sectionId);
+    if(!currentUser || currentUser.id !== uid) return;
+    if(fresh.error) failed = fresh.error;
+    else for(const { id, plan } of gradeExtraBestPlans({ sectionId: ctx.sectionId, rate: String(rate.value), g: fresh }, studentId)){
+      /* السحب ثم الترحيل: لو انقطع بينهما بقيت النقاط في رصيد الطالب (لا تضيع)، وإعادة الضغط تُكمل */
+      if(plan.undo.length){
+        const { error } = await sb.from('classroom_grade_extra_moves').delete().eq('teacher_id', uid).in('id', plan.undo.map(m => m.id));
+        if(error){ failed = error; break; }
+      }
+      const res = await gradeExtraApply(plan.moves, () => id);
+      if(res.error){ failed = res.error; break; }
+      done++;
+    }
+    if(failed) showToast(`تعذّر إكمال الترحيل (اكتمل لـ${done} من الطلاب) — أعد الضغط لإكماله: ` + gradeExtraErrorText(failed), 'error');
+    else showToast(`رُحِّل رصيد ${done === 1 ? 'طالب واحد' : done + ' طلاب'} إلى أعلى اختبار`, 'ok');
     await gradeExtraReload(ctx);
   } finally {
     gradeExtraSetBusy(false);

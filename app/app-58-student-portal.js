@@ -111,6 +111,7 @@ function portalPayload(c, more){
     rules: { pass: c.rules.pass, top: c.rules.top },
     overall: { pts: spNum(o.pts), max: spNum(o.max), pct: spNum(o.pct), incomplete: !!o.incomplete, judged: !!(c.dx && c.dx.overallJudged) },
     items: portalItems(c.rows),
+    testsNote: gradeTestsModeNote(),
     dx: (c.rows || []).length ? portalDxRows(c.dx) : [],
     tasks: (ex.tasks || []).map(t => ({ title: t.title, due: t.due || '', result: t.result })),
     homework: c.homework ? { counts: { total: c.homework.total, submitted: c.homework.submitted || 0, partial: c.homework.partial || 0, late: c.homework.late || 0, missing: c.homework.missing || 0 }, list: hwList } : null,

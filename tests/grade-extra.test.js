@@ -390,6 +390,6 @@ test('SQL: النقرة والترحيل ذرّيان تحت قفل الطالب
 test('الاستعلامات: كل قراءة/حذف في app-57 تحمل teacher_id صراحةً', () => {
   const src = read('app/app-57-grade-extra.js');
   const q = src.split('sb.from(').slice(1).filter(x => /^'classroom_grade_extra(_moves)?'\)/.test(x)).map(x => x.split(/;|\n\s*sb\./)[0]);
-  assert.equal(q.length, 5);
+  assert.equal(q.length, 6);
   q.forEach(s => assert.match(s, /\.eq\('teacher_id', (uid|currentUser\.id)\)/, s.slice(0, 80)));
 });
