@@ -82,6 +82,8 @@ function normalizeFeatures(raw){
   /* طريقة احتساب الاختبارات (app-17): أعلى اختبار بدل المتوسط */
   const tm = typeof normalizeTestsMode === 'function' ? normalizeTestsMode(raw && raw.testsMode) : null;
   if(tm) out.testsMode = tm;
+  /* تحديث صفحات الطلاب تلقائيًا بعد تعديل الدرجات (app-62): مفعّل في الأصل، ولا يُخزَّن إلا الإطفاء */
+  if(raw && raw.portalAuto === false) out.portalAuto = false;
   /* حدود تحليل الدرجات (app-31) */
   const ar = typeof normalizeGradeRules === 'function' ? normalizeGradeRules(raw && raw.analysisRules) : null;
   if(ar) out.analysisRules = ar;

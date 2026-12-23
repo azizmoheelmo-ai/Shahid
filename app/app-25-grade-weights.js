@@ -153,7 +153,7 @@ function gsTestsModeHtml(){
   const cur = gradeTestsMode();
   return `<div class="tlx-lbl">كيف تُحسب درجة الاختبارات؟</div><div class="tlx-chips">${Object.keys(GRADE_TESTS_MODES).map(k =>
     `<button type="button" class="tlx-chip${cur === k ? ' is-on' : ''}" aria-pressed="${cur === k}" onclick="setGradeTestsMode('${k}')"${gsTestsModeBusy ? ' disabled' : ''}>${GRADE_TESTS_MODES[k].label}</button>`).join('')}</div>
-    <p class="crm-gs-note" style="margin:6px 0 10px;">${GRADE_TESTS_MODES[cur].note} يُطبَّق على كل شعبك، ولا يغيّر أي درجة مرصودة. وصفحات الطلاب تبقى على آخر نشر حتى تنشرها من جديد.</p>`;
+    <p class="crm-gs-note" style="margin:6px 0 10px;">${GRADE_TESTS_MODES[cur].note} يُطبَّق على كل شعبك، ولا يغيّر أي درجة مرصودة. ${typeof portalAutoOn === 'function' && portalAutoOn() ? 'وتتحدّث صفحات الطلاب المنشورة بعده تلقائيًا.' : 'وصفحات الطلاب تبقى على آخر نشر حتى تنشرها من جديد.'}</p>`;
 }
 
 async function setGradeTestsMode(mode){
@@ -170,6 +170,7 @@ async function setGradeTestsMode(mode){
   paint();
   if((normalizeTestsMode(appFeaturesSaved.testsMode) || 'avg') !== mode) return; /* فشل الحفظ: أُعيد السابق مع رسالته */
   showToast('تُحسب الاختبارات الآن: ' + GRADE_TESTS_MODES[mode].label, 'ok');
+  if(typeof portalPagesStale === 'function') portalPagesStale();
   afterCrmGradesChanged();
 }
 
@@ -416,7 +417,7 @@ async function saveCrmGradeSettings(opts){
   done();
   crmWeightsDraft = null;
   showToast('حُفظ إعداد الدرجات لكل شعبك ✓', 'ok');
-  if(typeof afterCrmGradesChanged === 'function') afterCrmGradesChanged();
+  if(typeof portalPagesStale === 'function') portalPagesStale(); if(typeof afterCrmGradesChanged === 'function') afterCrmGradesChanged();
   if(opts && opts.stay) renderCrmGrades(); else closeCrmGradeSettings();
   return true;
 }
@@ -565,9 +566,9 @@ function deleteGradeComponent(key){
     const { error } = await sb.from('classroom_grade_columns').delete().eq('teacher_id', uid).in('id', cols.map(c => c.id));
     if(error){ await trashDiscard(prot.id); throw error; }
     if(toolWasOn) await setAppToolOn(toolKey, false);
-    if(typeof afterCrmGradesChanged === 'function') afterCrmGradesChanged();
+    if(typeof portalPagesStale === 'function') portalPagesStale(); if(typeof afterCrmGradesChanged === 'function') afterCrmGradesChanged();
     renderCrmGrades();
-    trashOfferUndo(`حُذف "${comp.name}"`, prot.id, async () => { if(typeof afterCrmGradesChanged === 'function') afterCrmGradesChanged(); if(crmGrades) await renderCrmGrades(); });
+    trashOfferUndo(`حُذف "${comp.name}"`, prot.id, async () => { if(typeof portalPagesStale === 'function') portalPagesStale(); if(typeof afterCrmGradesChanged === 'function') afterCrmGradesChanged(); if(crmGrades) await renderCrmGrades(); });
   });
 }
 
@@ -598,7 +599,7 @@ function addBuiltinGradeComponent(kind){
     const toolKey = GRADE_KIND_TOOL[kind];
     if(toolKey && !appToolOn(toolKey)) await setAppToolOn(toolKey, true);
     showToast(`أُرجع "${b.name}" — راجع وزنه ثم احفظ` + (full.length ? ` (${full.length} شعبة بلا متسع)` : ''), full.length ? 'error' : 'ok');
-    if(typeof afterCrmGradesChanged === 'function') afterCrmGradesChanged();
+    if(typeof portalPagesStale === 'function') portalPagesStale(); if(typeof afterCrmGradesChanged === 'function') afterCrmGradesChanged();
     renderCrmGrades();
   });
 }
@@ -627,9 +628,9 @@ function deleteGradeTestEverywhere(columnId){
     const { error } = await sb.from('classroom_grade_columns').delete().eq('teacher_id', uid).in('id', cols.map(c => c.id));
     if(error){ await trashDiscard(prot.id); throw error; }
     await improveAfterItemDelete(choice);
-    if(typeof afterCrmGradesChanged === 'function') afterCrmGradesChanged();
+    if(typeof portalPagesStale === 'function') portalPagesStale(); if(typeof afterCrmGradesChanged === 'function') afterCrmGradesChanged();
     renderCrmGrades();
-    trashOfferUndo(`حُذف "${t.name}"`, prot.id, async () => { if(typeof afterCrmGradesChanged === 'function') afterCrmGradesChanged(); if(crmGrades) await renderCrmGrades(); });
+    trashOfferUndo(`حُذف "${t.name}"`, prot.id, async () => { if(typeof portalPagesStale === 'function') portalPagesStale(); if(typeof afterCrmGradesChanged === 'function') afterCrmGradesChanged(); if(crmGrades) await renderCrmGrades(); });
   });
 }
 
