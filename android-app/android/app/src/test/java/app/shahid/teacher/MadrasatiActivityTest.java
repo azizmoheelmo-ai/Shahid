@@ -42,4 +42,12 @@ public class MadrasatiActivityTest {
         assertFalse(runs("https", "schools.madrasati.sa.evil.com", "/Dashboards/Schools", true));
         assertFalse(MadrasatiActivity.runsOn("https", m, 8443, "/Dashboards/Schools", true));
     }
+
+    @Test public void zoomStepsStayInRange() {
+        org.junit.Assert.assertEquals(110, MadrasatiActivity.stepZoom(100, 1));
+        org.junit.Assert.assertEquals(90, MadrasatiActivity.stepZoom(100, -1));
+        org.junit.Assert.assertEquals(200, MadrasatiActivity.stepZoom(200, 1));
+        org.junit.Assert.assertEquals(40, MadrasatiActivity.stepZoom(40, -1));
+        org.junit.Assert.assertEquals(100, MadrasatiActivity.stepZoom(97, 0));
+    }
 }
