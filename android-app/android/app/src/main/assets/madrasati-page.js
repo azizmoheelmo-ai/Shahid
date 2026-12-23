@@ -132,6 +132,84 @@
     if(!l && n && n.tagName === 'LABEL' && !n.htmlFor) l = n;
     return l;
   }
+  /* حاضر/غائب أزرار لا خانات اختيار: لا يُعرف المختار من الكود، فيُعرف من علامة صريحة (aria أو active) أو من مطابقة
+     شكل الأزرار لعدّاد الصفحة نفسها («33 حاضر»، «0 غائب»). لا علامة ولا عدّاد يحسم = لا تعبئة */
+  var looks = {};
+  function counters(){
+    var seen = {0: {}, 12: {}};
+    arr(document.body.querySelectorAll('*')).forEach(function(e){
+      if(e.childElementCount > 4 || e === host || e.closest('tbody') || !visible(e)) return;
+      var t = norm(e.innerText), m = /^\(?(\d{1,3})\)?\s*:?\s*(حاضر|غائب)$/.exec(t) || /^(حاضر|غائب)\s*:?\s*\(?(\d{1,3})\)?$/.exec(t);
+      if(m) seen[WORD[m[1]] === undefined ? WORD[m[2]] : WORD[m[1]]][/\d/.test(m[1]) ? +m[1] : +m[2]] = 1;
+    });
+    var p = Object.keys(seen[0]), a = Object.keys(seen[12]);
+    return p.length === 1 && a.length === 1 ? {0: +p[0], 12: +a[0]} : null;
+  }
+  function pills(tr){
+    var by = {}, twice = false;
+    arr(tr.querySelectorAll('button, a, label, span, div, p, input[type="button"]')).forEach(function(e){
+      var v = WORD[norm(e.value && e.type === 'button' && e.tagName === 'INPUT' ? e.value : e.textContent)];
+      if(v === undefined || !visible(e)) return;
+      if(by[v] && by[v].contains(e)){ if(/^(BUTTON|A|LABEL)$/.test(e.tagName) && !/^(BUTTON|A|LABEL)$/.test(by[v].tagName)) by[v] = e; return; }
+      if(by[v]) twice = true;
+      by[v] = e;
+    });
+    if(twice || !by[0] || !by[12]) return null;
+    var out = {}, state = function(){ var x = marked(by[0]), y = marked(by[12]); return x !== y ? (x ? 0 : 12) : looks[look(by)]; };
+    [0, 12].forEach(function(v){
+      out[v] = {pill: by[v], by: by, click: function(){ by[v].click(); }};
+      Object.defineProperty(out[v], 'checked', {get: function(){ return state() === v; }});
+      Object.defineProperty(out[v], 'isConnected', {get: function(){ return by[v].isConnected; }});
+      Object.defineProperty(out[v], 'disabled', {get: function(){ return !!by[v].disabled || by[v].getAttribute('aria-disabled') === 'true'; }});
+    });
+    return out;
+  }
+  function marked(e){
+    var c = e.control || e.querySelector('input');
+    if(c && /^(radio|checkbox)$/.test(c.type)) return c.checked;
+    return e.getAttribute('aria-pressed') === 'true' || e.getAttribute('aria-checked') === 'true' || e.getAttribute('aria-selected') === 'true' || /(^|\s)(is-)?(active|selected|checked)(\s|$)/.test(e.getAttribute('class') || '');
+  }
+  function look(by){
+    return [0, 12].map(function(v){ var c = getComputedStyle(by[v]); return [by[v].getAttribute('class'), c.backgroundColor, c.color, c.borderTopColor, c.opacity].join(' '); }).join(' | ');
+  }
+  function plain(r){ return marked(r.main[0].by[0]) === marked(r.main[0].by[12]); }
+  /* كل الأزرار مفهومة، ومجموعها يطابق عدّاد الصفحة؟ */
+  function pillsOk(rows){
+    var c = counters(), need = rows.filter(plain), kinds = {}, k;
+    if(need.length && need.length !== rows.length) return false;
+    if(need.length){
+      if(!c || c[0] + c[12] !== rows.length) return false;
+      rows.forEach(function(r){ var x = look(r.main[0].by); kinds[x] = (kinds[x] || 0) + 1; });
+      k = Object.keys(kinds);
+      if(k.some(function(x){ return looks[x] === undefined; })){
+        looks = {};
+        if(k.length === 1 && (c[0] === 0 || c[12] === 0)) looks[k[0]] = c[0] ? 0 : 12;
+        else if(k.length === 2 && c[0] !== c[12] && (kinds[k[0]] === c[0] || kinds[k[0]] === c[12])){ looks[k[0]] = kinds[k[0]] === c[0] ? 0 : 12; looks[k[1]] = looks[k[0]] ? 0 : 12; }
+        else return false;
+      }
+    }
+    return !c || rows.filter(function(r){ return mainOf(r) === 0; }).length === c[0] && rows.filter(function(r){ return mainOf(r) === 12; }).length === c[12];
+  }
+  /* ضغطة زر: تُقبل فقط إن تغيّر عدّاد الصفحة بواحد كما يجب، أو ظهرت العلامة الصريحة */
+  async function markPill(r, v){
+    var by = r.main[0].by, was = mainOf(r), c = counters(), before = look(by);
+    if(plain(r) && !c) return false;
+    r.main[v].click();
+    if(!(await until(function(){
+      var n = counters();
+      return (!c || (n && n[v] === c[v] + 1 && (was === null || n[was] === c[was] - 1))) && (plain(r) ? look(by) !== before : mainOf(r) === v);
+    }, 2000))) return false;
+    if(plain(r)){
+      await sleep(400);                      // انتهاء تدرّج اللون
+      var x = look(by); if(looks[x] !== undefined && looks[x] !== v) return false;
+      looks[x] = v;
+    }
+    return mainOf(r) === v;
+  }
+  /* سطر العدّاد أو المجموع داخل الجدول ليس طالبًا: كلمات العدّ وأرقام فقط، وبلا أي شيء يُضغط */
+  function countRow(tr){
+    return !tr.querySelector('input, button, a, label, select') && /^[\d\s:()\/]*((حاضر|غائب|متاخر|المجموع|الاجمالي|العدد|عدد الطلاب)[\d\s:()\/]*)+$/.test(norm(tr.textContent));
+  }
   function looseRow(tr, col, i){
     var c = tr.cells[col], sets = {}, names, main;
     var name = (tr.getAttribute('data-student-name') || (c ? c.textContent : '')).replace(/\s+/g, ' ').trim(), key = norm(name);
@@ -143,8 +221,8 @@
     });
     names = Object.keys(sets).filter(function(n){ return sets[n][0] && sets[n][12]; });
     if(names.length > 1) names = names.filter(function(n){ return visible(labelOf(sets[n][0])) && visible(labelOf(sets[n][12])); });   // مجموعة العذر المخفية
-    if(names.length !== 1 || sets[names[0]].twice) return null;
-    main = sets[names[0]];
+    main = names.length === 1 && !sets[names[0]].twice ? sets[names[0]] : names.length ? null : pills(tr);
+    if(!main) return null;
     return {tr: tr, i: 'L' + i, id: tr.getAttribute('data-student-id') || 'n:' + key, name: name, key: key, main: main, loose: true};
   }
   function looseTable(){
@@ -157,16 +235,18 @@
     if(!found.length) return null;
     if(found.length > 1) return {bad: true};
     var tb = found[0], col = arr(tb.rows[0].cells).map(function(c){ return norm(c.textContent); }).indexOf('اسم الطالب');
-    var trs = arr(tb.rows).slice(1), seen = {}, names = {};
-    if(trs.length === 1 && trs[0].cells.length === 1) return null;   // «جارٍ التحميل» أو «لا توجد بيانات»
+    var trs = arr(tb.rows).slice(1).filter(function(tr){ return visible(tr) && !countRow(tr); }), seen = {}, names = {};
+    if(!trs.length || trs.length === 1 && trs[0].cells.length === 1) return null;   // «جارٍ التحميل» أو «لا توجد بيانات»
     var rows = trs.map(function(tr, i){ return looseRow(tr, col, i); });
-    if(rows.some(function(r){ var g = r && r.main[0].name; if(!r || seen[r.id] || names[g]) return true; seen[r.id] = names[g] = 1; return false; })) return {bad: true};
+    if(rows.some(function(r){ var g = r && (r.main[0].name || r.i); if(!r || seen[r.id] || names[g]) return true; seen[r.id] = names[g] = 1; return false; })) return {bad: true};
+    var p = rows.filter(function(r){ return r.main[0].pill; });
+    if(p.length && (p.length !== rows.length || !pillsOk(rows))) return {bad: true};
     looseTb = tb;
     return {rows: rows, loose: true};
   }
   /* بقية ما في الصف (عذر، ملاحظة): يُقارن ليُعرف أن شيئًا لم يتغير */
   function rest(r){
-    return arr(r.tr.querySelectorAll('input, select, textarea')).filter(function(x){ return x.type !== 'hidden' && x.name !== r.main[0].name; })
+    return arr(r.tr.querySelectorAll('input, select, textarea')).filter(function(x){ return x.type !== 'hidden' && !(r.main[0].name && x.name === r.main[0].name) && !(r.main[0].pill && x.type === 'radio'); })
       .map(function(x){ return /^(radio|checkbox)$/.test(x.type) ? +x.checked : x.value; }).join('~');
   }
   function details(r){ return arr(document.getElementsByName('List[' + r.i + '].AttendStatusId')); }
@@ -219,6 +299,7 @@
     var x = r.main[v];
     if(mainOf(r) === v) return true;
     if(!x.isConnected || x.disabled) return false;
+    if(x.pill) return markPill(r, v);
     (r.loose && labelOf(x) || x).click();   // كما يضغط المعلم
     return until(function(){ return mainOf(r) === v; }, 1500);
   }
@@ -278,7 +359,7 @@
       document.documentElement.appendChild(host);
     }
     host.style.cssText = 'all:initial;position:fixed;left:0;right:0;z-index:2147483647;' + (top ? 'top:0;' : 'bottom:0;');
-    box.style.cssText = 'box-sizing:border-box;max-height:78vh;overflow:auto;background:#fff;color:#111;font:15px/1.6 sans-serif;padding:12px 14px;box-shadow:0 0 18px rgba(0,0,0,.35);' + (top ? 'border-radius:0 0 14px 14px;' : 'border-radius:14px 14px 0 0;');
+    box.style.cssText = 'zoom:var(--shahid-zoom,1);box-sizing:border-box;max-height:calc(78vh / var(--shahid-zoom,1));overflow:auto;background:#fff;color:#111;font:15px/1.6 sans-serif;padding:12px 14px;box-shadow:0 0 18px rgba(0,0,0,.35);' + (top ? 'border-radius:0 0 14px 14px;' : 'border-radius:14px 14px 0 0;');
     box.textContent = '';
     return box;
   }
@@ -299,9 +380,13 @@
   }
   function stop(msg, unknown){
     clearInterval(timer); timer = null; set('stopped', msg);
+    var tech = unknown ? mini() : '';
     banner('⛔ توقفت: ' + msg + '\nلم يُحفظ شيء.', (unknown ? [reportBtn()] : []).concat([btn('حاول من جديد', 'retry', restart), btn('إخفاء', 'hide', function(){ host.remove(); })]));
+    if(!tech) return;
+    box.appendChild(el('div', 'أو صوّر هذه الشاشة كما هي وأرسلها للمطوّر (بلا أسماء):', 'font-size:13px;margin-top:10px;'));
+    var p = el('div', tech, 'direction:ltr;text-align:left;font:11px/1.45 monospace;white-space:pre-wrap;word-break:break-all;background:#f3f5f4;border-radius:8px;padding:8px;margin-top:4px;'); p.id = 'tech'; box.appendChild(p);
   }
-  function restart(){ snap = null; targets = null; steps({}); set('nav', ''); lastMsg = ''; proofSince = badSince = emptySince = 0; lastCount = looseN = -1; loop(); }
+  function restart(){ snap = null; targets = null; steps({}); set('nav', ''); lastMsg = ''; proofSince = badSince = emptySince = 0; lastCount = looseN = -1; looks = {}; loop(); }
 
   // ---- الوصول إلى صفحة الحضور ------------------------------------------------------------------------
   /* عدّاد خطوات بلا أسماء: كل خطوة تُضغط آليًا مرة واحدة، ثم يُطلب من المعلم ضغطها */
@@ -655,6 +740,23 @@
   function saved(){
     unwatch(); set('saved', '');
     banner((st.approval ? '✓ أُرسل للموافقة في مدرستي.' : '✓ تم الحفظ في مدرستي.') + (st.left || job.left ? ' وبقي ' + (st.left || job.left) + ' يحتاج انتباهك.' : ''), [btn('إخفاء', 'hide', function(){ host.remove(); })], true);
+  }
+
+  /* ملخص يكفي من صورة شاشة واحدة: كيف كُتب صف الطالب وزرّاه، بلا أسماء ولا أرقام */
+  function mini(){
+    var m = function(s){ return String(s).replace(/[0-9٠-٩]+/g, '#').replace(/[\u0600-\u06FF]+/g, 'ع').slice(0, 60); }, out = ['t17 ' + m(location.pathname) + (approval() ? ' approval' : '')];
+    var tag = function(e){ return e.tagName.toLowerCase() + (e.type ? ':' + m(e.type) : '') + (e.getAttribute('class') ? '.' + m(e.getAttribute('class')).replace(/\s+/g, '.') : '') + arr(e.attributes).filter(function(a){ return /^(for|name|role|data-|on|aria-)/.test(a.name); }).map(function(a){ return '[' + m(a.name) + ']'; }).join(''); };
+    var tbs = arr(document.querySelectorAll('table')).filter(visible), c = counters();
+    out.push('tables ' + tbs.map(function(t){ return t.rows.length + 'x' + (t.rows[0] ? t.rows[0].cells.length : 0); }).join(',') + ' count ' + (c ? (c[12] ? 'P+A' : 'P') : 'none'));
+    ['حاضر', 'غائب'].forEach(function(w){
+      var l = arr(document.body.querySelectorAll('*')).filter(function(e){ return !/^(SCRIPT|STYLE|OPTION)$/.test(e.tagName) && norm(e.value && e.tagName === 'INPUT' ? e.value : e.textContent) === w; });
+      l = l.filter(function(e){ return !l.some(function(o){ return o !== e && e.contains(o); }); });
+      var p = [], e = l[0]; for(var i = 0; e && e !== document.body && i < 4 && e.tagName !== 'TBODY'; i++, e = e.parentElement) p.push(tag(e));
+      out.push((w === 'حاضر' ? 'P' : 'A') + ' x' + l.length + (l[0] && !visible(l[0]) ? ' hidden' : '') + ' ' + p.join(' < '));
+    });
+    var tb = tbs.filter(function(t){ return /اسم الطالب/.test(norm(t.textContent)); })[0], tr = tb && tb.rows[1];
+    if(tr){ out.push('row ' + tag(tr) + ' ' + arr(tr.cells).map(function(x){ return 'td{' + arr(x.querySelectorAll('*')).slice(0, 6).map(tag).join(' ') + '}'; }).join(' ')); }
+    return out.join('\n').slice(0, 1400);
   }
 
   // ---- تقرير بنية الصفحة (بلا أسماء ولا أرقام) --------------------------------------------------------

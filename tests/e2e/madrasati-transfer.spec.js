@@ -345,3 +345,41 @@ test('التقرير من الصفحة الجديدة: تركيب الصف ظا�
   expect(t).toContain('جدول الطلاب'); expect(t).toContain('type=radio'); expect(t).toContain('data-student-id'); expect(t).toContain('"غائب"');
   expect(t).not.toMatch(/تجربة|تجربه|وهمي|1448|M1/);
 });
+
+/* «حاضر/غائب» أزرار ملوّنة بلا خانات اختيار، وأسفلها عدّاد «33 حاضر» «0 غائب» كما في صورة المالك 2026-12-23 */
+const PILL = ({ aria = false, count = true, off = [], stuck = false, foot = false } = {}) => LIVE().replace(/<table>[\s\S]*<\/table>/, () => {
+  const c = `<div id="cnt"><div><b id="cp">${NAMES.length - off.length}</b> حاضر</div><div><b id="ca">${off.length}</b> غائب</div></div>`;
+  return `<style>.on{background:#0a7;color:#fff}.no{background:#c22;color:#fff}.of{background:#fff;color:#777}.pl{transition:background .2s}</style><table><thead><tr><th>اسم الطالب</th><th>حالة الحضور والغياب</th></tr></thead><tbody>${NAMES.map((n, i) => { const o = off.includes(i);
+    return `<tr><td>${n}</td><td><button type="button" class="pl ${o ? 'of' : 'on'}" ${aria ? `aria-pressed="${!o}"` : ''} onclick="sw(this,0)"><span>حاضر</span></button><button type="button" class="pl ${o ? 'no' : 'of'}" ${aria ? `aria-pressed="${o}"` : ''} onclick="sw(this,1)"><span>غائب</span></button></td></tr>`; }).join('')}</tbody>
+    ${foot ? `<tfoot><tr><td>${c}</td></tr></tfoot>` : ''}</table>${count && !foot ? c : ''}
+    <script>function sw(b,a){ if(${stuck}) return; const [p,q]=b.parentElement.children; p.className='pl '+(a?'of':'on'); q.className='pl '+(a?'no':'of'); if(${aria}){p.setAttribute('aria-pressed',!a);q.setAttribute('aria-pressed',!!a);} const n=document.querySelectorAll('tbody .no').length, k=document.getElementById('ca'); if(k){k.textContent=n;document.getElementById('cp').textContent=${NAMES.length}-n;} }</script>`;
+});
+const reds = page => page.evaluate(() => [...document.querySelectorAll('tbody tr')].map(t => t.querySelector('.no') ? 1 : 0));
+for(const [k, o] of [['بعدّاد الصفحة', {}], ['بعلامة صريحة وبلا عدّاد', { aria: true, count: false }], ['والعدّاد داخل الجدول', { foot: true }]]) test('أزرار بلا خانات اختيار: تُعبّأ ثم ترجع ' + k, async ({ page }) => {
+  await open(page, { '/Live': PILL({ ...o, off: [0] }) }, '/Live'); await run(page, job()); await linkThen(page);
+  await expect(page.locator('#changes')).toContainText('غائب ← سيصبح: حاضر');
+  await approve(page); await phase(page, 'filled'); expect(await reds(page)).toEqual([0, 1, 0, 1, 0]);
+  await page.locator('#undo').click(); await phase(page, 'stopped'); expect(await reds(page)).toEqual([1, 0, 0, 0, 0]);
+  await expect(page.locator('#msg')).toContainText('رجعت الحالات كما كانت'); expect(await page.evaluate(() => window.__saves || 0)).toBe(0);
+});
+test('أزرار بلا علامة ولا عدّاد: لا تخمين باللون، وسبب التوقف مكتوب في الشاشة بلا أسماء', async ({ page }) => {
+  await open(page, { '/Live': PILL({ count: false }) }, '/Live'); await run(page, job()); await phase(page, 'stopped');
+  expect(await reds(page)).toEqual([0, 0, 0, 0, 0]);
+  const t = await page.locator('#tech').textContent(); expect(t).toContain('button'); expect(t).toContain('[onclick]'); expect(t).toContain('count none');
+  expect(t).not.toMatch(/[\u0600-\u0604\u0606-\u06FF]{2,}|1448/);
+});
+test('أزرار لا تستجيب للضغط: يتوقف، ولا يقول عُبّئ', async ({ page }) => {
+  await open(page, { '/Live': PILL({ stuck: true }) }, '/Live'); await run(page, job()); await linkThen(page); await approve(page); await phase(page, 'stopped');
+  expect(await reds(page)).toEqual([0, 0, 0, 0, 0]);
+});
+
+test('التكبير والتصغير: مدرستي تمنعه ونحن نسمح به، والتصغير يوسّع الصفحة ولوحة شاهد تبقى مقروءة', async ({ browser }) => {
+  const fs = require('fs'), view = fs.readFileSync(require('path').join(__dirname, '../../android-app/android/app/src/main/assets/madrasati-view.js'), 'utf8');
+  const ctx = await browser.newContext({ viewport: { width: 400, height: 800 }, screen: { width: 400, height: 800 }, isMobile: true, hasTouch: true }), page = await ctx.newPage();
+  await page.setContent('<!DOCTYPE html><head><meta name="viewport" content="width=device-width, maximum-scale=1, user-scalable=no"></head><body>x</body>');
+  const w = () => page.evaluate(() => document.documentElement.clientWidth), z = p => page.evaluate(view + '\n;window.__shView(' + p + ');');
+  await z(50); await expect.poll(w).toBe(800);
+  expect(await page.evaluate(() => document.documentElement.style.getPropertyValue('--shahid-zoom'))).toBe('2');
+  await z(100); await expect.poll(w).toBe(400); await z(200); await expect.poll(w).toBe(200); expect(await page.evaluate(() => document.querySelectorAll('meta[name=viewport]').length)).toBe(1);
+  expect(await page.evaluate(() => document.querySelector('meta[name=viewport]').content)).toContain('user-scalable=yes'); await ctx.close();
+});

@@ -125,10 +125,10 @@ test('مدرستي: معزولة عن شاهد، وجلستها لصاحب ال�
   assert.ok(!/addJavascriptInterface|addWebMessageListener|getCookie\(|BridgeActivity/.test(code));
   assert.ok(/\.cancel\(\)/.test(code) && !/\.proceed\(/.test(code), 'شهادة غير موثوقة تُرفض دائمًا');
   /* كود النقل لا يُشغَّل إلا بعد فحص الصفحة (runsOn: نطاق مدرستي وبعد الدخول) */
-  for(const fn of ['runJob', 'copyReport', 'pollPage']){
+  for(const fn of ['runJob', 'copyReport', 'pollPage', 'applyZoom']){
     const b = code.slice(code.indexOf('private void ' + fn)); assert.ok(b.indexOf('checkPage(') > 0 && b.indexOf('checkPage(') < b.indexOf('evaluateJavascript('), fn);
   }
-  assert.equal((code.match(/evaluateJavascript\(/g) || []).length, 3);
+  assert.equal((code.match(/evaluateJavascript\(/g) || []).length, 4);
   assert.match(code, /postDelayed\(slow, SLOW_MS\)/, 'موقع لا يرد: رسالة لا شاشة بيضاء');
   assert.ok(!/deleteAllData/.test(code), 'deleteAllData يمحو بيانات شاهد المحلية');
   assert.match(code, /!h\.equals\(appHost\.toLowerCase/, 'نطاق شاهد محجوب (localStorage مشترك وفيه الجلسة)');
