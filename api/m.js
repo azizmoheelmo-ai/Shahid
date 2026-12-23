@@ -383,7 +383,7 @@ const CSS = ":root{--ink:#15445a;--muted:#51636d;--line:#dfe6ea;--soft:#f3f6f8;-
 
 function head(title, nonce){
   return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-    + '<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">'
+    + '<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="same-origin">'
     + `<title>${escapeHtml(title)}</title><style nonce="${escapeHtml(nonce)}">${CSS}</style></head>`;
 }
 const brandTop = (title, sub) => `<header class="top"><div class="brand"><img src="/moe-logo.png" alt="وزارة التعليم"><span>صفحة الطالب</span></div><h1>${escapeHtml(title)}</h1>${sub ? `<p class="who">${escapeHtml(sub)}</p>` : ''}</header>`;
@@ -812,7 +812,9 @@ async function loadSession(supabase, sess){
 function securityHeaders(res, nonce){
   res.setHeader('Cache-Control', 'no-store, max-age=0');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-  res.setHeader('Referrer-Policy', 'no-referrer');
+  /* same-origin لا no-referrer: الأخيرة تجعل المتصفح يرسل Origin: null مع نماذج الصفحة نفسها فتُرفض (crossSite).
+     ولا يخرج شيء لأي موقع آخر في الحالتين */
+  res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Content-Security-Policy', "default-src 'none'; " + `style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; img-src 'self'; font-src 'self'; `
@@ -918,11 +920,12 @@ function faLibraryFor(reasonType, focus){
 /* محارف الاتجاه الخفية (تقلب ترتيب النص المعروض) — تُزال من رسالة الطالب هنا وفي القاعدة */
 const BIDI_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g;
 
-/* طلب من موقع آخر؟ Sec-Fetch-Site صريحًا، أو Origin بمضيف غير مضيف الطلب */
+/* طلب من موقع آخر؟ Sec-Fetch-Site يحسم إن وُجد (يكتبه المتصفح ولا تزوّره صفحة)، وإلا Origin بمضيف غير مضيف الطلب.
+   كان Origin: null يُرفض حتى مع same-origin، فرُفضت كل رسائل الطلاب وواجباتهم (2026-12-23) */
 function crossSite(req){
   const h = req.headers || {};
   const sfs = h['sec-fetch-site'];
-  if(sfs && sfs !== 'same-origin' && sfs !== 'none') return true;
+  if(sfs) return sfs !== 'same-origin' && sfs !== 'none';
   const origin = h.origin;
   if(!origin || origin === 'null') return origin === 'null';
   try { return new URL(origin).host !== String(h.host || ''); } catch(e){ return true; }
