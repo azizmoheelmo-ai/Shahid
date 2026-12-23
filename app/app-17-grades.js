@@ -95,9 +95,49 @@ function studentGradeSummary(columns, scores, studentId){
   return out;
 }
 
+/* طريقة احتساب الاختبارات (4.21، قرار المعلم) — تُحفظ في user_app_settings.features.testsMode، والأصل لا يُخزَّن:
+   - avg (الأصل): مجموع ما أخذه ÷ مجموع الكامل لما رُصد له.
+   - best: أعلى اختبار واحد، ومعه الاختبارات القصيرة (كاملتها أقل من نصف كاملة أكبر اختبار، مثل القراءة من 5).
+   - bestOnly: أعلى اختبار واحد فقط، والقصيرة لا تُحسب.
+   القصير لا ينافس على «الأعلى» أبدًا: وإلا صار 5 من 5 في القراءة درجةً كاملة للاختبارات كلها. */
+const GRADE_TESTS_MODES = {
+  avg: { label: 'متوسط كل الاختبارات', note: 'مجموع ما أخذه الطالب من مجموع الدرجات الكاملة لما رُصد له.' },
+  best: { label: 'أعلى اختبار + القصيرة', note: 'يُحسب أعلى اختبار واحد مهما كان عددها، ومعه الاختبارات القصيرة (كاملتها أقل من نصف أكبر اختبار، مثل القراءة من 5).' },
+  bestOnly: { label: 'أعلى اختبار فقط', note: 'يُحسب أعلى اختبار واحد فقط، والاختبارات القصيرة لا تدخل في الدرجة.' }
+};
+function normalizeTestsMode(v){ return v === 'best' || v === 'bestOnly' ? v : null; }
+function gradeTestsMode(){
+  return (typeof appFeatures !== 'undefined' && appFeatures && normalizeTestsMode(appFeatures.testsMode)) || 'avg';
+}
+
+/* الاختبارات الأساسية (التي تتنافس على «الأعلى»): كاملتها نصف كاملة أكبر اختبار فأكثر. maxOf: عنصر → درجته الكاملة */
+function gradeMainTests(tests, maxOf){
+  const top = Math.max(0, ...(tests || []).map(maxOf));
+  return (tests || []).filter(x => maxOf(x) * 2 >= top);
+}
+
+/* من اختبارات الطالب [{ id, max, score }]: ما يدخل في درجته. الأعلى بالنسبة، ثم الأكبر كاملةً، ثم الأسبق */
+function gradeCountedTests(tests, mode){
+  const rec = (tests || []).filter(x => x.score !== null);
+  if(!normalizeTestsMode(mode)) return rec;
+  const main = new Set(gradeMainTests(tests, x => x.max).map(x => x.id));
+  let best = null;
+  rec.filter(x => main.has(x.id)).forEach(x => {
+    const d = best ? x.score / x.max - best.score / best.max : 1;
+    if(!best || d > 1e-9 || (Math.abs(d) <= 1e-9 && x.max > best.max)) best = x;
+  });
+  return rec.filter(x => x === best || (mode === 'best' && !main.has(x.id)));
+}
+
+/* جملة تشرح الاحتساب في التقرير وصفحة الطالب؛ فارغة مع المتوسط (الأصل) */
+function gradeTestsModeNote(){
+  const m = gradeTestsMode();
+  return m === 'best' ? 'درجة الاختبارات من أعلى اختبار، ومعه الاختبارات القصيرة.' : m === 'bestOnly' ? 'درجة الاختبارات من أعلى اختبار فقط.' : '';
+}
+
 /* نتيجة الطالب في الكشف الثابت:
    - الأداء: مجموع درجات مكوّناته (كل عمود أداء درجته من وزنه).
-   - الاختبارات: مجموع ما أخذه ÷ مجموع الدرجات الكاملة لما رُصد له × وزن الاختبارات.
+   - الاختبارات: مجموع ما أخذه ÷ مجموع الدرجات الكاملة لما رُصد له × وزن الاختبارات (أو أعلى اختبار: gradeTestsMode).
    ما لم يُرصد لا يُحسب (لا صفر). points = null لفئة بلا أي رصد.
    testsBonus (اختياري): زيادة أنشطة التحسين (app-56) فوق المحصلة بسقف وزن الاختبارات؛ tests.base قبلها و tests.bonus ما أُضيف فعلًا. */
 function studentGradeResult(columns, scores, studentId, caps, testsBonus){
@@ -111,7 +151,9 @@ function studentGradeResult(columns, scores, studentId, caps, testsBonus){
   const tests = (columns || []).filter(c => c.category === 'tests').map(item);
   const pRec = parts.filter(x => x.score !== null);
   const tRec = tests.filter(x => x.score !== null);
-  const earned = tRec.reduce((a, x) => a + x.score, 0), possible = tRec.reduce((a, x) => a + x.max, 0);
+  const mode = gradeTestsMode();
+  const counted = gradeCountedTests(tests, mode);
+  const earned = counted.reduce((a, x) => a + x.score, 0), possible = counted.reduce((a, x) => a + x.max, 0);
   const perf = {
     parts, count: pRec.length,
     max: r2(parts.reduce((a, x) => a + x.max, 0)),
@@ -122,7 +164,7 @@ function studentGradeResult(columns, scores, studentId, caps, testsBonus){
   const tSuspended = !tests.length && Number(testsBonus) > 0;
   const tPoints = !(Number(testsBonus) > 0) || tSuspended ? tBase : r2(Math.min(Number(caps.tests), (tBase || 0) + Number(testsBonus)));
   const t = {
-    list: tests, count: tRec.length, earned: r2(earned), possible: r2(possible), max: Number(caps.tests),
+    list: tests, mode, counted: counted.map(x => x.id), count: tRec.length, earned: r2(earned), possible: r2(possible), max: Number(caps.tests),
     pct: possible ? (tPoints !== tBase && Number(caps.tests) > 0 ? Math.round(100 * tPoints / Number(caps.tests)) : Math.round(100 * Math.min(1, earned / possible))) : null,
     points: tPoints, base: tBase, bonus: tPoints === null ? 0 : r2(tPoints - (tBase || 0)),
     fromEmpty: tBase === null && tPoints !== null, /* لا اختبار مرصود له: الدرجة من التحسين وحده */
@@ -585,7 +627,8 @@ function crmGradeStudentPageHtml(g, studentId){
     ${r.performance.parts.map(x => crmGradePeriodPartHtml(g, x, studentId) || row(x.name, x.score, x.max, (x.kind === 'task' && !x.tool_id ? improveTaskMarkHtml(g, studentId) : '') + gradeExtraMark(x.xfer), x.id)).join('') || '<div class="crm-today-empty">لا مكوّنات أداء.</div>'}</div>`;
   const rec = r.tests.list.filter(x => x.score !== null);
   const tests = testsOn ? `<div class="crm-gs-pcard"><div class="crm-gs-phead"><b>الاختبارات</b><span>${r.tests.points === null ? '—' : formatScore(r.tests.points)} <small>من ${formatScore(caps.tests)}</small>${improveTestsMarkHtml(r.tests)}</span></div>
-    ${r.tests.list.map(x => row(x.name, x.score, x.max, x.score === null ? '' : ` · ${Math.round(100 * x.score / x.max)}%${improveCellNoteHtml(x.imp)}${gradeExtraMark(x.xfer)}`, x.id)).join('') || '<div class="crm-today-empty">لا اختبارات بعد.</div>'}
+    ${r.tests.list.map(x => row(x.name, x.score, x.max, x.score === null ? '' : ` · ${Math.round(100 * x.score / x.max)}%${improveCellNoteHtml(x.imp)}${gradeExtraMark(x.xfer)}${r.tests.counted.includes(x.id) ? '' : ' · لا يُحسب'}`, x.id)).join('') || '<div class="crm-today-empty">لا اختبارات بعد.</div>'}
+    ${r.tests.mode !== 'avg' && rec.length ? `<p class="crm-gs-note">${gradeTestsModeNote()}</p>` : ''}
     ${r.tests.fromEmpty ? `<p class="crm-gs-note">لا اختبار مرصود له: الدرجة من نشاط التحسين وحده (${formatScore(r.tests.points)} من ${formatScore(caps.tests)}).</p>` : ''}
     ${rec.length ? (r.tests.bonus > 0
       ? `<p class="crm-gs-note">المحصلة: ${formatScore(r.tests.earned)} من ${formatScore(r.tests.possible)} × ${formatScore(caps.tests)} = ${formatScore(r.tests.base)}، + تحسين ${formatScore(r.tests.bonus)} = <b>${formatScore(r.tests.points)}</b> (بحد ${formatScore(caps.tests)})</p>`

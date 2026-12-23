@@ -270,6 +270,7 @@ function normalizePayload(p){
       name: str(it.name, 120), category: pick(it.category, { performance: 1, tests: 1 }) || 'performance', measures: str(it.measures, 120),
       periods: arr(it.periods, 3).map(obj).filter(Boolean).map(q => Object.assign({ label: str(q.label, 40) }, scoreOf(q))).filter(q => q.score !== null)
     }, scoreOf(it))).filter(it => it.name && it.score !== null),
+    testsNote: str(p.testsNote, 160),
     rubric: arr(p.rubric, 30).map(obj).filter(Boolean).map(t => Object.assign({
       name: str(t.name, 120), note: str(t.note, 300),
       criteria: arr(t.criteria, 20).map(obj).filter(Boolean).map(c => ({ name: str(c.name, 80), got: num(c.got), points: num(c.points), level: str(c.level, 30) })).filter(c => c.name)
@@ -688,7 +689,7 @@ function buildStudentPage(data, nonce, meta){
     let h = '';
     if(perf.length) h += `<p class="sub">الأعمال والمشاركة</p>${itemsHtml(perf, rules)}`;
     if(tests.length) h += `<p class="sub">الاختبارات</p>${itemsHtml(tests, rules)}`;
-    h += `<div class="fn">ما لم يُرصد لا يُحسب عليك. المستوى: متفوق ${ltr(rules.top + '%')} فأكثر · يحتاج تحسين أقل من ${ltr(rules.pass + '%')}.</div>`;
+    h += `<div class="fn">${tests.length && d.testsNote ? escapeHtml(d.testsNote) + ' ' : ''}ما لم يُرصد لا يُحسب عليك. المستوى: متفوق ${ltr(rules.top + '%')} فأكثر · يحتاج تحسين أقل من ${ltr(rules.pass + '%')}.</div>`;
     add('grades', 'درجاتي بالبنود', h);
   }
   if(d.rubric.length){

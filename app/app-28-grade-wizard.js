@@ -111,7 +111,7 @@ function crmGradeWizardHtml(){
     body = head(`الاختبارات — من ${formatScore(gradeCap('tests'))}`, 'كم اختبارًا ستعطي في هذا الفصل؟') +
       `<div class="gw-pick">${[1, 2, 3, 4].map(n => `<button type="button" class="${w.tests === n ? 'is-on' : ''}" aria-pressed="${w.tests === n}" onclick="setGradeWizardTests(${n})"><b>${n}</b><small>${w.tests === n ? '✓ ' : ''}${n === 1 ? 'اختبار' : n === 2 ? 'اختباران' : 'اختبارات'}</small></button>`).join('')}</div>
       ${Array.from({ length: w.tests }, (_, i) => `<div class="gw-test"><b>${GRADE_WIZARD_TEST_NAMES[i]}</b><span>من ${formatScore(GRADE_TEST_DEFAULT_MAX)}</span></div>`).join('')}
-      <div class="gw-hint">📐 درجة الاختبارات = متوسط ما رُصد × ${formatScore(gradeCap('tests'))} — مهما كان عددها. الاسم والدرجة يُعدَّلان لاحقًا.</div>
+      <div class="gw-hint">📐 درجة الاختبارات = ${{ avg: 'متوسط ما رُصد', best: 'أعلى اختبار (ومعه القصيرة)', bestOnly: 'أعلى اختبار' }[gradeTestsMode()]} × ${formatScore(gradeCap('tests'))} — مهما كان عددها. الاسم والدرجة يُعدَّلان لاحقًا.</div>
       <div class="gw-nav"><button type="button" class="gw-back" onclick="gradeWizardGo(1)">→ رجوع</button><button type="button" class="gw-next" onclick="gradeWizardGo(3)">التالي: الفترات ←</button></div>`;
   } else {
     const on = w.comps.filter(c => c.on);

@@ -79,6 +79,9 @@ function normalizeFeatures(raw){
   /* تقديرات الحروف التي عدّلها المعلم (app-30) */
   const gl = typeof normalizeGradeLetters === 'function' ? normalizeGradeLetters(raw && raw.gradeLetters) : null;
   if(gl) out.gradeLetters = gl;
+  /* طريقة احتساب الاختبارات (app-17): أعلى اختبار بدل المتوسط */
+  const tm = typeof normalizeTestsMode === 'function' ? normalizeTestsMode(raw && raw.testsMode) : null;
+  if(tm) out.testsMode = tm;
   /* حدود تحليل الدرجات (app-31) */
   const ar = typeof normalizeGradeRules === 'function' ? normalizeGradeRules(raw && raw.analysisRules) : null;
   if(ar) out.analysisRules = ar;

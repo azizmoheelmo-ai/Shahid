@@ -62,6 +62,8 @@ function buildStudentStatusLines(data, todayIso){
     if(!gr.columns.length) gradesLine = 'لا كشف درجات لشعبته هذا الفصل';
     else {
       const sum = studentGradeSummary(gr.columns, gr.scores, data.studentId);
+      /* «أعلى اختبار»: النسبة مما يُحسب له لا من كل اختباراته (فتطابق الكشف) */
+      if(sum.tests.count && gradeTestsMode() !== 'avg') sum.tests.pct = studentGradeResult(gr.columns, gr.scores, data.studentId).tests.pct;
       if(!sum.performance.count && !sum.tests.count) gradesLine = 'لا درجات مرصودة له بعد';
       else gradesLine = [['performance', 'أدائي'], ['tests', 'اختبارات']]
         .map(([k, w]) => sum[k].pct === null ? `${w} لم تُرصد` : `${w} ${sum[k].pct}%${k === 'performance' ? ' مما رُصد' : ''}`).join(' · ');

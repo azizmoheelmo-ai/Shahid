@@ -54,6 +54,14 @@ function gradeAdministeredColumns(columns, scores, testsOn){
   return (columns || []).filter(c => withScores.has(c.id) && (c.category !== 'tests' || testsOn));
 }
 
+/* اختبار لم يُرصد له ولا يُنقص رصده: مع «أعلى اختبار» يكفي اختبار أساسي واحد مرصود، والقصيرة لا تلزم مع «الأعلى فقط» */
+function gradeTestMissingOk(adm, got, c){
+  const mode = gradeTestsMode();
+  if(mode === 'avg' || c.category !== 'tests') return false;
+  const main = gradeMainTests(adm.filter(x => x.category === 'tests'), x => Number(x.max_score));
+  return main.some(x => x.id === c.id) ? main.some(x => got.has(x.id)) : mode === 'bestOnly';
+}
+
 /* صفوف الطلاب لعمود التحليل: key = 'total' أو id عمود.
    points = درجة الطالب، pct = نسبته مما رُصد له (null = لم يُرصد). displayMax = السلّم المعروض.
    قاعدة الرصد: ما رُصد لغيره ولم يُرصد له = «رصد غير مكتمل» (incomplete): لا يُصنَّف ولا يدخل في المتوسط
@@ -72,7 +80,7 @@ function gradeAnalysisRows(g, students, key, caps, testsOn){
       const t = studentGradeTotal(studentGradeResult(columns, g.scores, st.id, caps, gradeImproveTests(g, st.id)), testsOn, caps);
       const has = t.points !== null && t.recordedMax > 0;
       const got = mine.get(st.id) || new Set();
-      const missing = adm.filter(c => !got.has(c.id)).map(c => c.name);
+      const missing = adm.filter(c => !got.has(c.id) && !gradeTestMissingOk(adm, got, c)).map(c => c.name);
       const incomplete = !has || missing.length > 0;
       return { id: st.id, name: st.full_name, points: has ? t.points : null, pct: has ? 100 * t.points / t.recordedMax : null, recordedMax: t.recordedMax, incomplete, partial: has && incomplete, missing };
     });

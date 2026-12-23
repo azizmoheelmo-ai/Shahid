@@ -136,6 +136,7 @@ function crmGradeSettingsHtml(g){
     ${(typeof crmCustomTools !== 'undefined' ? crmCustomTools.length : 0) < CUSTOM_TOOL_MAX ? '<button class="gs-add" onclick="openCustomToolEditor(null)">+ مكوّن (مثل: بحوث، قراءة، مشروع)</button>' : ''}`)}
 
     ${testsOn ? gsSectionHtml('tests', `③ الاختبارات — ${escapeHtml(crmSectionLabel(g.sectionId))}`, `${g.columns.filter(c => c.category === 'tests').length} · محصلتها من ${formatScore(caps.tests)}`, `
+    <div id="gsTestsMode">${gsTestsModeHtml()}</div>
     ${testRows || '<div class="crm-today-empty">لا اختبارات بعد.</div>'}
     <button class="gs-add" style="margin-top:6px;" onclick="openCrmGradeColumnEditor('tests', null)">+ اختبار</button>
     ${testRows ? '<p class="crm-gs-note">اضغط على اسم الاختبار لرصد درجاته أو تعديله، و🗑 يحذفه من كل شعبك.</p>' : ''}`) : ''}
@@ -144,6 +145,32 @@ function crmGradeSettingsHtml(g){
     <div id="crmGradeSettingsError" style="display:none;color:#8A2C2C;font-size:12px;margin:10px 0 0;line-height:1.7;"></div>
     <button class="gs-save" id="crmGradeSettingsSaveBtn" onclick="saveCrmGradeSettings()">💾 حفظ — يُطبَّق على كل شعبي</button>
   </div>`;
+}
+
+/* طريقة احتساب الاختبارات: تُحفظ فور الاختيار (لا تنتظر زر الحفظ، ولا تمسّ ما كُتب في الحقول الأخرى) */
+let gsTestsModeBusy = false;
+function gsTestsModeHtml(){
+  const cur = gradeTestsMode();
+  return `<div class="tlx-lbl">كيف تُحسب درجة الاختبارات؟</div><div class="tlx-chips">${Object.keys(GRADE_TESTS_MODES).map(k =>
+    `<button type="button" class="tlx-chip${cur === k ? ' is-on' : ''}" aria-pressed="${cur === k}" onclick="setGradeTestsMode('${k}')"${gsTestsModeBusy ? ' disabled' : ''}>${GRADE_TESTS_MODES[k].label}</button>`).join('')}</div>
+    <p class="crm-gs-note" style="margin:6px 0 10px;">${GRADE_TESTS_MODES[cur].note} يُطبَّق على كل شعبك، ولا يغيّر أي درجة مرصودة. وصفحات الطلاب تبقى على آخر نشر حتى تنشرها من جديد.</p>`;
+}
+
+async function setGradeTestsMode(mode){
+  if(!currentUser || gsTestsModeBusy || !GRADE_TESTS_MODES[mode] || mode === gradeTestsMode()) return;
+  const uid = currentUser.id;
+  const paint = () => { const el = document.getElementById('gsTestsMode'); if(el) el.innerHTML = gsTestsModeHtml(); };
+  const next = normalizeFeatures(appFeatures);
+  if(normalizeTestsMode(mode)) next.testsMode = mode; else delete next.testsMode;
+  appFeatures = next;
+  gsTestsModeBusy = true;
+  paint();
+  try{ await saveAppFeatures(); } finally { gsTestsModeBusy = false; }
+  if(!currentUser || currentUser.id !== uid) return;
+  paint();
+  if((normalizeTestsMode(appFeaturesSaved.testsMode) || 'avg') !== mode) return; /* فشل الحفظ: أُعيد السابق مع رسالته */
+  showToast('تُحسب الاختبارات الآن: ' + GRADE_TESTS_MODES[mode].label, 'ok');
+  afterCrmGradesChanged();
 }
 
 /* أقسام "إعداد الدرجات" مطوية افتراضيًا: العنوان وتحته ملخص سطر، والنقر يفتح/يطوي.
