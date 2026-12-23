@@ -386,7 +386,7 @@
     box.appendChild(el('div', 'أو صوّر هذه الشاشة كما هي وأرسلها للمطوّر (بلا أسماء):', 'font-size:13px;margin-top:10px;'));
     var p = el('div', tech, 'direction:ltr;text-align:left;font:11px/1.45 monospace;white-space:pre-wrap;word-break:break-all;background:#f3f5f4;border-radius:8px;padding:8px;margin-top:4px;'); p.id = 'tech'; box.appendChild(p);
   }
-  function restart(){ snap = null; targets = null; steps({}); set('nav', ''); lastMsg = ''; proofSince = badSince = emptySince = 0; lastCount = looseN = -1; looks = {}; loop(); }
+  function restart(){ if(job.wasPeriod) job.period = job.wasPeriod; snap = null; targets = null; steps({}); set('nav', ''); lastMsg = ''; proofSince = badSince = emptySince = 0; lastCount = looseN = -1; looks = {}; loop(); }
 
   // ---- الوصول إلى صفحة الحضور ------------------------------------------------------------------------
   /* عدّاد خطوات بلا أسماء: كل خطوة تُضغط آليًا مرة واحدة، ثم يُطلب من المعلم ضغطها */
@@ -431,13 +431,14 @@
       if(!visible(tb) || tb.closest(FORM) || !tb.rows.length) return false;
       var rows = arr(tb.rows), head = rows[0], col = -1, n = 0;
       if(arr(tb.querySelectorAll('[colspan],[rowspan]')).some(function(c){ return c.colSpan > 1 || c.rowSpan > 1; })) return false;
-      arr(head.cells).forEach(function(c, i){
+      var ks = arr(head.cells).map(function(c, i){
         var x = norm(c.innerText), p = periodsIn(x), k = /^\d{1,2}$/.test(x) ? +x : p.length === 1 ? p[0] : PORD.indexOf(x) + 1;
         if(k === job.period){ col = i; n++; }
+        return k;
       });
       var hit = rows.slice(1).filter(function(r){ return r.cells[0] && norm(r.cells[0].innerText).split(/[^\u0621-\u064A]+/).indexOf(day) >= 0; });
       if(n !== 1 || col < 1 || hit.length !== 1) return false;
-      res = {el: null}; var cell = hit[0].cells[col];
+      res = {el: null, td: hit[0].cells[col], row: hit[0], periods: ks}; var cell = hit[0].cells[col];
       if(cell){
         var c = arr(cell.querySelectorAll('a, button, [role="button"], [onclick]')).filter(visible);
         c = c.filter(function(e){ return !c.some(function(o){ return o !== e && o.contains(e); }); });
@@ -447,6 +448,22 @@
       return true;
     });
     return res;
+  }
+  /* جدول شاهد يخالف جدول مدرستي (فيديو المالك 2026-12-23: الحصة 5 في شاهد ثالث 4، وفي مدرستي ثاني 6):
+     نقول ما الذي في مدرستي، ونعرض حصة الفصل نفسه في اليوم نفسه إن كانت واحدة. لا ننتقل إليها إلا بتأكيد المعلم */
+  function otherClass(cell){
+    var any = new RegExp('(?:' + GORD.join('|') + ')\\s*(?:ثانوي|متوسط|ابتدائي)?\\s*[\\/\\-]?\\s*\\d{1,2}(?!\\d)');
+    var x = cell.td ? norm(cell.td.innerText) : '', m = any.exec(x);
+    if(x ? !m || classOk(x) : false) return false;
+    var same = arr(cell.row.cells).map(function(td, i){ return classOk(norm(td.innerText)) ? cell.periods[i] : 0; }).filter(function(k){ return k > 0; });
+    if(!x && !same.length) return false;
+    var head = 'جدول شاهد يخالف جدول مدرستي يوم ' + job.dayName + '.\nشاهد: الحصة ' + job.period + ' ' + job.label + '.\nمدرستي: الحصة ' + job.period + ' ' + (m ? m[0] : 'فارغة') + (same.length ? '، و' + job.label + ' في الحصة ' + same.join(' و') : '، ولا يوجد ' + job.label + ' في هذا اليوم') + '.';
+    if(same.length !== 1){ stop(head); return true; }
+    clearInterval(timer); timer = null; set('stopped', head);
+    banner('⚠ ' + head + '\nهل هي الحصة نفسها؟ لم يُحفظ شيء.', [btn('نعم، انقل إلى الحصة ' + same[0], 'swap', function(){
+      steps({period: same[0]}); job.period = same[0]; set('nav', ''); lastMsg = ''; loop();
+    }, true), btn('لا، إلغاء', 'hide', function(){ host.remove(); })]);
+    return true;
   }
   var proofSince = 0, clickedAt = 0;
   function auto(key, e, waiting, ask){
@@ -556,6 +573,7 @@
       if(job.mode === 'roster' || today()) return auto('daily', dl.length === 1 ? dl[0] : null, 'الجدول الأسبوعي فاضٍ. أفتح اليومي…', 'اضغط «الجدول اليومي»، ثم ' + lessonName());
       return banner('لم أجد خانة الحصة. اضغط «تحديث» أعلى الشاشة، أو اضغط في الجدول: ' + lessonName());
     }
+    if(cell && job.mode !== 'roster' && otherClass(cell)) return;
     if(cell) return auto('cell', cell.el, 'أفتح الحصة…', 'اضغط في الجدول: ' + lessonName());
     var tt = byText('الجدول الدراسي');
     if(tt.length) return auto('timetable', tt.length === 1 ? tt[0] : null, 'أفتح الجدول الدراسي…', 'اضغط «الجدول الدراسي»، ثم ' + lessonName());
@@ -744,7 +762,7 @@
 
   /* ملخص يكفي من صورة شاشة واحدة: كيف كُتب صف الطالب وزرّاه، بلا أسماء ولا أرقام */
   function mini(){
-    var m = function(s){ return String(s).replace(/[0-9٠-٩]+/g, '#').replace(/[\u0600-\u06FF]+/g, 'ع').slice(0, 60); }, out = ['t17 ' + m(location.pathname) + (approval() ? ' approval' : '')];
+    var m = function(s){ return String(s).replace(/[0-9٠-٩]+/g, '#').replace(/[\u0600-\u06FF]+/g, 'ع').slice(0, 60); }, out = ['t18 ' + m(location.pathname) + (approval() ? ' approval' : '')];
     var tag = function(e){ return e.tagName.toLowerCase() + (e.type ? ':' + m(e.type) : '') + (e.getAttribute('class') ? '.' + m(e.getAttribute('class')).replace(/\s+/g, '.') : '') + arr(e.attributes).filter(function(a){ return /^(for|name|role|data-|on|aria-)/.test(a.name); }).map(function(a){ return '[' + m(a.name) + ']'; }).join(''); };
     var tbs = arr(document.querySelectorAll('table')).filter(visible), c = counters();
     out.push('tables ' + tbs.map(function(t){ return t.rows.length + 'x' + (t.rows[0] ? t.rows[0].cells.length : 0); }).join(',') + ' count ' + (c ? (c[12] ? 'P+A' : 'P') : 'none'));
@@ -794,6 +812,7 @@
       job = j; job.dayName = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'][new Date(job.dateIso + 'T12:00:00Z').getUTCDay()];
       if(job.targets) targets = job.targets;
       st.approval = !!job.approval;
+      job.wasPeriod = job.period; if(steps().period > 0) job.period = steps().period;   // حصة أكّدها المعلم في هذا النقل
       set(job.targets ? 'filled' : 'nav', ''); loop();
     },
     state: function(){ return JSON.stringify(st); },

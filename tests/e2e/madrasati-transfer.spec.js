@@ -383,3 +383,18 @@ test('التكبير والتصغير: مدرستي تمنعه ونحن نسمح
   await z(100); await expect.poll(w).toBe(400); await z(200); await expect.poll(w).toBe(200); expect(await page.evaluate(() => document.querySelectorAll('meta[name=viewport]').length)).toBe(1);
   expect(await page.evaluate(() => document.querySelector('meta[name=viewport]').content)).toContain('user-scalable=yes'); await ctx.close();
 });
+
+/* فيديو المالك 2026-12-23: الحصة 5 في شاهد «ثالث 4» وفي مدرستي «ثاني 6» */
+const WEEK = cells => `<h1>الجدول الأسبوعي للمعلم</h1><table><tr><th>اليوم</th>${cells.map((_, i) => `<th>الحصة ${i + 1}</th>`).join('')}</tr><tr><td>الثلاثاء</td>${cells.map((c, i) => `<td>${c ? `<a href="/P${i + 1}">لم يتم رصد الحضور<br>اللغة الإنجليزية 2<br>${c}</a>` : ''}</td>`).join('')}</tr></table>`;
+test('جدول شاهد يخالف مدرستي: يذكر الاختلاف، ولا ينتقل إلى الحصة الأخرى إلا بتأكيد المعلم', async ({ page }) => {
+  const seen = await open(page, { '/Week': WEEK(['ثاني 7', 'ثاني 1', 'ثالث 4', '']), '/P2': head(undefined, 'الثانية') + attendance() }, '/Week');
+  await run(page, job()); await phase(page, 'stopped');
+  await expect(page.locator('#msg')).toContainText('الحصة 3 ثالث 4'); await expect(page.locator('#msg')).toContainText('في الحصة 2'); expect(seen.some(u => /\/P\d/.test(u))).toBe(false);
+  await page.locator('#swap').click(); await page.waitForURL('**/P2'); await run(page, job()); await linkThen(page);
+  await approve(page); await phase(page, 'filled'); expect(await mains(page)).toEqual([0, 12, 0, 12, 0]);
+});
+test('جدول شاهد يخالف مدرستي والفصل غير موجود أو مكرر في اليوم: لا اقتراح', async ({ page }) => {
+  await open(page, { '/A': WEEK(['ثاني 7', '', 'ثالث 4']), '/B': WEEK(['ثاني 1', 'ثاني 1', 'ثالث 4']) }, '/A');
+  await run(page, job()); await phase(page, 'stopped'); await expect(page.locator('#msg')).toContainText('ولا يوجد'); await expect(page.locator('#swap')).toHaveCount(0);
+  await page.goto(O + '/B'); await run(page, job({ run: 'r2' })); await phase(page, 'stopped'); await expect(page.locator('#swap')).toHaveCount(0);
+});

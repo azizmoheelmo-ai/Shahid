@@ -298,7 +298,7 @@ public class MadrasatiActivity extends AppCompatActivity {
 
         LinearLayout pill = new LinearLayout(this);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(dp(14), 0, dp(14), 0);
+        pill.setPadding(dp(12), 0, dp(8), 0);
         pill.setBackground(rounded(0xFFF1F3F4, 22, getResources().getDisplayMetrics().density));
         lock = new ImageView(this);
         lock.setImageResource(R.drawable.ic_web_lock);
@@ -306,11 +306,11 @@ public class MadrasatiActivity extends AppCompatActivity {
         pill.addView(lock, new LinearLayout.LayoutParams(dp(16), dp(16)));
         hostView = new TextView(this);
         hostView.setTextColor(INK);
-        hostView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        hostView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         hostView.setSingleLine(true);
         hostView.setEllipsize(TextUtils.TruncateAt.START);   // آخر النطاق هو ما يدل على صاحبه
         hostView.setTextDirection(View.TEXT_DIRECTION_LTR);
-        hostView.setPadding(dp(8), 0, dp(8), 0);
+        hostView.setPadding(dp(6), 0, dp(6), 0);
         pill.addView(hostView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         top.addView(pill, new LinearLayout.LayoutParams(0, dp(44), 1f));
 
