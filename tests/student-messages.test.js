@@ -368,6 +368,24 @@ test('الرموز الجديدة لا تضيع: المحادثة تُفتح د�
   assert.equal(runInAppContext(app, `piSeg('student', "x');alert(1);//", null, 'مثل', false)`), '');
 });
 
+test('/m: إرسال الطالب من صفحته نفسها يُقبل حتى لو أخفى المتصفح المصدر (Origin: null)', async () => {
+  /* خلل حقيقي (2026-12-23): سياسة no-referrer تجعل كل متصفح يرسل Origin: null مع نموذج الصفحة نفسها، فرُفضت كل
+     رسائل الطلاب وواجباتهم بـ«غير مسموح — أرسل من صفحتك نفسها» */
+  const sb = fakeSb({ tables: tables(), rpc: { portal_send_message: { status: 'ok' } } });
+  const p = post({ a: 'msg', t: 'السلام عليكم' }); p.headers.origin = 'null'; p.headers['sec-fetch-site'] = 'same-origin';
+  const res = await run(sb, p);
+  assert.equal(res.statusCode, 303);
+  assert.equal(sb.log.filter(l => l.rpc === 'portal_send_message').length, 1);
+  /* المتصفحات القديمة بلا Sec-Fetch-Site: السياسة تجعلها ترسل المصدر الصحيح */
+  const page = await run(fakeSb({ tables: tables() }), { method: 'GET', headers: { host: 'shahid.example', cookie: cookie() } });
+  assert.equal(page.headers['referrer-policy'], 'same-origin');
+  assert.doesNotMatch(page.body, /name="referrer" content="no-referrer"/);
+  /* والحماية باقية */
+  assert.equal(M.crossSite({ headers: { host: 'a.example', origin: 'null' } }), true);
+  assert.equal(M.crossSite({ headers: { host: 'a.example', origin: 'null', 'sec-fetch-site': 'cross-site' } }), true);
+  assert.equal(M.crossSite({ headers: { host: 'a.example', origin: 'null', 'sec-fetch-site': 'same-site' } }), true);
+});
+
 test('/m: أوامر الجلسة من موقع آخر تُرفض، وHEAD لا يعلّم الرسائل مقروءة، ونتيجة الإرسال داخل قسم الرسائل', async () => {
   assert.equal(M.crossSite({ headers: { host: 'a.example', origin: 'https://evil.example' } }), true);
   assert.equal(M.crossSite({ headers: { host: 'a.example', origin: 'https://a.example' } }), false);
