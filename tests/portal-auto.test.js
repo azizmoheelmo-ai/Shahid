@@ -67,6 +67,26 @@ test('تعديل في شعبة: تُنشر هي وحدها، مرة واحدة،
   assert.deepEqual(t.pub(), ['A', 'B']);
 });
 
+test('انحدار (أول تجربة حية): ما عُدّل قبل فتح التطبيق يُنشر من أول فحص، فلا يلزم إبقاؤه مفتوحًا', async () => {
+  const t = setup();
+  t.edit(10, 'A', -3600000);
+  runInAppContext(t.app, "window.__now = 1e12 - 3600000; portalPagesStale('B')");
+  await t.tick(0);
+  assert.deepEqual(t.pub(), ['A', 'B']);
+  await t.tick(60000);
+  assert.deepEqual(t.pub(), ['A', 'B']);
+  assert.match(read('app/app-04-academic-crm.js'), /await Promise\.all\(\[\n    loadCrmIncidentTypes\(\),[\s\S]{0,200}portalAutoOnOpen\(\)/);
+});
+
+test('ساعة جهاز متأخرة: لا توقف النشر، يكتفي بأنه رأى التغيير نفسه دقيقة', async () => {
+  const t = setup();
+  t.edit(10, 'A', 9e6);
+  await t.tick(0); await t.tick(30000);
+  assert.deepEqual(t.pub(), []);
+  await t.tick(60000);
+  assert.deepEqual(t.pub(), ['A']);
+});
+
 test('تعديل يقع أثناء النشر لا يضيع: يُنشر في الدورة التالية', async () => {
   const t = setup();
   t.edit(10, 'A', 0);
