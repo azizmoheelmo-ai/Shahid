@@ -336,6 +336,9 @@
   }
   function match(rows){
     var p = M.pair(job.students, rows, anyPageLinks(rows)), out = {pairs: [], fresh: [], flags: [], open: p.open, rows: p.rows};
+    /* الاسم المتطابق تمامًا والوحيد من الجهتين (level 3 بـM.pair) يُربط بلا سؤال (قرار المالك 2026-12-24)؛ المختلف وحده يُسأل عنه */
+    var add = {}; p.fresh = p.fresh.filter(function(x){ if(x.level !== 3) return true; add[x.s.id] = M.stamp(x.s, x.r); p.linked.push(x); return false; });
+    if(Object.keys(add).length){ st.links = Object.assign({}, st.links, keepLinks(add)); job.links = Object.assign({}, job.links, add); }
     var mk = function(x){ return {s: x.s, r: x.r, level: x.level, cur: mainOf(x.r), code: SEND[x.s.status]}; };
     out.fresh = p.fresh.map(mk);
     out.pairs = p.linked.map(mk).filter(function(q){ if(q.code !== undefined) return true; out.flags.push({name: q.s.name, why: 'حالته في شاهد غير معروفة'}); return false; });
