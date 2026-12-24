@@ -213,7 +213,7 @@ function resultHtml(rv, h){
 function introHtml(rv, note){
   const hist = rv.history.map(h => { const lv = LEVEL[levelKey(h.score, h.total, h.self)];
     return `<div class="it"><div class="it-h"><b><bdi>${h.score} / ${h.total}</bdi> <span class="ev">${escapeHtml(day(h.at))}</span></b><span class="chip ${lv[2]}">${h.self ? lv[0] : 'بمساعدة'}</span></div></div>`; }).join('');
-  return (note || '') + card('<h2>كيف تعمل المراجعة؟</h2><p>40 سؤالًا في أربعة أقسام، على مواضيع الاختبار وبطريقته. هذه مراجعة وليست اختبارًا: بلا وقت، ولا تدخل في درجاتك.</p>'
+  return (note || '') + card('<h2>كيف تعمل المراجعة؟</h2><p>40 سؤالًا في أربعة أقسام. هذه مراجعة وليست اختبارًا: بلا وقت، ولا تدخل في درجاتك.</p>'
     + '<p>بعد كل قسم ترى الصحيح وسببه. ' + at(rv).keep + '</p><p><b>حلّها بنفسك</b> لتعرف هل أنت جاهز فعلًا. ' + at(rv).eye + '</p>'
     + startForm(rv, rv.count ? 'ابدأ جولة جديدة بأسئلة مختلفة' : 'ابدأ المراجعة', true)) + (hist ? card(`<h2>جولاتي السابقة</h2>${hist}`) : '') + backLink(rv);
 }
@@ -233,7 +233,7 @@ function reviewBody(rv, o){
 function entryHtml(rv){
   const h = rv.history[0];
   const line = rv.round ? (rv.round.step >= 4 ? 'أنهيت الأقسام كلها. بقي أن ترى نتيجتك.' : `بدأت جولة ولم تكملها: وصلت للقسم ${rv.round.step + 1} من 4.`)
-    : (h ? `آخر جولة: ${h.score} من ${h.total}${h.self ? ' (' + LEVEL[levelKey(h.score, h.total, true)][0] + ')' : ''}.` : 'راجع مواضيع الاختبار واعرف هل أنت جاهز.');
+    : (h ? `آخر جولة: ${h.score} من ${h.total}${h.self ? ' (' + LEVEL[levelKey(h.score, h.total, true)][0] + ')' : ''}.` : 'راجع واعرف هل أنت جاهز.');
   return `<p>${escapeHtml(line)}</p><a class="btn" href="/m?p=review">${rv.round ? 'أكمل من حيث وقفت' : (h ? 'جولة جديدة' : 'ابدأ المراجعة')}</a><div class="fn">مراجعة وليست اختبارًا، ولا تدخل في درجاتك.</div>`;
 }
 
