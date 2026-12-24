@@ -179,7 +179,7 @@ const J5 = () => job({ period: 5 });
 test('الصفحة الحقيقية: التاريخ بعيد عن بطاقة الحصة، وبعدها تواريخ أخرى', async ({ page }) => {
   await open(page, { '/Lessons/1': real() + attendance() });
   await run(page, J5()); await linkThen(page);
-  await expect(page.locator('#shahidPanel')).toContainText('2026/12/22 · الحصة الخامسة project ثاني 1');
+  await expect(page.locator('#shahidPanel')).toContainText('✓ الثلاثاء 13/7، الحصة الخامسة، ثاني ثانوي — الشعبة 1');
 });
 for(const [k, o, msg] of [['تاريخ آخر', { date: '2026/12/21' }, 'التاريخ'], ['بلا تاريخ', { date: '' }, 'التاريخ'], ['حصة أخرى', { period: 'الحصة الرابعة' }, 'رقم الحصة'],
   ['شعبة أخرى', { cls: 'project ثاني 2' }, 'الفصل'], ['صف آخر', { cls: 'project ثالث 1' }, 'الفصل'],
@@ -397,4 +397,56 @@ test('جدول شاهد يخالف مدرستي والفصل غير موجود �
   await open(page, { '/A': WEEK(['ثاني 7', '', 'ثالث 4']), '/B': WEEK(['ثاني 1', 'ثاني 1', 'ثالث 4']) }, '/A');
   await run(page, job()); await phase(page, 'stopped'); await expect(page.locator('#msg')).toContainText('ولا يوجد'); await expect(page.locator('#swap')).toHaveCount(0);
   await page.goto(O + '/B'); await run(page, job({ run: 'r2' })); await phase(page, 'stopped'); await expect(page.locator('#swap')).toHaveCount(0);
+});
+
+/* لا فرق بين شاهد والصفحة (فيديو المالك 2026-12-24) */
+const linked = async (page, o) => { await run(page, job(o)); await phase(page, 'link'); await page.locator('#link').click(); };
+const ALLP = JOB.students.map(s => ({ ...s, status: 'present' }));
+
+test('التطابق مع غياب محفوظ في الموقع: «مطابق» وزر رجوع، بلا زر معطّل ولا كلمات أزرار مدرستي', async ({ page }) => {
+  await open(page, { '/Lessons/1': head('22/12/2026', 'الثالثة', 'الثاني الثانوي / 1 حذف الدرس') + attendance({ old: [0, 1, 0, 2, 0] }) });
+  await linked(page); await phase(page, 'same');
+  const p = page.locator('#shahidPanel');
+  await expect(p).toContainText('الحضور مطابق في مدرستي'); await expect(p).toContainText('الطلاب: 5، الغائبون: 2');
+  await expect(p).toContainText('الثلاثاء 13/7، الحصة الثالثة'); await expect(p).not.toContainText('حذف الدرس');
+  await expect(page.locator('#fill')).toHaveCount(0); await expect(page.locator('#need')).toHaveCount(0);
+  expect((await state(page)).back).toBeUndefined(); await page.locator('#back').click(); expect((await state(page)).back).toBe(true);
+  expect(await page.evaluate(() => window.__saves || 0)).toBe(0); expect(page.logs).toEqual([]);
+});
+
+test('الفصل كله حاضر: لا يُقال «مطابق» بلا دليل على الحفظ، ويدل على زر الحفظ ولا يضغطه، ثم «تم الحفظ» بيد المعلم', async ({ page }) => {
+  await open(page, { '/Lessons/1': head() + attendance() });
+  await linked(page, { students: ALLP }); await phase(page, 'unsaved');
+  await expect(page.locator('#shahidPanel')).toContainText('بقي الحفظ'); await expect(page.locator('#shahidPanel')).not.toContainText('مطابق في مدرستي');
+  expect((await state(page)).targets).toBeUndefined();                 /* لا يُحفظ كتعبئة: 0 القديمة قد تعني «لم يُحفظ قط» */
+  await page.locator('#show').click();
+  expect(await page.evaluate(() => window.__saves || 0)).toBe(0); expect(await page.evaluate(() => document.getElementById('saveBtn').style.outline)).toContain('4px');
+  await page.locator('#saveBtn').click(); await phase(page, 'saved');
+  await page.reload(); await run(page, job({ students: ALLP, saved: true }));
+  await phase(page, 'link'); await page.locator('#link').click(); await phase(page, 'same');   /* تأكد الحفظ سابقًا */
+});
+
+test('غياب اختاره المعلم في الصفحة بيده وليس محفوظًا: ليس دليلًا', async ({ page }) => {
+  await open(page, { '/Lessons/1': head() + attendance() });
+  await page.evaluate(() => { document.querySelector('[data-student-id="M2"] input[value="12"]').click(); document.querySelector('[data-student-id="M4"] input[value="12"]').click(); });
+  await linked(page); await phase(page, 'unsaved');
+});
+
+test('كشف بلا «محفوظ سابقًا»: الغياب المعروض دليل، ولمس الكشف قبل المراجعة يُسقطه', async ({ page }) => {
+  for(const touch of [false, true]){
+    await open(page, { '/Lessons/1': head() + attendance({ old: [0, 1, 0, 2, 0] }).replace(/ data-old-status="\d"/g, '') });
+    await run(page, job()); await phase(page, 'link');
+    if(touch) await page.locator('[data-student-id="M1"] td').first().click();
+    await page.locator('#link').click(); await phase(page, touch ? 'unsaved' : 'same');
+    await page.unroute('**/*');
+  }
+});
+
+test('شريط الخطوات في التطبيق: رقم الخطوة ونصها يصلان إليه ويبقيان بعد انتقال الصفحة، بلا رسالة مكررة في الصفحة', async ({ page }) => {
+  await open(page, { '/Dashboards/Schools': '<button type="button" onclick="window.__n=1">الصفحة الرئيسية</button>', '/x': '<p>صفحة</p>' }, '/Dashboards/Schools');
+  await run(page, job({ strip: true }));
+  await expect.poll(async () => (await state(page)).msg).toBe('أفتح صفحة المدرسة…');
+  expect((await state(page)).step).toBe(1); await expect(page.locator('#shahidPanel')).toHaveCount(0);
+  await page.evaluate(() => sessionStorage.setItem('shMdrSteps', JSON.stringify({ job: 'r1', s: { school: 1, timetable: 1, cell: 1 } })));
+  await page.goto(O + '/x'); await run(page, job({ strip: true })); expect((await state(page)).step).toBe(3);
 });

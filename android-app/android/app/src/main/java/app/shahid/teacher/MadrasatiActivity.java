@@ -89,6 +89,7 @@ public class MadrasatiActivity extends AppCompatActivity {
     private ImageButton reload;
     private PopupWindow menu;
     private ProgressBar bar;
+    private MadrasatiSteps steps;
     private String appHost = "";
     private String lastError = "";
     private int progress = 0;
@@ -133,7 +134,7 @@ public class MadrasatiActivity extends AppCompatActivity {
         if (user == null || user.isEmpty()) { finish(); return; }
         String j = getIntent().getStringExtra(EXTRA_JOB);
         if (j != null) {
-            try { job = new JSONObject(j); job.put("run", String.valueOf(System.currentTimeMillis())); }
+            try { job = new JSONObject(j); job.put("run", String.valueOf(System.currentTimeMillis())); job.put("strip", true); job.put("saved", savedBefore()); }
             catch (JSONException e) { finish(); return; }
         }
 
@@ -204,13 +205,14 @@ public class MadrasatiActivity extends AppCompatActivity {
     private void runJob(String url) {
         if (!checkPage(url)) {
             web.removeCallbacks(poll);
+            steps.setVisibility(View.GONE);
             if (job != null && !failed) note("سجّل دخولك في مدرستي، ويبدأ النقل وحده بعد الدخول.");
             return;
         }
         if (job == null) return;
         try {
             job.put("links", new JSONObject(prefs().getString("links", "{}")));
-            web.evaluateJavascript(script() + "\n;window.__shMdr.start(" + JSONObject.quote(job.toString()) + ");", null);
+            web.evaluateJavascript(script() + "\n;window.__shMdr.start(" + JSONObject.quote(job.toString()) + ");\nwindow.__shMdr.state();", this::take);
             web.removeCallbacks(poll);
             web.postDelayed(poll, POLL_MS);
         } catch (IOException | JSONException e) { toast("تعذّر بدء النقل"); }
@@ -234,13 +236,31 @@ public class MadrasatiActivity extends AppCompatActivity {
         if (isDestroyed() || job == null || !inside || !checkPage(web.getUrl())) return;
         web.evaluateJavascript("window.__shMdr?window.__shMdr.state():''", v -> {
             if (isDestroyed()) return;
-            try {
-                Object s = new JSONTokener(v).nextValue();
-                if (s instanceof String && !((String) s).isEmpty()) onState(new JSONObject((String) s));
-            } catch (JSONException ignored) { }
+            take(v);
+            if (isFinishing()) return;
             web.removeCallbacks(poll);
             web.postDelayed(poll, POLL_MS);
         });
+    }
+
+    private void take(String v) {
+        if (isDestroyed() || isFinishing() || v == null) return;
+        try {
+            Object o = new JSONTokener(v).nextValue();
+            if (!(o instanceof String) || ((String) o).isEmpty()) return;
+            JSONObject s = new JSONObject((String) o);
+            steps.show(s.optString("phase"), s.optInt("step"), s.optString("msg"));
+            onState(s);
+            if (s.optBoolean("back")) finish();   // «رجوع إلى شاهد» بعد حفظ الحالة
+        } catch (JSONException ignored) { }
+    }
+
+    /** الحضور نفسه تأكد حفظه في مدرستي سابقًا */
+    private boolean savedBefore() throws JSONException {
+        String s = prefs().getString("st_" + job.optString("lessonId"), null);
+        if (s == null) return false;
+        JSONObject o = new JSONObject(s);
+        return o.optString("sig").equals(job.optString("sig")) && o.optString("phase").matches("saved|same");
     }
 
     private String lastPhase = "", lastLinks = "";
@@ -268,6 +288,10 @@ public class MadrasatiActivity extends AppCompatActivity {
             job.put("left", s.optInt("left"));
             job.put("approval", s.optBoolean("approval"));
             remember("filled");
+        } else if (phase.equals("same") || phase.equals("unsaved")) {   // لا فرق: محفوظ بدليل، أو بقي ضغط «حفظ»
+            job.put("left", s.optInt("left"));
+            job.put("approval", s.optBoolean("approval"));
+            remember(phase);
         } else if (phase.equals("saved")) {
             remember("saved");
         } else if (phase.equals("stopped") && job.has("targets")) {   // تراجع
@@ -331,6 +355,9 @@ public class MadrasatiActivity extends AppCompatActivity {
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         root.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
         root.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        steps = new MadrasatiSteps(this);
+        steps.setVisibility(View.GONE);
+        root.addView(steps, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(92)));
 
         WindowCompat.getInsetsController(getWindow(), root).setAppearanceLightStatusBars(true);
         WindowCompat.getInsetsController(getWindow(), root).setAppearanceLightNavigationBars(true);
@@ -353,7 +380,7 @@ public class MadrasatiActivity extends AppCompatActivity {
         note.setVisibility(t.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
-    private void fail() { failed = true; note("⚠️ " + lastError); }
+    private void fail() { failed = true; steps.setVisibility(View.GONE); note("⚠️ " + lastError); }
 
     private void loading(boolean on) {
         reload.setImageResource(on ? R.drawable.ic_web_close : R.drawable.ic_web_refresh);

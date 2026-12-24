@@ -466,10 +466,18 @@
     return true;
   }
   var proofSince = 0, clickedAt = 0;
+  /* شريط الخطوات أسفل الشاشة يرسمه MadrasatiActivity (job.strip) فيبقى بين الصفحات: هنا رقم الخطوة ونصها فقط.
+     1 المدرسة، 2 الجدول، 3 الحصة، 4 المراجعة */
+  var STEP = {school: 1, timetable: 2, weekly: 2, daily: 2, cell: 3, attend: 4};
+  function stepNow(){ var s = steps(); return Object.keys(STEP).reduce(function(n, k){ return s[k] ? Math.max(n, STEP[k]) : n; }, 1); }
   function auto(key, e, waiting, ask){
     var s = steps();
-    if(e && !s[key]){ s[key] = 1; steps(s); if(press(e)){ clickedAt = Date.now(); banner(waiting); return; } }
-    if(Date.now() - clickedAt > 6000) banner(ask);
+    if(e && !s[key]){ s[key] = 1; steps(s); if(press(e)){
+      clickedAt = Date.now(); st.step = stepNow(); st.msg = waiting;
+      if(!job.strip) banner(waiting); else if(host) host.remove();
+      return;
+    } }
+    if(Date.now() - clickedAt > 6000){ st.msg = 'تحتاج ضغطة منك'; banner(ask); }
   }
   var lastCount = -1;
   /* صفحة حضور بشكل آخر («إرسال للموافقة»): تُقرأ منها القائمة فقط، ولا يُعبّأ فيها شيء. جدول عنوانه «اسم الطالب» و«حالة الحضور».
@@ -537,7 +545,7 @@
       if(job.mode === 'roster') return gotRoster(t.rows);
       clearInterval(timer); timer = null;
       if(job.targets && oldMatches(t.rows, job.targets)) return saved();
-      return review(t.rows, proof);
+      return review(t.rows);
     }
     if(job.targets){ banner('عُبّئ ولم يتأكد الحفظ. إن كنت حفظت، افتح الحضور للحصة نفسها لأتأكد.', null, true); return; }
     var cell = job.mode === 'roster' ? rosterCell() : timetableCell(), at = byText('الحضور والتحفيز'), manage = !cell && norm(document.body.innerText).indexOf('اداره الحصص') >= 0;
@@ -584,7 +592,13 @@
     if(Date.now() - clickedAt > 6000) banner('افتح «الجدول الدراسي»، ثم ' + lessonName() + '، وأكمل أنا.');
   }
   function lessonName(){ if(job.mode === 'roster') return 'أي حصة لـ' + job.label; var g = job.dateIso.split('-'); return job.label + '، ' + job.dayName + ' ' + (+g[2]) + '/' + (+g[1]) + '، الحصة ' + job.period; }
-  function loop(){ clearInterval(timer); timer = setInterval(tick, 500); tick(); }
+  var PSHOW = ['الأولى', 'الثانية', 'الثالثة', 'الرابعة', 'الخامسة', 'السادسة', 'السابعة', 'الثامنة', 'التاسعة', 'العاشرة'];
+  /* الحصة التي طابقتها lessonProof، بكلمات شاهد: نص البطاقة نفسه يحمل كلمات أزرارها («حذف الدرس»، فيديو المالك 2026-12-24) */
+  function lessonLine(){
+    var h = hijri(job.dateIso), g = job.dateIso.split('-').map(Number);
+    return job.dayName + ' ' + (h ? h[2] + '/' + h[1] : g[2] + '/' + g[1]) + '، الحصة ' + (PSHOW[job.period - 1] || job.period) + '، ' + job.label;
+  }
+  function loop(){ st.step = stepNow(); clearInterval(timer); timer = setInterval(tick, 500); tick(); }
 
   // ---- المراجعة والتعبئة ----------------------------------------------------------------------------
   var CB = 'width:22px;height:22px;flex:none;';
@@ -592,7 +606,7 @@
     return btn('إلغاء', 'cancel', function(){ set('stopped', 'ألغيت النقل'); banner('ألغيت النقل. لم يتغير شيء.', [btn('حاول من جديد', 'retry', restart), btn('إخفاء', 'hide', function(){ host.remove(); })]); });
   }
   /* شاشة الربط: تظهر لمن لم يُربط بعد فقط. الإملاء القريب بلا علامة مسبقة: يؤكده المعلم واحدًا واحدًا */
-  function linkStep(rows, proof, m){
+  function linkStep(rows, m){
     set('link', '');
     var b = panel(false), picks = [], sels = [];
     b.appendChild(el('div', 'ربط الأسماء (مرة واحدة)', 'font-weight:700;font-size:17px;'));
@@ -617,13 +631,52 @@
       sels.forEach(function(x){ var r = m.rows.filter(function(q){ return q.id === x[0].value; })[0]; if(!r) return; if(chosen[r.id]) dup = true; chosen[r.id] = 1; add[x[1].id] = M.stamp(x[1], r); });
       if(dup){ err.textContent = 'اخترت الاسم نفسه لطالبين. عدّل الاختيار.'; return; }
       st.links = Object.assign({}, st.links, keepLinks(add)); job.links = Object.assign({}, job.links, add);
-      review(rows, proof, true);
+      review(rows, true);
     }, true), cancelBtn()])]));
   }
-  function review(rows, proof, linked){
+  /* لا فرق بين شاهد والصفحة: هل الحضور محفوظ فعلًا، أم هو ما تعرضه الصفحة قبل الحفظ؟ فصل كله «حاضر» لا يثبت شيئًا،
+     فلا يُقال «مطابق» إلا بدليل: غياب جاء من الموقع نفسه، أو حفظ تأكدنا منه سابقًا للحضور نفسه (job.saved) */
+  function certain(pairs){
+    var old = pairs.map(function(p){ return p.r.tr.getAttribute('data-old-status'); });
+    var known = old.every(function(o){ return /^[0-4]$/.test(o || ''); });
+    if(!pairs.length || (known ? pairs.some(function(p, i){ return MAIN[old[i]] !== p.code; }) : touched)) return false;
+    return (!!job.saved && !touched) || (!approval() && pairs.some(function(p){ return p.code === 12; }));
+  }
+  function backBtn(main){ return btn('رجوع إلى شاهد', 'back', function(){ st.back = true; }, main); }
+  function flagsBox(m){
+    var f = el('div', null, 'background:#fff4d6;border-radius:10px;padding:8px 10px;margin-top:8px;'); f.id = 'flags';
+    f.appendChild(el('div', '⚠ يحتاج انتباهك (' + m.flags.length + ')، لن ألمسهم:', 'font-weight:700;'));
+    m.flags.forEach(function(x){ f.appendChild(el('div', x.name + ': ' + x.why, 'font-size:13.5px;')); });
+    if(m.rows.length || m.open.length) f.appendChild(el('div', 'قائمة الفصل تختلف عن مدرستي. حدّثها لاحقًا من شاهد: الطلاب ← الفصل ← «تحديث الطلاب من مدرستي».', 'font-size:13.5px;font-weight:700;margin-top:6px;'));
+    return f;
+  }
+  function same(m){
+    var sure = certain(m.pairs), b, word = approval() ? 'إرسال للموافقة' : 'حفظ';
+    st.approval = approval(); st.left = m.flags.length;
+    if(!sure){ targets = {}; m.pairs.forEach(function(p){ targets[p.r.id] = p.code; }); }
+    set(sure ? 'same' : 'unsaved', '');
+    b = panel(false);
+    b.appendChild(el('div', sure ? (m.flags.length ? '✓ المربوطون مطابقون في مدرستي' : '✓ الحضور مطابق في مدرستي') : 'الحالات صحيحة، بقي ' + (st.approval ? 'الإرسال' : 'الحفظ'), 'font-weight:700;font-size:18px;' + (sure ? 'color:#0b6b4f;' : '')));
+    b.appendChild(el('div', lessonLine()));
+    b.appendChild(el('div', 'الطلاب: ' + m.pairs.length + '، الغائبون: ' + m.pairs.filter(function(p){ return p.code === 12; }).length + (sure && !m.flags.length ? '. لا يلزمك شيء.' : ''), 'font-size:14px;color:#555;'));
+    if(!sure) b.appendChild(el('div', 'لم أتأكد أن الحضور محفوظ في مدرستي. اضغط «' + word + '» في الصفحة بنفسك، وإن سبق أن ضغطته فلا يلزمك شيء.', 'background:#fff4d6;border-radius:10px;padding:8px 10px;margin-top:8px;font-weight:600;'));
+    if(m.flags.length) b.appendChild(flagsBox(m));
+    b.appendChild(el('div', null, 'display:flex;gap:8px;margin-top:12px;', sure ? [backBtn(true)] : [btn('أرني زر ' + (st.approval ? 'الإرسال' : 'الحفظ'), 'show', function(){ showSave(word); }, true), backBtn()]));
+    if(!sure) watchSave();
+  }
+  /* يصل بالمعلم إلى زر الحفظ ويحيطه بإطار، ولا يضغطه أبدًا */
+  function showSave(word){
+    var w = norm(word), l = arr(document.querySelectorAll('button, a, input[type="button"], input[type="submit"], [role="button"]')).filter(function(e){
+      var x = norm(e.tagName === 'INPUT' ? e.value : e.textContent); return x.indexOf(w) === 0 && x.length <= w.length + 12 && visible(e);
+    });
+    var e = l.filter(function(x){ return x.closest(FORM); })[0] || l[l.length - 1];
+    banner(e ? 'اضغط «' + word + '» المحاط بإطار في الصفحة.' : 'لم أجد زر «' + word + '». ابحث عنه في الصفحة، ثم اضغطه.', [backBtn()], true);
+    if(e){ e.style.outline = '4px solid #b8862b'; e.style.outlineOffset = '3px'; e.scrollIntoView({block: 'center'}); }
+  }
+  function review(rows, linked){
     var m = match(rows), b, fill, picks = [];
     giveRoster(rows, false);
-    if(!linked && (m.fresh.length || (m.open.length && m.rows.length))) return linkStep(rows, proof, m);
+    if(!linked && (m.fresh.length || (m.open.length && m.rows.length))) return linkStep(rows, m);
     // اسم مدرستي هو المعتمد (قرار المالك): أسماء المربوطين المختلفة تعود إلى شاهد ليعتمدها
     st.names = {};
     m.pairs.forEach(function(p){ var n = p.r.name.replace(/\s+/g, ' ').trim(); if(n && n !== p.s.name) st.names[p.s.id] = n; });
@@ -631,11 +684,11 @@
     m.fresh.forEach(function(p){ m.flags.push({name: p.s.name, why: 'لم يُربط باسمه في مدرستي'}); });
     m.open.forEach(function(s){ m.flags.push({name: s.name, why: 'لم يُربط باسمه في مدرستي'}); });
     m.rows.forEach(function(r){ m.flags.push({name: r.name, why: 'في مدرستي وغير مربوط بأحد في شاهد'}); });
+    if(m.pairs.length && m.pairs.every(function(p){ return p.cur === p.code; })) return same(m);
     set('review', '');
     b = panel(false);
     b.appendChild(el('div', 'مراجعة قبل التعبئة', 'font-weight:700;font-size:17px;'));
-    b.appendChild(el('div', '✓ التاريخ  ✓ الحصة  ✓ الفصل', 'color:#0b6b4f;font-weight:600;'));
-    b.appendChild(el('div', 'كما في مدرستي: ' + proof, 'font-size:12.5px;color:#555;'));
+    var ln = el('div', '✓ ' + lessonLine(), 'color:#0b6b4f;font-weight:600;'); ln.id = 'lesson'; b.appendChild(ln);
     var list = el('div'); list.id = 'changes';
     m.pairs.forEach(function(p){
       if(p.cur === p.code) return;
@@ -647,16 +700,10 @@
           + ({late: ' (متأخر في شاهد)', permitted_exit: ' (مستأذن في شاهد)'}[p.s.status] || ''), 'font-size:13px;color:#333;')];
       list.appendChild(el('div', null, 'border-top:1px solid #ddd;padding:8px 0;', kids));
     });
-    if(!picks.length) list.appendChild(el('div', 'لا شيء يتغير: كل الحالات المطابقة متساوية.', 'padding:8px 0;'));
-    b.appendChild(el('div', 'ما سيتغير', 'font-weight:700;margin-top:8px;'));
+    if(!picks.length) list.appendChild(el('div', 'لا يوجد طالب مربوط باسمه في مدرستي، فلا شيء يُعبّأ.', 'padding:8px 0;'));
+    b.appendChild(el('div', 'ما سيتغير' + (picks.length ? ' (' + picks.length + ')' : ''), 'font-weight:700;margin-top:8px;'));
     b.appendChild(list);
-    if(m.flags.length){
-      var f = el('div', null, 'background:#fff4d6;border-radius:10px;padding:8px 10px;margin-top:8px;'); f.id = 'flags';
-      f.appendChild(el('div', '⚠ يحتاج انتباهك (' + m.flags.length + ')، لن ألمسهم:', 'font-weight:700;'));
-      m.flags.forEach(function(x){ f.appendChild(el('div', x.name + ': ' + x.why, 'font-size:13.5px;')); });
-      if(m.rows.length || m.open.length) f.appendChild(el('div', 'قائمة الفصل تختلف عن مدرستي. حدّثها لاحقًا من شاهد: الطلاب ← الفصل ← «تحديث الطلاب من مدرستي».', 'font-size:13.5px;font-weight:700;margin-top:6px;'));
-      b.appendChild(f);
-    }
+    if(m.flags.length) b.appendChild(flagsBox(m));
     fill = btn('عبّئ الآن', 'fill', function(){ go(); }, true);
     b.appendChild(el('div', null, 'display:flex;gap:8px;margin-top:12px;', [fill, cancelBtn()]));
     var need = el('div', '', 'font-size:13px;color:#8a2c2c;margin-top:6px;'); need.id = 'need'; b.appendChild(need);
@@ -678,6 +725,7 @@
            rows.some(function(r, i){ return now.rows[i].tr !== r.tr || now.rows[i].id !== r.id; })) return stop('تغيّرت الصفحة أثناء المراجعة.');
         snap = rows.map(function(r){ return {r: r, code: read(r), raw: raw(r)}; });
         var want = {}; on.forEach(function(p){ want[p.r.id] = p.code; });
+        touched = true;
         banner('جارٍ التعبئة…', null, true);
         for(var i = 0; i < on.length; i++) if(!(await mark(on[i].r, on[i].code))) return await undo('لم أستطع اختيار حالة أحد الطلاب.');
         await sleep(250);
@@ -717,6 +765,9 @@
     var ids = Object.keys(want), by = {}; rows.forEach(function(r){ by[r.id] = r.tr.getAttribute('data-old-status'); });
     return ids.length > 0 && ids.every(function(id){ return /^[0-4]$/.test(by[id] || '') && MAIN[by[id]] === want[id]; });
   }
+  /* هل لمس أحد الكشف منذ فُتحت الصفحة؟ عندها ما يُقرأ منه ليس دليلًا على ما حُفظ */
+  var touched = false;
+  document.addEventListener('click', function(e){ if(e.isTrusted && e.target.closest && e.target.closest('table, ' + FORM)) touched = true; }, true);
   var mo = null, onClick = null, oldTimer = null;
   function unwatch(){ if(mo) mo.disconnect(); if(onClick) document.removeEventListener('click', onClick, true); clearInterval(oldTimer); mo = onClick = null; }
   function watchSave(){
@@ -748,7 +799,7 @@
     }, 500);
   }
   function confirmSaved(){
-    if(st.phase !== 'filled') return;
+    if(st.phase !== 'filled' && st.phase !== 'unsaved') return;
     var t = table();
     if(t && t.rows && t.rows.some(function(r){ return targets[r.id] !== undefined && mainOf(r) !== targets[r.id]; })){
       unwatch(); banner('حُفظت الصفحة، لكن بعض الحالات تختلف عن التعبئة لأنك غيّرتها. راجعها.', null, true); return;
@@ -757,7 +808,7 @@
   }
   function saved(){
     unwatch(); set('saved', '');
-    banner((st.approval ? '✓ أُرسل للموافقة في مدرستي.' : '✓ تم الحفظ في مدرستي.') + (st.left || job.left ? ' وبقي ' + (st.left || job.left) + ' يحتاج انتباهك.' : ''), [btn('إخفاء', 'hide', function(){ host.remove(); })], true);
+    banner((st.approval ? '✓ أُرسل للموافقة في مدرستي.' : '✓ تم الحفظ في مدرستي.') + (st.left || job.left ? ' وبقي ' + (st.left || job.left) + ' يحتاج انتباهك.' : ''), [backBtn(true), btn('إخفاء', 'hide', function(){ host.remove(); })], true);
   }
 
   /* ملخص يكفي من صورة شاشة واحدة: كيف كُتب صف الطالب وزرّاه، بلا أسماء ولا أرقام */
