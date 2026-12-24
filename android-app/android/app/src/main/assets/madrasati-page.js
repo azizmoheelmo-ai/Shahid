@@ -449,28 +449,21 @@
     });
     return res;
   }
-  /* رقم حصة الفصل في شاهد يخالف مدرستي (فيديو المالك 2026-12-23 و2026-12-24: ثاني 6 الخميس، شاهد 4 ومدرستي 5).
-     الفصل واليوم يكفيان: للفصل حصة واحدة ذلك اليوم في شاهد (job.once) وفي مدرستي = هي نفسها، ننتقل بلا سؤال ونذكر الرقمين في المراجعة.
-     وإن تعددت في أحدهما يختار المعلم. التاريخ والفصل والرقم الجديد تتحقق منها صفحة الحضور بعده كالمعتاد */
-  var calmKey = '', calmAt = 0;
-  function calm(key){ if(key !== calmKey){ calmKey = key; calmAt = Date.now(); } return Date.now() - calmAt >= 1200; }   // الجدول قد يمتلئ على دفعات
-  function move(k){ job.period = k; steps({period: k}); set('nav', ''); lastMsg = ''; loop(); }
-  function moved(){ return !!job.wasPeriod && job.wasPeriod !== job.period; }
-  function elsewhere(same, there){
-    if(!calm(job.period + '|' + there + '|' + same.join())) return banner('أطابق الحصة…');
-    if(same.length === 1 && job.once) return move(same[0]);
-    var head = 'جدول شاهد يخالف جدول مدرستي يوم ' + job.dayName + '.\nشاهد: الحصة ' + job.period + ' ' + job.label + '.\nمدرستي: ' + (there ? 'الحصة ' + job.period + ' ' + there + '، ' : '') + (same.length ? job.label + ' في الحصة ' + same.join(' و') : 'لا يوجد ' + job.label + ' في هذا اليوم') + '.';
-    if(!same.length) return stop(head);
-    clearInterval(timer); timer = null; set('stopped', head);
-    banner('⚠ ' + head + '\nإلى أي حصة أنقل؟ لم يُحفظ شيء.', same.map(function(k){ return btn('الحصة ' + k, 'swap-' + k, function(){ move(k); }, true); }).concat([btn('إلغاء', 'hide', function(){ host.remove(); })]));
-  }
+  /* جدول شاهد يخالف جدول مدرستي (فيديو المالك 2026-12-23: الحصة 5 في شاهد ثالث 4، وفي مدرستي ثاني 6):
+     نقول ما الذي في مدرستي، ونعرض حصة الفصل نفسه في اليوم نفسه إن كانت واحدة. لا ننتقل إليها إلا بتأكيد المعلم */
   function otherClass(cell){
     var any = new RegExp('(?:' + GORD.join('|') + ')\\s*(?:ثانوي|متوسط|ابتدائي)?\\s*[\\/\\-]?\\s*\\d{1,2}(?!\\d)');
     var x = cell.td ? norm(cell.td.innerText) : '', m = any.exec(x);
     if(x ? !m || classOk(x) : false) return false;
     var same = arr(cell.row.cells).map(function(td, i){ return classOk(norm(td.innerText)) ? cell.periods[i] : 0; }).filter(function(k){ return k > 0; });
     if(!x && !same.length) return false;
-    elsewhere(same, m ? m[0] : 'فارغة'); return true;
+    var head = 'جدول شاهد يخالف جدول مدرستي يوم ' + job.dayName + '.\nشاهد: الحصة ' + job.period + ' ' + job.label + '.\nمدرستي: الحصة ' + job.period + ' ' + (m ? m[0] : 'فارغة') + (same.length ? '، و' + job.label + ' في الحصة ' + same.join(' و') : '، ولا يوجد ' + job.label + ' في هذا اليوم') + '.';
+    if(same.length !== 1){ stop(head); return true; }
+    clearInterval(timer); timer = null; set('stopped', head);
+    banner('⚠ ' + head + '\nهل هي الحصة نفسها؟ لم يُحفظ شيء.', [btn('نعم، انقل إلى الحصة ' + same[0], 'swap', function(){
+      steps({period: same[0]}); job.period = same[0]; set('nav', ''); lastMsg = ''; loop();
+    }, true), btn('لا، إلغاء', 'hide', function(){ host.remove(); })]);
+    return true;
   }
   var proofSince = 0, clickedAt = 0;
   function auto(key, e, waiting, ask){
@@ -523,13 +516,7 @@
       }
       return false;
     });
-    // حصص فصلنا المكتوبة في اليوم، ولو بلا زر
-    var ks = {}; if(!roster) arr(document.body.querySelectorAll('*')).forEach(function(e){
-      if(/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(e.tagName) || (e.textContent || '').length > 4000 || !visible(e)) return;
-      var x = norm(e.innerText).replace(/الحضور والتحفيز/g, ' '), p = x.length <= 400 ? periodsIn(x) : [];
-      if(p.length === 1 && classOk(x)) ks[p[0]] = 1;
-    });
-    return {periods: Object.keys(ks).map(Number), date: roster || (d.good > 0 && !d.bad), wrong: !roster && d.bad > 0, el: hit.length === 1 || (roster && hit.length) ? hit[0] : null};
+    return {date: roster || (d.good > 0 && !d.bad), wrong: !roster && d.bad > 0, el: hit.length === 1 || (roster && hit.length) ? hit[0] : null};
   }
   function tick(){
     if(busy) return;
@@ -568,7 +555,6 @@
     if(dy){
       if(dy.el && dy.date) return auto('attend', dy.el, 'الحصة مطابقة ✓ أفتح الحضور…', 'الحصة مطابقة ✓ اضغط «الحضور والتحفيز»');
       if(dy.wrong || (job.mode !== 'roster' && !today())){ var wk = byText('الجدول الأسبوعي'); return auto('weekly', wk.length === 1 ? wk[0] : null, 'أفتح الجدول الأسبوعي…', 'اضغط «الجدول الأسبوعي»، ثم ' + lessonName()); }
-      if(dy.date && dy.periods.length && dy.periods.indexOf(job.period) < 0) return elsewhere(dy.periods, '');
       emptySince = since(emptySince);
       if(Date.now() - emptySince > 5000) banner('اضغط «الحضور والتحفيز» في ' + lessonName());
       return;
@@ -650,7 +636,6 @@
     b.appendChild(el('div', 'مراجعة قبل التعبئة', 'font-weight:700;font-size:17px;'));
     b.appendChild(el('div', '✓ التاريخ  ✓ الحصة  ✓ الفصل', 'color:#0b6b4f;font-weight:600;'));
     b.appendChild(el('div', 'كما في مدرستي: ' + proof, 'font-size:12.5px;color:#555;'));
-    if(moved()){ var mv = el('div', 'الحصة ' + job.wasPeriod + ' في شاهد هي الحصة ' + job.period + ' في مدرستي (' + job.label + '، ' + job.dayName + ').', 'background:#fff4d6;border-radius:10px;padding:8px 10px;margin-top:8px;font-weight:600;'); mv.id = 'moved'; b.appendChild(mv); }
     var list = el('div'); list.id = 'changes';
     m.pairs.forEach(function(p){
       if(p.cur === p.code) return;
@@ -827,7 +812,7 @@
       job = j; job.dayName = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'][new Date(job.dateIso + 'T12:00:00Z').getUTCDay()];
       if(job.targets) targets = job.targets;
       st.approval = !!job.approval;
-      job.wasPeriod = job.period; if(steps().period > 0) job.period = steps().period;   // رقم الحصة في مدرستي كما عُرف في هذا النقل
+      job.wasPeriod = job.period; if(steps().period > 0) job.period = steps().period;   // حصة أكّدها المعلم في هذا النقل
       set(job.targets ? 'filled' : 'nav', ''); loop();
     },
     state: function(){ return JSON.stringify(st); },

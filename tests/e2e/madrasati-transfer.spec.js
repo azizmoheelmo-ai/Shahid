@@ -386,37 +386,15 @@ test('التكبير والتصغير: مدرستي تمنعه ونحن نسمح
 
 /* فيديو المالك 2026-12-23: الحصة 5 في شاهد «ثالث 4» وفي مدرستي «ثاني 6» */
 const WEEK = cells => `<h1>الجدول الأسبوعي للمعلم</h1><table><tr><th>اليوم</th>${cells.map((_, i) => `<th>الحصة ${i + 1}</th>`).join('')}</tr><tr><td>الثلاثاء</td>${cells.map((c, i) => `<td>${c ? `<a href="/P${i + 1}">لم يتم رصد الحضور<br>اللغة الإنجليزية 2<br>${c}</a>` : ''}</td>`).join('')}</tr></table>`;
-test('رقم الحصة يختلف وللفصل حصة واحدة في اليوم: ينتقل وحده بلا سؤال، والمراجعة تذكر الرقمين', async ({ page }) => {
-  await open(page, { '/Week': WEEK(['ثاني 7', 'ثاني 1', '', 'ثالث 4']), '/P2': head(undefined, 'الثانية') + attendance() }, '/Week');
-  await run(page, job({ once: true })); await page.waitForURL('**/P2'); await run(page, job({ once: true })); await linkThen(page);
-  await expect(page.locator('#moved')).toContainText('الحصة 3 في شاهد هي الحصة 2 في مدرستي');
+test('جدول شاهد يخالف مدرستي: يذكر الاختلاف، ولا ينتقل إلى الحصة الأخرى إلا بتأكيد المعلم', async ({ page }) => {
+  const seen = await open(page, { '/Week': WEEK(['ثاني 7', 'ثاني 1', 'ثالث 4', '']), '/P2': head(undefined, 'الثانية') + attendance() }, '/Week');
+  await run(page, job()); await phase(page, 'stopped');
+  await expect(page.locator('#msg')).toContainText('الحصة 3 ثالث 4'); await expect(page.locator('#msg')).toContainText('في الحصة 2'); expect(seen.some(u => /\/P\d/.test(u))).toBe(false);
+  await page.locator('#swap').click(); await page.waitForURL('**/P2'); await run(page, job()); await linkThen(page);
   await approve(page); await phase(page, 'filled'); expect(await mains(page)).toEqual([0, 12, 0, 12, 0]);
 });
-test('رقم الحصة يختلف والصفحة التي فُتحت ليست الحصة: يتوقف', async ({ page }) => {
-  await open(page, { '/Week': WEEK(['', 'ثاني 1', '']), '/P2': head('23/12/2026', 'الثانية') + attendance() }, '/Week');
-  await run(page, job({ once: true })); await page.waitForURL('**/P2'); await run(page, job({ once: true })); await phase(page, 'stopped');
-  await expect(page.locator('#msg')).toContainText('التاريخ');
-});
-test('الجدول يمتلئ على دفعات: لا ينتقل إلى حصة أخرى قبل اكتماله', async ({ page }) => {
-  await open(page, { '/Week': WEEK(['', 'ثاني 1', '']), '/P2': '', '/P3': head() + attendance() }, '/Week');
-  await page.evaluate(() => setTimeout(() => { document.querySelectorAll('td')[3].innerHTML = '<a href="/P3">ثاني 1</a>'; }, 800));
-  await run(page, job({ once: true })); await page.waitForURL('**/P3');
-});
-test('للفصل أكثر من حصة في اليوم في شاهد أو مدرستي: يختار المعلم', async ({ page }) => {
-  const seen = await open(page, { '/A': WEEK(['ثاني 7', 'ثاني 1', 'ثالث 4', '']), '/B': WEEK(['ثاني 1', 'ثاني 1', 'ثالث 4']), '/P2': head(undefined, 'الثانية') + attendance() }, '/A');
-  await run(page, job()); await phase(page, 'stopped'); await expect(page.locator('#msg')).toContainText('الحصة 3 ثالث 4'); await expect(page.locator('#swap-2')).toHaveCount(1);
-  await page.goto(O + '/B'); await run(page, job({ run: 'r2', once: true })); await phase(page, 'stopped'); await expect(page.locator('#swap-1')).toHaveCount(1);
-  expect(seen.some(u => /\/P\d/.test(u))).toBe(false);
-  await page.locator('#swap-2').click(); await page.waitForURL('**/P2'); await run(page, job({ run: 'r2', once: true })); await linkThen(page);
-});
-test('الفصل غير موجود في هذا اليوم في مدرستي: يتوقف', async ({ page }) => {
-  await open(page, { '/A': WEEK(['ثاني 7', '', 'ثالث 4']) }, '/A');
-  await run(page, job({ once: true })); await phase(page, 'stopped'); await expect(page.locator('#msg')).toContainText('لا يوجد'); await expect(page.locator('[id^=swap]')).toHaveCount(0);
-});
-test('الجدول اليومي ورقم الحصة مختلف: ينتقل وحده، ولا ينتقل إن كانت حصتنا مكتوبة بلا زر', async ({ page }) => {
-  await page.addInitScript(() => { const D = Date, off = new D('2026-12-22T09:00:00+03:00').getTime() - D.now(); window.Date = class extends D { constructor(...a){ a.length ? super(...a) : super(D.now() + off); } static now(){ return D.now() + off; } }; });
-  const day = DAILY().replace('<td>حصة 1</td>', '<td>حصة 2</td>').replace(/<tr><td>حصة 2.*?<\/tr>/, '');
-  await open(page, { '/D': day, '/E': day.replace('</table>', '<tr><td>حصة 5</td><td>ثاني 1</td></tr></table>'), '/Live': LIVE() }, '/E');
-  await run(page, job({ period: 5, once: true })); await page.waitForTimeout(2500); expect(page.url()).toContain('/E');
-  await page.goto(O + '/D'); await run(page, job({ run: 'r2', period: 5, once: true })); await page.waitForURL('**/Live');
+test('جدول شاهد يخالف مدرستي والفصل غير موجود أو مكرر في اليوم: لا اقتراح', async ({ page }) => {
+  await open(page, { '/A': WEEK(['ثاني 7', '', 'ثالث 4']), '/B': WEEK(['ثاني 1', 'ثاني 1', 'ثالث 4']) }, '/A');
+  await run(page, job()); await phase(page, 'stopped'); await expect(page.locator('#msg')).toContainText('ولا يوجد'); await expect(page.locator('#swap')).toHaveCount(0);
+  await page.goto(O + '/B'); await run(page, job({ run: 'r2' })); await phase(page, 'stopped'); await expect(page.locator('#swap')).toHaveCount(0);
 });
