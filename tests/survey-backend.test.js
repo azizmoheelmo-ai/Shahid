@@ -513,7 +513,8 @@ test('GET: صفحة الاستبانة من أسئلة الحملة نفسها،
   assert.match(ok.body, /ردّك لا يُربط باسمك/); assert.doesNotMatch(ok.body, /مجهول/);
   assert.doesNotMatch(ok.body, /العدد قليل/, 'العتبة 5: بلا جملة العدد القليل');
   assert.doesNotMatch(ok.body, new RegExp(CODE), 'الرمز لا يُطبع بالصفحة');
-  assert.doesNotMatch(ok.body, /student|guardian|phone|full_name|c1/i, 'لا معرّفات ولا بيانات طالب');
+  /* رمز الأمان عشوائي وقد يحوي «c1» مصادفة (فشل CI 2026-12-24): يُستثنى وحده */
+  assert.doesNotMatch(ok.body.replaceAll(nonce, ''), /student|guardian|phone|full_name|c1/i, 'لا معرّفات ولا بيانات طالب');
   for(const q of G) assert.ok(ok.body.includes(q.label), q.label);
   assert.equal((ok.body.match(/<fieldset data-q=/g) || []).length, 9);
   assert.equal((ok.body.match(/<input type="radio" name="q1"/g) || []).length, 5, 'التقييم 5 أزرار');

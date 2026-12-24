@@ -450,3 +450,38 @@ test('شريط الخطوات في التطبيق: رقم الخطوة ونصه�
   await page.evaluate(() => sessionStorage.setItem('shMdrSteps', JSON.stringify({ job: 'r1', s: { school: 1, timetable: 1, cell: 1 } })));
   await page.goto(O + '/x'); await run(page, job({ strip: true })); expect((await state(page)).step).toBe(3);
 });
+
+/* فيديو المالك 2026-12-24: «حفظ» ← «تأكيد الرصد» ← «حفظ» ← الجدول اليومي برسالة «تمت الإضافة بنجاح» */
+const CONFIRM = `<div id="dlg" hidden><h3>تأكيد الرصد</h3><button type="button" id="yes" onclick="location='/Daily'">حفظ</button><button type="button" id="no" onclick="document.getElementById('dlg').hidden=true">رجوع</button></div>`;
+const saveFlow = () => LIVE({ toast: '' }).replace(/onclick="window\.__saves[^"]*"/, `onclick="document.getElementById('dlg').hidden=false"`) + CONFIRM;
+const AFTER = msg => `<h1>الجدول اليومي للمعلم</h1><div>تم رصد الحضور</div><div id="t"></div><script>setTimeout(()=>{document.getElementById('t').textContent='${msg}'},700)</script>`;
+for(const all of [false, true]) test('الحفظ ينقل إلى صفحة أخرى: «تم الحفظ» من رسالتها مباشرة' + (all ? ' (فصل كله حاضر)' : ''), async ({ page }) => {
+  await open(page, { '/Live': saveFlow(), '/Daily': AFTER('تمت الإضافة بنجاح') }, '/Live');
+  const o = all ? { students: ALLP } : {};
+  await run(page, job(o)); await phase(page, 'link'); await page.locator('#link').click();
+  if(!all){ await phase(page, 'review'); await approve(page); }
+  await phase(page, all ? 'unsaved' : 'filled'); const { targets } = await state(page);
+  if(all) await page.locator('#show').click();
+  await page.locator('#go').click(); await page.locator('#yes').click(); await page.waitForURL('**/Daily');
+  await run(page, job({ ...o, targets })); expect((await state(page)).phase).not.toBe('saved');
+  await phase(page, 'saved'); await expect(page.locator('#msg')).toContainText('تم الحفظ في مدرستي'); expect(page.logs).toEqual([]);
+});
+test('لا «تم الحفظ» في الصفحة التالية إن رجع المعلم من التأكيد، أو غيّر حالة قبل الحفظ، أو فشل الحفظ', async ({ page }) => {
+  for(const c of ['back', 'changed', 'failed']){
+    await open(page, { '/Live': saveFlow(), '/Daily': AFTER(c === 'failed' ? 'لم يتم الحفظ' : 'تمت الإضافة بنجاح') }, '/Live');
+    await run(page, job()); await linkThen(page); await approve(page); await phase(page, 'filled'); const { targets } = await state(page);
+    if(c === 'changed') await page.locator('label[for="za_1"]').click();
+    await page.locator('#go').click(); await page.locator(c === 'back' ? '#no' : '#yes').click();
+    if(c === 'back') await page.goto(O + '/Daily'); else await page.waitForURL('**/Daily');
+    await run(page, job({ targets })); await page.waitForTimeout(1600);
+    expect((await state(page)).phase, c).toBe('filled'); await page.unroute('**/*');
+  }
+});
+test('ربط أُكّد في صفحة حضور لا يُسأل عنه في الصفحة الأخرى، بمعرّف أو بلا معرّف؛ ومعرّف موجود تغيّر اسمه يُسأل عنه', async ({ page }) => {
+  await open(page, { '/Live': LIVE(), '/Ids': LIVE({ ids: true }) }, '/Live');
+  await run(page, job()); await linkThen(page); const { links } = await state(page);
+  await page.goto(O + '/Ids'); await run(page, job({ links })); await phase(page, 'review');
+  const other = Object.fromEntries(Object.entries(links).map(([k, v]) => [k, 'Z' + k + '|' + v.split('|')[1]]));
+  await page.goto(O + '/Ids'); await run(page, job({ links: other })); await phase(page, 'review');
+  await page.goto(O + '/Ids'); await run(page, job({ students: JOB.students.map(s => s.id === 's1' ? { ...s, name: 'أحمد الأول' } : s), links: { ...links, s1: 'M1|' + links.s1.split('|')[1] } })); await phase(page, 'link');
+});
