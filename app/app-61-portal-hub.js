@@ -123,7 +123,7 @@ function phSetSection(sectionId){
     showToast('الرموز الجديدة لا تُستعاد — اطبعها أولًا، أو اضغط الشعبة مرة ثانية', 'error');
     return;
   }
-  return showPortalHub(sid, st.tab, st.cache);
+  return showPortalHub(sid, st.tab === 'review' ? 'students' : st.tab, st.cache);
 }
 
 function phSetFilter(key){
@@ -392,7 +392,7 @@ function phStudentsHtml(st){
         ${asks.length ? `<p class="sp-txt">يطلبون إعادة شرح: ${asks.map(s => escapeHtml(s.full_name)).join('، ')}</p>` : ''}`;
     }
   }
-  return `<div class="tlx-chips tlx-scroll">${chips}</div>
+  return `${rvEntryHtml(st)}<div class="tlx-chips tlx-scroll">${chips}</div>
     <div class="tlx-box">${rows || '<div class="tlx-ans"><small>لا طلاب هنا.</small></div>'}</div>
     <p class="sp-txt">اضغط اسم الطالب لمحادثته ورمزه.</p>${self}`;
 }
@@ -414,7 +414,7 @@ function phSectionsHtml(st, why){
     }
     return `<button type="button" class="tlx-row" onclick="phSetSection('${phId(sec.id)}')"><span class="tlx-row-main"><b>${escapeHtml(crmSectionOptionLabel(sec))}</b><small>${escapeHtml(sub)}</small></span>${pill}<span class="tlx-chev" aria-hidden="true">‹</span></button>`;
   }).join('');
-  return `<p class="sp-txt">${why === 'setup' ? 'اختر الشعبة لتجهيز بطاقاتها ونشر صفحاتها وضبط ما يُسمح لطلابها.' : 'اختر الشعبة لترى طلابها.'}</p>
+  return `${why === 'students' ? rvEntryHtml(st) : ''}<p class="sp-txt">${why === 'setup' ? 'اختر الشعبة لتجهيز بطاقاتها ونشر صفحاتها وضبط ما يُسمح لطلابها.' : 'اختر الشعبة لترى طلابها.'}</p>
     <div class="tlx-box">${rows || '<div class="tlx-ans"><small>لا شعب فيها طلاب بعد.</small></div>'}</div>`;
 }
 
@@ -633,11 +633,13 @@ function phRender(){
   const secs = phSections();
   const chip = (id, label) => `<button type="button" class="tlx-chip${(id || null) === st.sectionId ? ' is-on' : ''}${st.confirmSwitch && st.confirmSwitch === (id || 'all') ? ' is-confirm' : ''}" ${busy ? 'disabled' : ''} onclick="phSetSection(${id ? `'${phId(id)}'` : 'null'})">${escapeHtml(label)}</button>`;
   const count = { inbox: nNeeds, homework: nHw };
-  const tabs = `<div class="tlx-seg ph-tabs" role="tablist">${PH_TABS.map(([k, l]) => `<button type="button" role="tab" aria-selected="${k === st.tab}" class="${k === st.tab ? 'is-on' : ''}" onclick="phSetTab('${k}')">${l}${count[k] ? ` <span class="ph-n">${count[k]}</span>` : ''}</button>`).join('')}</div>`;
+  const shown = st.tab === 'review' ? 'students' : st.tab; /* المراجعة شاشة داخل «الطلاب» (app-63) */
+  const tabs = `<div class="tlx-seg ph-tabs" role="tablist">${PH_TABS.map(([k, l]) => `<button type="button" role="tab" aria-selected="${k === shown}" class="${k === shown ? 'is-on' : ''}" onclick="phSetTab('${k}')">${l}${count[k] ? ` <span class="ph-n">${count[k]}</span>` : ''}</button>`).join('')}</div>`;
   let body;
   if(!st.loaded) body = '<div class="loading-state">جارِ التحميل...</div>';
   else if(st.tab === 'homework') body = phHwHtml(st);
   else if(st.tab === 'students') body = phStudentsHtml(st);
+  else if(st.tab === 'review') body = rvHtml(st);
   else if(st.tab === 'setup') body = phSetupHtml(st);
   else body = phInboxHtml(st);
   box.innerHTML = `<button type="button" class="tlx-crumb${st.confirmExit ? ' is-confirm' : ''}" onclick="phExit()">› إدارة الصف</button>

@@ -19,12 +19,14 @@
 const nodeCrypto = require('crypto');
 const survey = require('./s.js');
 const { createFailureLimiter, clientIp, escapeHtml } = survey;
+const RV = require('./_review.js'); /* المراجعة قبل الاختبار (STUDENT-PORTAL.md §6) */
 
 const COOKIE = 'sp';
 const SESSION_DAYS = 30;
 const HW_MAX_FILE = 4194304;          /* حد ملف الواجب (مثل حد الحاوية portal-homework) */
 const HW_MAX_BODY = 4400000;          /* أقل من حد Vercel للطلب (4.5MB) */
 const BODY_MAX_BYTES = 16384; /* رسالة الطالب حتى 2000 حرف عربي مرمَّزة في النموذج (≈ 6 بايت للحرف) */
+const FORM_MAX_FIELDS = 20; /* قسم المراجعة: 12 سؤالًا + رقم الجولة والقسم والأمر */
 const LOGIN_RE = /^[A-HJKMNP-Z2-9]{8}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SEM_NAMES = { 1: 'الفصل الأول', 2: 'الفصل الثاني', 3: 'الفصل الثالث' };
@@ -224,7 +226,7 @@ async function readForm(req){
   if(pre !== undefined && pre !== null){
     if(typeof pre === 'object' && !Buffer.isBuffer(pre)){
       const out = {};
-      for(const k of Object.keys(pre).slice(0, 12)) out[k] = Array.isArray(pre[k]) ? String(pre[k][0]) : String(pre[k]);
+      for(const k of Object.keys(pre).slice(0, FORM_MAX_FIELDS)) out[k] = Array.isArray(pre[k]) ? String(pre[k][0]) : String(pre[k]);
       if(JSON.stringify(out).length > BODY_MAX_BYTES) throw new BodyError(413);
       return out;
     }
@@ -240,7 +242,7 @@ async function readForm(req){
   }
   if(Buffer.byteLength(text, 'utf8') > BODY_MAX_BYTES) throw new BodyError(413);
   const out = {};
-  for(const [k, v] of new URLSearchParams(text)) if(!(k in out) && Object.keys(out).length < 12) out[k] = v;
+  for(const [k, v] of new URLSearchParams(text)) if(!(k in out) && Object.keys(out).length < FORM_MAX_FIELDS) out[k] = v;
   return out;
 }
 
@@ -680,6 +682,8 @@ function buildStudentPage(data, nonce, meta){
   const selfSec = selfHtml(meta.inbox, meta.selfMsg, meta.selfDraft);
   const selfFirst = !!(selfSec && !meta.inbox.self);
   if(selfFirst) add('self', 'قيّم نفسك هذا الأسبوع', selfSec);
+  /* المراجعة قبل الاختبار: مفتوحة لوقت محدود، فتسبق الواجبات والدرجات */
+  if(meta.review) add('review', meta.review.title, RV.entryHtml(meta.review));
   /* الواجبات: بعد ما ينتظر ردّه وقبل الدرجات */
   const hwSec = hwHtml(meta.hw, meta.hwMsg, meta.hwFor, meta.today);
   if(hwSec) add('hw', 'واجباتي', hwSec);
@@ -781,9 +785,17 @@ function buildStudentPage(data, nonce, meta){
     + `<label for="n2">أعد كتابتها</label><input type="password" id="n2" name="n2" dir="ltr" autocomplete="new-password" minlength="6" maxlength="64" required>`
     + `<button type="submit">حفظ</button></form></details>`
     + `<form method="post" action="/m"><input type="hidden" name="a" value="logout"><button type="submit" class="lite">خروج من هذا الجهاز</button></form></section>`;
-  return head('صفحتي' + (d.subject ? ' — ' + d.subject : ''), nonce)
+  return head('صفحتي' + (d.subject ? ' — ' + d.subject : ''), nonce).replace('</style>', (meta.review ? RV.BTN_CSS : '') + '</style>')
     + `<body><main>${top}<div class="wrap">${kp}${msgBox(meta.msg || (hwSec ? null : meta.hwMsg))}${navHtml}${body}${empty}${acc}`
     + `<p class="foot">ينشر معلمك هذه الصفحة ويحدّثها بنفسه.${meta.inbox && meta.inbox.allowed ? ' لأي سؤال، راسله من «رسائلي مع المعلم».' : ' لأي سؤال عن درجة، كلّم معلمك.'}</p></div></main>${hwSec ? `<script nonce="${escapeHtml(nonce)}">${HW_SCRIPT}</script>` : ''}</body></html>`;
+}
+
+/* صفحة المراجعة: /m?p=review */
+function buildReviewPage(rv, nonce, o){
+  const r = RV.reviewBody(rv, Object.assign({}, o, { note: msgBox(o && o.msg) }));
+  return head(rv.title, nonce).replace('</style>', RV.CSS + '</style>')
+    + `<body><main><header class="top rv-top"><h1>${escapeHtml(rv.title)}</h1><p class="who">مراجعة وليست اختبارًا · <a href="/m">صفحتي</a></p></header><div class="wrap" id="rvw">${r.html}</div></main>`
+    + (r.script ? `<script nonce="${escapeHtml(nonce)}">${RV.SCRIPT}</script>` : '') + '</body></html>';
 }
 
 /* «2026-11-30» من طابع زمني — بلا مكتبة تواريخ */
@@ -810,7 +822,7 @@ async function loadSession(supabase, sess){
   return { ok: true, account: acc, data: snap ? normalizePayload(snap.payload) : null, publishedAt: snap ? dateOnly(snap.published_at) : '' };
 }
 
-function securityHeaders(res, nonce){
+function securityHeaders(res, nonce, connect){
   res.setHeader('Cache-Control', 'no-store, max-age=0');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   /* same-origin لا no-referrer: الأخيرة تجعل المتصفح يرسل Origin: null مع نماذج الصفحة نفسها فتُرفض (crossSite).
@@ -819,21 +831,23 @@ function securityHeaders(res, nonce){
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Content-Security-Policy', "default-src 'none'; " + `style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; img-src 'self'; font-src 'self'; `
+    + (connect ? "connect-src 'self'; " : '') /* صفحة المراجعة وحدها: الحفظ التلقائي */
     + "base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
 }
-function sendPage(res, status, html, nonce, cookie){
+function sendPage(res, status, html, nonce, cookie, connect){
   res.status(status);
-  securityHeaders(res, nonce);
+  securityHeaders(res, nonce, connect);
   if(cookie) res.setHeader('Set-Cookie', cookie);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(html);
 }
+const RV_REDIRECT = /^\/m\?p=review(&v=[0-3]|&d=[0-9a-f-]{36}|&ok=saved)?$/;
 const REDIRECTS = ['/m?ok=sent#chat', '/m?ok=agreed#agree', '/m?ok=talk#agree', '/m?ok=self#self', '/m?ok=hw#hw'];
 function redirect(res, cookie, location){
   res.status(303);
   res.setHeader('Cache-Control', 'no-store, max-age=0');
   if(cookie) res.setHeader('Set-Cookie', cookie);
-  res.setHeader('Location', REDIRECTS.includes(location) || /^\/m\?ok=hw&h=[0-9a-f-]{36}#hw-[0-9a-f-]{36}$/.test(location) ? location : '/m');
+  res.setHeader('Location', REDIRECTS.includes(location) || /^\/m\?ok=hw&h=[0-9a-f-]{36}#hw-[0-9a-f-]{36}$/.test(location) || RV_REDIRECT.test(location) ? location : '/m');
   res.send('');
 }
 
@@ -867,6 +881,10 @@ const MSG = {
   msgBad: { text: 'اكتب رسالتك (حتى 2000 حرف).' },
   msgOff: { text: 'الإرسال مغلق حاليًا من معلمك.' },
   msgLimit: { text: 'أرسلت رسائل كثيرة. انتظر قليلًا ثم أرسل.' },
+  rvSaved: { ok: true, text: 'حُفظت إجاباتك. أكمل متى شئت من حيث وقفت.' },
+  rvMiss: { text: 'بقيت أسئلة بلا إجابة (بالأحمر). أجب عنها ثم تحقق.' },
+  rvStale: { text: 'تابعت هذه الجولة من مكان آخر. هذا هو الموضع الذي وصلت إليه.' },
+  rvLimit: { text: 'أنهيت جولات كثيرة اليوم. ارتح وعُد غدًا.' },
   card: { ok: true, text: 'رقم دخولك جاهز. اكتب الرمز الذي على بطاقتك أول مرة، أو كلمة مرورك.' },
   other: { text: 'هذا الجوال داخل بحساب طالب آخر. ادخل بحساب البطاقة، أو افتح الصفحة من جوالك.' }
 };
@@ -948,6 +966,13 @@ function queryHw(req){
   return typeof v === 'string' && UUID_RE.test(v) ? v : '';
 }
 
+/* قيمة نصية من الرابط (?p= ?v= ?d=) */
+function queryStr(req, k){
+  let v = req.query && req.query[k];
+  if(v === undefined){ try { v = new URL(String(req.url || ''), 'http://x').searchParams.get(k); } catch(e){ v = null; } }
+  return typeof v === 'string' ? v : '';
+}
+
 /* رقم الدخول من رابط البطاقة (?u=) — يُقبل بشكله الصارم فقط، وإلا يُهمل بصمت */
 function queryLogin(req){
   let v = req.query && req.query.u;
@@ -1000,18 +1025,40 @@ function createHandler(opts){
         const hr = await supabase.rpc('portal_student_homework', { p_account: sess.account, p_sv: sess.sv });
         hw = hr && !hr.error ? normalizeHomework(hr.data) : null;
       } catch(e){ hw = null; }
-      const shown = (inbox && (inbox.allowed || inbox.list.length || inbox.followups.length || inbox.selfAllowed)) || (hw && hw.allowed);
+      let review = null;
+      if(method !== 'HEAD') try {
+        const vr = await supabase.rpc('portal_review_state', { p_account: sess.account, p_sv: sess.sv, p_bank: false });
+        review = vr && !vr.error ? RV.normalizeReview(vr.data) : null;
+      } catch(e){ review = null; }
+      const shown = review || (inbox && (inbox.allowed || inbox.list.length || inbox.followups.length || inbox.selfAllowed)) || (hw && hw.allowed);
       if(!r.data && !shown){
         const m = chatMsg || agreeMsg || selfMsg || hwMsg || msg;
         return sendPage(res, 200, buildMessagePage('صفحتك جاهزة', (m && !m.ok ? m.text + ' ' : '') + 'لم ينشر معلمك درجاتك بعد. عُد لاحقًا.', nonce), nonce, cookie);
       }
       const data = r.data || normalizePayload({ v: 1 });
-      return sendPage(res, 200, buildStudentPage(data, nonce, { publishedAt: r.publishedAt, msg, inbox, draft, chatMsg, agreeMsg, agreeFor, selfMsg, selfDraft, hw, hwMsg, hwFor, today: riyadhToday(now), unpublished: !r.data }), nonce, cookie);
+      return sendPage(res, 200, buildStudentPage(data, nonce, { publishedAt: r.publishedAt, msg, inbox, draft, chatMsg, agreeMsg, agreeFor, selfMsg, selfDraft, hw, hwMsg, hwFor, review, today: riyadhToday(now), unpublished: !r.data }), nonce, cookie);
+    };
+
+    /* صفحة المراجعة. حالها من القاعدة في كل طلب؛ وإن أغلقها المعلم يعود الطالب لصفحته برسالة */
+    const rvCall = async (fn, args) => {
+      try { const r = await supabase.rpc(fn, Object.assign({ p_account: sess.account, p_sv: sess.sv }, args)); return r.error || !r.data ? { status: 'down' } : r.data; } catch(e){ return { status: 'down' }; }
+    };
+    const rvFail = st => st === 'gone' ? sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear)
+      : (st === 'off' ? sendPage(res, 200, buildMessagePage('المراجعة مغلقة', 'أغلق معلمك المراجعة الآن. ما أنجزته محفوظ.', nonce), nonce)
+        : sendPage(res, 503, buildMessagePage('تعذّر الاتصال', 'لم نستطع الوصول للمراجعة الآن. ارجع وحاول بعد قليل.', nonce), nonce));
+    const showReview = async (o) => {
+      const d = await rvCall('portal_review_state', { p_bank: false });
+      const rv = RV.normalizeReview(d);
+      return rv ? sendPage(res, 200, buildReviewPage(rv, nonce, o || {}), nonce, null, true) : rvFail(d.status === 'ok' ? 'down' : d.status);
     };
 
     if(method !== 'POST'){
       const cardLogin = queryLogin(req);
       if(!sess) return sendPage(res, 200, buildLoginPage(nonce, cardLogin ? MSG.card : null, cardLogin), nonce, readCookie(req, COOKIE) ? clear : null);
+      if(queryStr(req, 'p') === 'review'){
+        const v = queryStr(req, 'v'), d = queryStr(req, 'd');
+        return showReview({ view: /^[0-3]$/.test(v) ? Number(v) : null, done: UUID_RE.test(d) ? d : '', msg: queryStr(req, 'ok') === 'saved' ? MSG.rvSaved : null });
+      }
       const ok = queryOk(req);
       return showStudent(null, null, cardLogin, '', ok === 'sent' ? MSG.sent : null, ok === 'agreed' ? MSG.agreed : (ok === 'talk' ? MSG.talk : null), null, ok === 'self' ? MSG.self : null, null, ok === 'hw' ? MSG.hw : null, ok === 'hw' ? queryHw(req) : '');
     }
@@ -1025,7 +1072,7 @@ function createHandler(opts){
     catch(e){ return sendPage(res, e instanceof BodyError ? e.status : 400, buildLoginPage(nonce, MSG.bad), nonce); }
     const act = f.a;
     /* دفاع إضافي فوق SameSite=Lax: أوامر الجلسة لا تُقبل من موقع آخر */
-    if((act === 'msg' || act === 'agree' || act === 'self' || act === 'hw' || act === 'password' || act === 'logout') && crossSite(req)){
+    if((act === 'msg' || act === 'agree' || act === 'self' || act === 'hw' || act === 'password' || act === 'logout' || /^rv-/.test(String(act))) && crossSite(req)){
       return sendPage(res, 403, buildMessagePage('غير مسموح', 'أرسل من صفحتك نفسها.', nonce), nonce);
     }
 
@@ -1108,6 +1155,53 @@ function createHandler(opts){
       if(st === 'ok') return redirect(res, null, '/m?ok=hw&h=' + hid + '#hw-' + hid);
       if(st === 'gone') return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
       return show({ off: MSG.hwOff, closed: MSG.hwClosed, limit: MSG.hwLimit, bad: MSG.hwType }[st] || MSG.down);
+    }
+
+    /* المراجعة: بدء جولة، حفظ (تلقائي أو بالزر)، تحقق من قسم، إنهاء */
+    if(act === 'rv-auto'){
+      const plain = (status, text) => { res.status(status); res.setHeader('Cache-Control', 'no-store, max-age=0'); res.setHeader('Content-Type', 'text/plain; charset=utf-8'); res.send(text); };
+      if(!sess) return plain(401, 'gone');
+      const d = await rvCall('portal_review_state', { p_bank: false });
+      const rv = RV.normalizeReview(d);
+      if(!rv) return plain(d.status === 'gone' ? 401 : 503, 'down');
+      if(!rv.round || rv.round.id !== f.r || String(rv.round.step) !== f.st || rv.round.step > 3) return plain(200, 'stale');
+      const r = await rvCall('portal_review_save', { p_round: rv.round.id, p_step: rv.round.step, p_answers: RV.readAnswers(rv.round.questions[rv.round.step], f), p_check: false });
+      return plain(r.status === 'ok' || r.status === 'stale' ? 200 : 503, r.status === 'ok' || r.status === 'stale' ? r.status : 'down');
+    }
+    if(act === 'rv-start' || act === 'rv-save' || act === 'rv-check' || act === 'rv-finish'){
+      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      const d = await rvCall('portal_review_state', { p_bank: act === 'rv-start' });
+      const rv = RV.normalizeReview(d);
+      if(!rv) return rvFail(d.status === 'ok' ? 'down' : d.status);
+      const again = (msg, more) => sendPage(res, 200, buildReviewPage(rv, nonce, Object.assign({ msg }, more)), nonce, null, true);
+      if(act === 'rv-start'){
+        if(rv.round) return redirect(res, null, '/m?p=review');
+        const made = RV.buildRound(d.bank, Array.isArray(d.seen) ? d.seen : []);
+        if(!made) return rvFail('down');
+        const r = await rvCall('portal_review_start', { p_review: rv.id, p_questions: made.questions, p_ids: made.ids });
+        if(r.status === 'ok') return redirect(res, null, '/m?p=review');
+        return r.status === 'limit' ? again(MSG.rvLimit) : rvFail(r.status === 'bad' ? 'down' : r.status);
+      }
+      if(act === 'rv-finish'){
+        const old = rv.history.find(h => h.id === f.r);
+        if(old) return redirect(res, null, '/m?p=review&d=' + old.id); /* نقرة مزدوجة أو رجوع */
+        if(!rv.round || rv.round.id !== f.r || rv.round.step < 4 || (f.v !== '1' && f.v !== '0')) return again(MSG.rvStale);
+        const sc = RV.scoreRound(rv.round.questions, rv.round.answers);
+        const r = await rvCall('portal_review_finish', { p_round: rv.round.id, p_self: f.v === '1', p_score: sc.score, p_total: sc.total, p_result: sc.result });
+        return r.status === 'ok' ? redirect(res, null, '/m?p=review&d=' + rv.round.id) : (r.status === 'stale' ? again(MSG.rvStale) : rvFail(r.status === 'bad' ? 'down' : r.status));
+      }
+      if(!rv.round || rv.round.id !== f.r || String(rv.round.step) !== f.st || rv.round.step > 3){
+        /* إعادة إرسال «تحقق» لقسم أُقفل للتو (نقرتان أو انقطاع): تصحيحه لا رسالة خطأ */
+        if(act === 'rv-check' && rv.round && rv.round.id === f.r && /^[0-3]$/.test(f.st) && Number(f.st) === rv.round.step - 1) return redirect(res, null, '/m?p=review&v=' + f.st);
+        return again(MSG.rvStale);
+      }
+      const step = rv.round.step, answers = RV.readAnswers(rv.round.questions[step], f), check = act === 'rv-check';
+      const missing = check && answers.includes(null);
+      const r = await rvCall('portal_review_save', { p_round: rv.round.id, p_step: step, p_answers: answers, p_check: check && !missing });
+      if(r.status === 'stale') return check ? redirect(res, null, '/m?p=review&v=' + step) : showReview({ msg: MSG.rvStale });
+      if(r.status !== 'ok') return r.status === 'gone' || r.status === 'off' ? rvFail(r.status) : again(MSG.down, { draft: answers });
+      if(missing) return showReview({ msg: MSG.rvMiss, marks: true }); /* من القاعدة: قد حُفظ بعضها من جهاز آخر */
+      return redirect(res, null, check ? '/m?p=review&v=' + step : '/m?p=review&ok=saved');
     }
 
     if(act === 'password'){

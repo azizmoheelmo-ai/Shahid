@@ -269,8 +269,9 @@ async function exportCrmAllStudentReports(btn, to, ids, scopeLabel, version){
     const pages = [];
     /* ما أرسله الطلاب من صفحاتهم (بخيار المعلم): تحميل واحد للدفعة كلها بدل استعلامات لكل طالب */
     const portalPre = analytic && reportPortalOn() ? await srPortalFetch(list.map(st => st.id), { year: g.year, semester: g.semester }) : null;
+    const reviewPre = analytic ? await rvReportFetch(list.map(st => st.id), { year: g.year, semester: g.semester }) : null;
     for(const st of list){
-      const one = await srBuildReport(st.id, analytic ? 'analytical' : 'grades', to, portalPre ? { g, portalPre } : { g });
+      const one = await srBuildReport(st.id, analytic ? 'analytical' : 'grades', to, Object.assign({ g }, portalPre ? { portalPre } : {}, reviewPre ? { reviewPre } : {}));
       pages.push(`<div class="gr-pg">${one.html}</div>`);
     }
     return { html: pages.join(''), mark: gradeReportMark(prefs, analytic ? 'تقارير أداء الطلاب التحليلية' : 'تقارير أداء الطلاب', a.label + (scopeLabel ? ' · ' + scopeLabel : '')) };

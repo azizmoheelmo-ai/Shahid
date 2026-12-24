@@ -327,14 +327,15 @@ async function spLoad(){
     } catch(e){ error = e; }
   };
   /* الإذن والرسائل والحلول (app-60/61): لا يرمي، ويُعلَم غيابه قبل تحديث القاعدة */
-  const [, interact, queue] = await Promise.all([base(),
+  const [, interact, queue, review] = await Promise.all([base(),
     typeof portalLoadInteract === 'function' ? portalLoadInteract(uid, ids) : null,
-    typeof phLoadQueue === 'function' ? phLoadQueue(uid, ids, st.sectionId) : null]);
+    typeof phLoadQueue === 'function' ? phLoadQueue(uid, ids, st.sectionId) : null,
+    typeof rvLoad === 'function' ? rvLoad(uid) : null]);
   if(spState !== st || !spOpen() || !currentUser || currentUser.id !== uid || st.loadSeq !== seq) return;
   /* تعذّر التحديث وعلى الشاشة بيانات: تبقى مع التنبيه، فلا يظهر الجميع «لا رمز له» */
   if(!error || !st.loaded){ st.accounts = accounts; st.snaps = snaps; }
   if(!error){ st.codes = codes; spCodesApply(st, uid, ids); if(Object.keys(spCodesLocal(uid)).length) spCodesMigrate(st, uid); }
-  st.error = error; st.loaded = true; st.interact = interact; st.queue = queue;
+  st.error = error; st.loaded = true; st.interact = interact; st.queue = queue; st.review = review; /* المراجعة قبل الاختبار (app-63) */
   if(typeof phCacheAdd === 'function') phCacheAdd(st, uid, ids);
   spRender();
 }

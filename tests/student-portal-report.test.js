@@ -7,6 +7,8 @@ const { test } = require('node:test');
 const { loadApp, runInAppContext } = require('./load-app');
 const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 
+/* جداول ما أرسله الطالب (بخيار المعلم). جولات المراجعة قبل الاختبار مستثناة: تدخل التقرير دائمًا (app-63، قرار 2026-12-24) */
+const PORTAL_T = /^student_portal_(?!review)/;
 /* sb مزيّف: يسجّل كل استعلام بفلاتره، ويرجع بيانات الجدول بعد تطبيق eq/in عليها */
 const FAKE = `
   window.__q = [];
@@ -15,7 +17,7 @@ const FAKE = `
     const q = { t, eqs: [], ins: [], gtes: [], lim: null };
     window.__q.push(q);
     const api = {
-      select(){ return api; }, order(){ return api; }, gte(c, v){ q.gtes.push([c, v]); return api; },
+      select(){ return api; }, order(){ return api; }, range(){ return api; }, gte(c, v){ q.gtes.push([c, v]); return api; },
       eq(c, v){ q.eqs.push([c, v]); return api; },
       in(c, v){ q.ins.push([c, v]); return api; },
       limit(n){ q.lim = n; return api; },
@@ -80,7 +82,7 @@ test('الخيار مطفأ: لا قسم ولا استعلام لجداول صف
   const app = e2e('');
   const out = await app.__p;
   assert.doesNotMatch(out.html, /ما أرسله الطالب من صفحته/);
-  assert.ok(!app.__q.some(q => /^student_portal_/.test(q.t)), 'لا يُقرأ شيء من جداول الصفحة');
+  assert.ok(!app.__q.some(q => PORTAL_T.test(q.t)), 'لا يُقرأ شيء من جداول الصفحة');
 });
 
 test('الخيار مفعّل: القسم في التحليلي بفلترة صريحة، والواجبات بفصل التقرير فقط، والنص مُهرَّب', async () => {
@@ -118,7 +120,7 @@ test('نسخة الدرجات لا تتأثر بالخيار، وopts.portal ي�
   let app = e2e('setReportPortal(true);', { version: 'grades' });
   let out = await app.__p;
   assert.doesNotMatch(out.html, /ما أرسله الطالب/);
-  assert.ok(!app.__q.some(q => /^student_portal_/.test(q.t)));
+  assert.ok(!app.__q.some(q => PORTAL_T.test(q.t)));
   app = e2e('setReportPortal(true);', { o: { portal: false } });
   out = await app.__p;
   assert.doesNotMatch(out.html, /ما أرسله الطالب/);
@@ -160,14 +162,14 @@ test('الدفعة: تحميل واحد لكل الطلاب (in) ثم نصيب �
   await app.__p;
   runInAppContext(app, `window.__q = []; window.__b = srPortalFetch(['s', 'z'], { year: '1448', semester: 1 });`);
   const b = await app.__b;
-  const portalQs = app.__q.filter(q => /^student_portal_/.test(q.t));
+  const portalQs = app.__q.filter(q => PORTAL_T.test(q.t));
   assert.equal(portalQs.length, 2);
   assert.ok(portalQs.every(q => q.ins.some(([c, v]) => c === 'student_id' && v.length === 2)));
   app.__bres = b;
   runInAppContext(app, `window.__q = []; window.__p2 = srBuildReport('s', 'analytical', null, { portal: true, portalPre: window.__bres });`);
   const h = (await app.__p2).html;
   assert.match(h, /ما أرسله الطالب من صفحته/);
-  assert.ok(!app.__q.some(q => /^student_portal_/.test(q.t)));
+  assert.ok(!app.__q.some(q => PORTAL_T.test(q.t)));
   assert.match(read('app/app-34-grade-report.js'), /srPortalFetch\(list\.map\(st => st\.id\)/);
   assert.equal(JSON.parse(JSON.stringify(app.srPortalPick(b, 'z', []))).self.length, 0, 'طالب آخر لا يأخذ بيانات غيره');
 });
