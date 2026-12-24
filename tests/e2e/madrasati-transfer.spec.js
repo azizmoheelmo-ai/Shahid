@@ -49,8 +49,8 @@ const run = (page, j) => page.evaluate(JS + '\n;window.__shMdr.start(' + JSON.st
 const state = page => page.evaluate(() => JSON.parse(window.__shMdr.state()));
 const mains = page => page.evaluate(() => [...document.querySelectorAll('tr.attend-row')].map(t => { const c = t.querySelector('input[name^="Attend["]:checked'); return c ? +c.value : null; }));
 const approve = async page => { await page.locator('#fill').click(); };
-/* الربط أول مرة ثم المراجعة */
-const linkThen = async page => { await phase(page, 'link'); await page.locator('#link').click(); await phase(page, 'review'); };
+/* الأسماء المتطابقة تمامًا تُربط بلا سؤال (قرار المالك 2026-12-24): المراجعة مباشرة، بلا شاشة ربط */
+const linkThen = async page => { await phase(page, 'review'); };
 const phase = (page, p) => expect.poll(async () => (await state(page)).phase, { timeout: 12000 }).toBe(p);
 
 test('النقل: متأخر ← حاضر، ومستأذن ← غائب، ولا حفظ إلا بيد المعلم، ثم «تم الحفظ» بعد رسالة النجاح', async ({ page }) => {
@@ -139,11 +139,12 @@ test('اسم مختصر يصلح لاثنين، أو اثنان لاسم واح�
   await page.locator('#link').click(); await phase(page, 'review');
   await expect(page.locator('#fill')).toBeDisabled(); expect(await mains(page)).toEqual([0, 0, 0]);
 });
-test('تغيّر الاسم بعد الربط (أو معرّف صار لطالب آخر): يُسأل من جديد', async ({ page }) => {
+test('معرّف صار لطالب آخر: يُصحَّح بالاسم المتطابق؛ واسم تغيّر بعد الربط يُسأل عنه', async ({ page }) => {
   await open(page, { '/Lessons/1': head() + attendance() });
   await run(page, job()); await linkThen(page); const { links } = await state(page);
-  await page.reload(); await run(page, job({ links: { ...links, s2: links.s2.replace('M2', 'M3') } })); await phase(page, 'link');
-  await expect(page.locator('#sure input')).toHaveCount(1); await expect(page.locator('#sure')).toContainText('فاطمة تجربة');
+  await page.reload(); await run(page, job({ links: { ...links, s2: links.s2.replace('M2', 'M3') } })); await phase(page, 'review');
+  expect((await state(page)).links.s2).toBe(links.s2);                                    /* الاسم متطابق تمامًا: يُصحَّح الربط بلا سؤال */
+  await page.reload(); await run(page, job({ links, students: JOB.students.map(s => s.id === 's2' ? { ...s, name: 'فاطمة تجربه وهمي' } : s) })); await phase(page, 'link');
 });
 
 test('فشل طالب أثناء التعبئة: يُرجع من سبقه ويتوقف (لا تعبئة ناقصة)', async ({ page }) => {
@@ -328,7 +329,7 @@ const DAILY = (date = '13 رجب 1448 - 22 ديسمبر 2026') => `<nav><a href=
   `<tr><td>حصة ${n}</td><td>✓</td><td><b>project</b><small>من: 07:30 ص إلى: 08:19 ص</small> <span>${c}</span><a href="${n === 3 ? '/Live' : '/wrong'}">الحضور والتحفيز</a></td></tr>`).join('')}</table>`;
 test('الجدول اليومي: يفتح حصتنا وحدها من بين حصص اليوم', async ({ page }) => {
   await open(page, { '/Daily': DAILY(), '/Live': LIVE() }, '/Daily');
-  await run(page, job()); await page.waitForURL('**/Live'); await run(page, job()); await phase(page, 'link');
+  await run(page, job()); await page.waitForURL('**/Live'); await run(page, job()); await phase(page, 'review');
 });
 test('الجدول اليومي ليوم آخر: يفتح الأسبوعي بدل حصة يوم خاطئ', async ({ page }) => {
   await open(page, { '/Daily': DAILY('14 رجب 1448 - 23 ديسمبر 2026'), '/Weekly': '<h1>الجدول الأسبوعي للمعلم</h1>' }, '/Daily');
@@ -400,7 +401,7 @@ test('جدول شاهد يخالف مدرستي والفصل غير موجود �
 });
 
 /* لا فرق بين شاهد والصفحة (فيديو المالك 2026-12-24) */
-const linked = async (page, o) => { await run(page, job(o)); await phase(page, 'link'); await page.locator('#link').click(); };
+const linked = async (page, o) => { await run(page, job(o)); };
 const ALLP = JOB.students.map(s => ({ ...s, status: 'present' }));
 
 test('التطابق مع غياب محفوظ في الموقع: «مطابق» وزر رجوع، بلا زر معطّل ولا كلمات أزرار مدرستي', async ({ page }) => {
@@ -423,7 +424,7 @@ test('الفصل كله حاضر: لا يُقال «مطابق» بلا دليل
   expect(await page.evaluate(() => window.__saves || 0)).toBe(0); expect(await page.evaluate(() => document.getElementById('saveBtn').style.outline)).toContain('4px');
   await page.locator('#saveBtn').click(); await phase(page, 'saved');
   await page.reload(); await run(page, job({ students: ALLP, saved: true }));
-  await phase(page, 'link'); await page.locator('#link').click(); await phase(page, 'same');   /* تأكد الحفظ سابقًا */
+  await phase(page, 'same');   /* تأكد الحفظ سابقًا */
 });
 
 test('غياب اختاره المعلم في الصفحة بيده وليس محفوظًا: ليس دليلًا', async ({ page }) => {
@@ -435,7 +436,7 @@ test('غياب اختاره المعلم في الصفحة بيده وليس م�
 test('كشف بلا «محفوظ سابقًا»: الغياب المعروض دليل، ولمس الكشف قبل المراجعة يُسقطه', async ({ page }) => {
   for(const touch of [false, true]){
     await open(page, { '/Lessons/1': head() + attendance({ old: [0, 1, 0, 2, 0] }).replace(/ data-old-status="\d"/g, '') });
-    await run(page, job()); await phase(page, 'link');
+    await run(page, job({ students: JOB.students.map(s => s.id === 's1' ? { ...s, name: 'أحمد الأول' } : s) })); await phase(page, 'link');
     if(touch) await page.locator('[data-student-id="M1"] td').first().click();
     await page.locator('#link').click(); await phase(page, touch ? 'unsaved' : 'same');
     await page.unroute('**/*');
@@ -449,4 +450,51 @@ test('شريط الخطوات في التطبيق: رقم الخطوة ونصه�
   expect((await state(page)).step).toBe(1); await expect(page.locator('#shahidPanel')).toHaveCount(0);
   await page.evaluate(() => sessionStorage.setItem('shMdrSteps', JSON.stringify({ job: 'r1', s: { school: 1, timetable: 1, cell: 1 } })));
   await page.goto(O + '/x'); await run(page, job({ strip: true })); expect((await state(page)).step).toBe(3);
+});
+
+/* فيديو المالك 2026-12-24: «حفظ» ← «تأكيد الرصد» ← «حفظ» ← الجدول اليومي برسالة «تمت الإضافة بنجاح» */
+const CONFIRM = `<div id="dlg" hidden><h3>تأكيد الرصد</h3><button type="button" id="yes" onclick="location='/Daily'">حفظ</button><button type="button" id="no" onclick="document.getElementById('dlg').hidden=true">رجوع</button></div>`;
+const saveFlow = () => LIVE({ toast: '' }).replace(/onclick="window\.__saves[^"]*"/, `onclick="document.getElementById('dlg').hidden=false"`) + CONFIRM;
+const AFTER = msg => `<h1>الجدول اليومي للمعلم</h1><div>تم رصد الحضور</div><div id="t"></div><script>setTimeout(()=>{document.getElementById('t').textContent='${msg}'},700)</script>`;
+for(const all of [false, true]) test('الحفظ ينقل إلى صفحة أخرى: «تم الحفظ» من رسالتها مباشرة' + (all ? ' (فصل كله حاضر)' : ''), async ({ page }) => {
+  await open(page, { '/Live': saveFlow(), '/Daily': AFTER('تمت الإضافة بنجاح') }, '/Live');
+  const o = all ? { students: ALLP } : {};
+  await run(page, job(o));
+  if(!all){ await phase(page, 'review'); await approve(page); }
+  await phase(page, all ? 'unsaved' : 'filled'); const { targets } = await state(page);
+  if(all) await page.locator('#show').click();
+  await page.locator('#go').click(); await page.locator('#yes').click(); await page.waitForURL('**/Daily');
+  await run(page, job({ ...o, targets })); expect((await state(page)).phase).not.toBe('saved');
+  await phase(page, 'saved'); await expect(page.locator('#msg')).toContainText('تم الحفظ في مدرستي'); expect(page.logs).toEqual([]);
+});
+test('لا «تم الحفظ» في الصفحة التالية إن رجع المعلم من التأكيد، أو غيّر حالة قبل الحفظ، أو فشل الحفظ', async ({ page }) => {
+  for(const c of ['back', 'changed', 'failed']){
+    await open(page, { '/Live': saveFlow(), '/Daily': AFTER(c === 'failed' ? 'لم يتم الحفظ' : 'تمت الإضافة بنجاح') }, '/Live');
+    await run(page, job()); await linkThen(page); await approve(page); await phase(page, 'filled'); const { targets } = await state(page);
+    if(c === 'changed') await page.locator('label[for="za_1"]').click();
+    await page.locator('#go').click(); await page.locator(c === 'back' ? '#no' : '#yes').click();
+    if(c === 'back') await page.goto(O + '/Daily'); else await page.waitForURL('**/Daily');
+    await run(page, job({ targets })); await page.waitForTimeout(1600);
+    expect((await state(page)).phase, c).toBe('filled'); await page.unroute('**/*');
+  }
+});
+test('ربط أُكّد في صفحة حضور لا يُسأل عنه في الصفحة الأخرى، بمعرّف أو بلا معرّف؛ ومعرّف موجود تغيّر اسمه يُسأل عنه', async ({ page }) => {
+  await open(page, { '/Live': LIVE(), '/Ids': LIVE({ ids: true }) }, '/Live');
+  const J = o => job({ students: JOB.students.map(s => s.id === 's1' ? { ...s, name: 'أحمد الأول' } : s), ...o });   /* مختصر: يُسأل عنه */
+  await run(page, J()); await phase(page, 'link'); await expect(page.locator('#sure input')).toHaveCount(1);          /* المختلف وحده */
+  await page.locator('#link').click(); await phase(page, 'review'); const { links } = await state(page);
+  await page.goto(O + '/Ids'); await run(page, J({ links })); await phase(page, 'review');
+  const other = Object.fromEntries(Object.entries(links).map(([k, v]) => [k, 'Z' + k + '|' + v.split('|')[1]]));
+  await page.goto(O + '/Ids'); await run(page, J({ links: other })); await phase(page, 'review');
+  await page.goto(O + '/Ids'); await run(page, J({ links: { ...links, s1: 'M1|old' } })); await phase(page, 'link');
+});
+
+test('الاسم المتطابق يُربط بلا سؤال ويُحفظ ربطه؛ والمكرر في القائمة لا يُربط وحده', async ({ page }) => {
+  await open(page, { '/Lessons/1': head() + attendance(), '/Twice': head() + attendance({ names: ['أحمد تجربة الأول', 'أحمد تجربة الأول', 'سامي وهمي', 'رامي وهمي', 'هادي وهمي'] }) });
+  await run(page, job()); await phase(page, 'review');
+  expect(Object.keys((await state(page)).links).sort()).toEqual(['s1', 's2', 's3', 's4', 's5']);
+  await expect(page.locator('#flags')).toHaveCount(0);
+  await page.goto(O + '/Twice'); await run(page, job()); await phase(page, 'link');
+  await expect(page.locator('#open select')).toHaveCount(2); await expect(page.locator('#sure')).toHaveCount(0);
+  expect(Object.keys((await state(page)).links).sort()).toEqual(['s3', 's4', 's5']);
 });

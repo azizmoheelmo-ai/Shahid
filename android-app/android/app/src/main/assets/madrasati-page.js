@@ -318,13 +318,14 @@
   }
 
   // ---- المطابقة ------------------------------------------------------------------------------------
-  /* صفحة لا تكتب معرّف الطالب: الربط الذي أكّده المعلم يُعرف ببصمة الاسمين وحدها */
-  function noId(r){ return r.id.indexOf('n:') === 0; }
-  function noIdLinks(rows){
-    var links = Object.assign({}, job.links || {});
-    if(rows.some(noId)) job.students.forEach(function(s){
+  /* لمدرستي صفحتا حضور، وليس في كلتيهما معرّف الطالب نفسه: ربط أُكّد في إحداهما يُعرف في الأخرى ببصمة الاسمين
+     (فيديو المالك 2026-12-24: سُئل عن الربط مرتين). والمعرّف الموجود في هذه الصفحة يبقى هو الحَكَم */
+  function anyPageLinks(rows){
+    var links = Object.assign({}, job.links || {}), ids = {}; rows.forEach(function(r){ ids[r.id] = 1; });
+    job.students.forEach(function(s){
       if(!links[s.id]) return;
-      var h = String(links[s.id]).split('|')[1], hit = rows.filter(function(r){ return noId(r) && (M.stamp(s, r).split('|').pop() === h || norm(s.name) === r.key); });
+      var at = String(links[s.id]).split('|'), h = at[1]; if(ids[at[0]]) return;
+      var hit = rows.filter(function(r){ return (M.stamp(s, r).split('|').pop() === h || norm(s.name) === r.key); });
       if(hit.length === 1) links[s.id] = M.stamp(s, hit[0]);
     });
     return links;
@@ -334,7 +335,10 @@
     var out = {}; Object.keys(add).forEach(function(k){ if(add[k].indexOf('n:') !== 0) out[k] = add[k]; else if(!(job.links || {})[k]) out[k] = '-|' + add[k].split('|').pop(); }); return out;
   }
   function match(rows){
-    var p = M.pair(job.students, rows, noIdLinks(rows)), out = {pairs: [], fresh: [], flags: [], open: p.open, rows: p.rows};
+    var p = M.pair(job.students, rows, anyPageLinks(rows)), out = {pairs: [], fresh: [], flags: [], open: p.open, rows: p.rows};
+    /* الاسم المتطابق تمامًا والوحيد من الجهتين (level 3 بـM.pair) يُربط بلا سؤال (قرار المالك 2026-12-24)؛ المختلف وحده يُسأل عنه */
+    var add = {}; p.fresh = p.fresh.filter(function(x){ if(x.level !== 3) return true; add[x.s.id] = M.stamp(x.s, x.r); p.linked.push(x); return false; });
+    if(Object.keys(add).length){ st.links = Object.assign({}, st.links, keepLinks(add)); job.links = Object.assign({}, job.links, add); }
     var mk = function(x){ return {s: x.s, r: x.r, level: x.level, cur: mainOf(x.r), code: SEND[x.s.status]}; };
     out.fresh = p.fresh.map(mk);
     out.pairs = p.linked.map(mk).filter(function(q){ if(q.code !== undefined) return true; out.flags.push({name: q.s.name, why: 'حالته في شاهد غير معروفة'}); return false; });
@@ -526,8 +530,19 @@
     });
     return {date: roster || (d.good > 0 && !d.bad), wrong: !roster && d.bad > 0, el: hit.length === 1 || (roster && hit.length) ? hit[0] : null};
   }
+  /* حُفظ ثم انتقلت مدرستي إلى «الجدول اليومي» برسالة «تمت الإضافة بنجاح» (فيديو المالك 2026-12-24):
+     true = انتهى أمرها أو ما زلنا ننتظر الرسالة، ولا نغطيها بلوحة */
+  function afterSave(){
+    if(!pressedSave) return false;
+    if(arr(document.body.querySelectorAll('*')).some(function(e){ return e.childElementCount < 6 && visible(e) && okText(norm(e.innerText)); })){
+      clearInterval(timer); timer = null; savePressed(false); saved(); return true;
+    }
+    if(Date.now() - startedAt < 8000) return true;
+    savePressed(false); if(st.phase === 'saving') set('nav', '');
+    return false;
+  }
   function tick(){
-    if(busy) return;
+    if(busy || afterSave()) return;
     var form = document.querySelector(FORM), t = table();
     if(t && t.bad){
       if(job.mode !== 'roster'){
@@ -770,13 +785,29 @@
   document.addEventListener('click', function(e){ if(e.isTrusted && e.target.closest && e.target.closest('table, ' + FORM)) touched = true; }, true);
   var mo = null, onClick = null, oldTimer = null;
   function unwatch(){ if(mo) mo.disconnect(); if(onClick) document.removeEventListener('click', onClick, true); clearInterval(oldTimer); mo = onClick = null; }
+  function okText(t){
+    if(!t || t.length > 200 || /(لم يتم|تعذر|فشل|خطا|error|هل انت|هل تريد)/i.test(t)) return false;
+    return /(تم|تمت).{0,30}(الحفظ|حفظ|بنجاح)|حفظ.{0,30}بنجاح/.test(t) || (st.approval && /(تم|تمت).{0,30}ارسال/.test(t));
+  }
+  /* آخر ما ضغطه المعلم هو «حفظ» والحالات كما طُلبت: يبقى معروفًا في الصفحة التالية دقيقة واحدة */
+  var SAVE = 'shMdrSave', pressedSave = false, startedAt = 0;
+  function savePressed(on){
+    pressedSave = false;
+    try{ if(on) sessionStorage.setItem(SAVE, JSON.stringify({run: job.run, t: Date.now()})); else sessionStorage.removeItem(SAVE); }catch(e){}
+  }
+  function wasSaved(){
+    try{ var o = JSON.parse(sessionStorage.getItem(SAVE) || 'null'); return !!o && o.run === job.run && Date.now() - o.t < 60000; }catch(e){ return false; }
+  }
   function watchSave(){
     unwatch();
     var clicked = false, before = {}, t0 = table();
     if(t0 && t0.rows) t0.rows.forEach(function(r){ before[r.id] = r.tr.getAttribute('data-old-status'); });
     onClick = function(e){
       var b = e.isTrusted && e.target.closest && e.target.closest('button, a, input, [role="button"], [onclick]');
-      if(b && (st.approval ? /ارسال للموافقه/ : /حفظ/).test(norm(b.textContent || b.value))) clicked = true;   // ضغطة المعلم نفسه
+      if(b && (st.approval ? /ارسال للموافقه/ : /حفظ/).test(norm(b.textContent || b.value))){   // ضغطة المعلم نفسه
+        clicked = true; var t = table();
+        savePressed(!(t && t.rows && t.rows.some(function(r){ return targets[r.id] !== undefined && mainOf(r) !== targets[r.id]; })));
+      } else if(b && e.target !== host) savePressed(false);   // «رجوع» من تأكيد الرصد: لم يُحفظ
     };
     document.addEventListener('click', onClick, true);
     mo = new MutationObserver(function(list){
@@ -785,9 +816,7 @@
         var c = x.type === 'childList' ? arr(x.addedNodes) : [x.target];
         c.forEach(function(n){
           var e = n.nodeType === 1 ? n : n.parentElement; if(!e || !visible(e) || e.closest(FORM)) return;
-          var t = norm(e.innerText); if(!t || t.length > 200) return;
-          if(/(لم يتم|تعذر|فشل|خطا|error|هل انت|هل تريد)/i.test(t)) return;
-          if((/(تم|تمت).{0,30}(الحفظ|حفظ|بنجاح)|حفظ.{0,30}بنجاح/.test(t) || (st.approval && /(تم|تمت).{0,30}ارسال/.test(t)))) confirmSaved();
+          if(okText(norm(e.innerText))) confirmSaved();
         });
       });
     });
@@ -800,6 +829,7 @@
   }
   function confirmSaved(){
     if(st.phase !== 'filled' && st.phase !== 'unsaved') return;
+    savePressed(false);
     var t = table();
     if(t && t.rows && t.rows.some(function(r){ return targets[r.id] !== undefined && mainOf(r) !== targets[r.id]; })){
       unwatch(); banner('حُفظت الصفحة، لكن بعض الحالات تختلف عن التعبئة لأنك غيّرتها. راجعها.', null, true); return;
@@ -864,7 +894,8 @@
       if(job.targets) targets = job.targets;
       st.approval = !!job.approval;
       job.wasPeriod = job.period; if(steps().period > 0) job.period = steps().period;   // حصة أكّدها المعلم في هذا النقل
-      set(job.targets ? 'filled' : 'nav', ''); loop();
+      pressedSave = wasSaved(); startedAt = Date.now();
+      set(job.targets ? 'filled' : pressedSave ? 'saving' : 'nav', ''); loop();
     },
     state: function(){ return JSON.stringify(st); },
     probe: probe
