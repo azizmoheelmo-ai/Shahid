@@ -66,7 +66,7 @@ function makeFakeSupabaseClient() {
   const chain = {
     select() { return chain; }, eq() { return chain; }, neq() { return chain; },
     order() { return chain; }, limit() { return chain; }, range() { return chain; },
-    is() { return chain; }, lt() { return chain; }, gt() { return chain; },
+    is() { return chain; }, in() { return chain; }, lt() { return chain; }, gt() { return chain; },
     insert() { return chain; }, update() { return chain; }, upsert() { return chain; }, delete() { return chain; },
     maybeSingle: async () => ({ data: null, error: null }),
     then(resolve) { resolve({ data: [], error: null }); return Promise.resolve({ data: [], error: null }); },

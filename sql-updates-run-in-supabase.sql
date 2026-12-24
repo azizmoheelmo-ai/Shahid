@@ -281,7 +281,7 @@ declare
     'classroom_tasks','classroom_task_students','classroom_custom_tools','classroom_tool_marks','classroom_lessons',
     'classroom_rubric_criteria','classroom_rubric_marks','classroom_rubric_notes','leader_followups',
     'classroom_improvements','classroom_improvement_scores','classroom_grade_extra','classroom_grade_extra_moves',
-    'student_portal_messages','student_portal_self_assessments','student_portal_homework_files'];
+    'student_portal_messages','student_portal_self_assessments','student_portal_homework_files','student_portal_review_rounds'];
   v_user_owned text[] := array['shawahid','activity_programs','performance_goals','tasks'];
   v_relinks text[] := array['shawahid.program_id','shawahid.goal_id','tasks.linked_goal_id','tasks.linked_program_id'];
   v_spec jsonb; v_rel jsonb; v_tab text; v_owner text; v_rows jsonb; v_c int; v_n int := 0;
@@ -335,6 +335,17 @@ begin
         where t.id in (select (x->>'id')::uuid from jsonb_array_elements(v_rows) x);
       delete from public.student_portal_homework_orphans o
         where o.teacher_id = v_item.teacher_id and o.object_path in (select x->>'object_path' from jsonb_array_elements(v_rows) x);
+    end if;
+    -- جولات المراجعة: كما حُذفت حرفيًا فقط، ولمراجعة ما زالت موجودة
+    if v_tab = 'student_portal_review_rounds' then
+      select coalesce(jsonb_agg(to_jsonb(r)), '[]'::jsonb) into v_rows
+        from jsonb_populate_recordset(null::public.student_portal_review_rounds, v_rows) r
+        where exists (select 1 from public.student_portal_reviews w where w.id = r.review_id and w.teacher_id = v_item.teacher_id)
+          and exists (select 1 from public.student_portal_message_tombstones t
+          where t.id = r.id and t.teacher_id = v_item.teacher_id
+            and t.digest = public.portal_review_digest(r.student_id, r.review_id, r.questions, r.answers, r.step, r.self_solved, r.score, r.total, r.result, r.started_at));
+      delete from public.student_portal_message_tombstones t
+        where t.id in (select (x->>'id')::uuid from jsonb_array_elements(v_rows) x);
     end if;
     execute format('insert into public.%I select * from jsonb_populate_recordset(null::public.%I, $1)', v_tab, v_tab)
       using v_rows;
@@ -2645,6 +2656,190 @@ insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_typ
 drop policy if exists "portal homework: teacher reads own folder" on storage.objects;
 create policy "portal homework: teacher reads own folder" on storage.objects for select to authenticated using (bucket_id = 'portal-homework' and (storage.foldername(name))[1] = (select auth.uid())::text);
 
+-- ============ صفحة الطالب — المراجعة قبل الاختبار (STUDENT-PORTAL.md §6) ============
+-- مراجعة تدريبية لا اختبار: جولات عشوائية من بنك أسئلة، يحفظ الطالب تقدّمه ويكمل لاحقًا، ولا تدخل في أي درجة.
+-- بنك الأسئلة في القاعدة وحدها (لا في المستودع: عام). المعلم يقرأ ويفتح/يغلق فقط؛ والطالب يكتب عبر الخادم وحده.
+create table if not exists public.student_portal_reviews (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  title text not null check (char_length(btrim(title)) between 1 and 80),
+  section_ids uuid[] not null default '{}',
+  academic_year text not null,
+  semester smallint not null check (semester in (1, 2)), -- فصلها: به تدخل جولاتها تقرير فصلها وحده
+  bank jsonb not null check (jsonb_typeof(bank) = 'object' and octet_length(bank::text) <= 400000),
+  is_open boolean not null default false,
+  created_at timestamptz not null default now(),
+  unique (id, teacher_id)
+);
+create index if not exists student_portal_reviews_teacher_idx on public.student_portal_reviews(teacher_id);
+alter table public.student_portal_reviews enable row level security;
+drop policy if exists "reviews: owner read" on public.student_portal_reviews;
+create policy "reviews: owner read" on public.student_portal_reviews for select using (auth.uid() = teacher_id);
+drop policy if exists "reviews: owner open" on public.student_portal_reviews;
+create policy "reviews: owner open" on public.student_portal_reviews for update using (auth.uid() = teacher_id) with check (auth.uid() = teacher_id);
+revoke all on public.student_portal_reviews from anon, authenticated;
+grant select on public.student_portal_reviews to authenticated;
+grant update (is_open) on public.student_portal_reviews to authenticated;
+
+-- جولة طالب: أسئلتها نسخة محفوظة معها (تعديل البنك لا يمسّ جولة بدأت). step = عدد الأقسام التي تحقّق منها (0..4)
+create table if not exists public.student_portal_review_rounds (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  student_id uuid not null,
+  review_id uuid not null,
+  questions jsonb not null check (jsonb_typeof(questions) = 'array' and octet_length(questions::text) <= 60000),
+  item_ids text[] not null default '{}',
+  answers jsonb not null default '[[],[],[],[]]' check (jsonb_typeof(answers) = 'array' and octet_length(answers::text) <= 1000),
+  step smallint not null default 0 check (step between 0 and 4),
+  self_solved boolean,
+  score smallint check (score is null or score between 0 and 100),
+  total smallint check (total is null or total between 1 and 100),
+  result jsonb check (result is null or octet_length(result::text) <= 6000),
+  started_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  finished_at timestamptz,
+  foreign key (student_id, teacher_id) references public.classroom_students(id, teacher_id) on update cascade on delete cascade,
+  foreign key (review_id, teacher_id) references public.student_portal_reviews(id, teacher_id) on update cascade on delete cascade
+);
+create unique index if not exists student_portal_review_rounds_open_idx on public.student_portal_review_rounds(student_id, review_id) where finished_at is null;
+create index if not exists student_portal_review_rounds_student_idx on public.student_portal_review_rounds(teacher_id, student_id);
+create index if not exists student_portal_review_rounds_review_idx on public.student_portal_review_rounds(review_id);
+alter table public.student_portal_review_rounds enable row level security;
+drop policy if exists "review rounds: owner read" on public.student_portal_review_rounds;
+create policy "review rounds: owner read" on public.student_portal_review_rounds for select using (auth.uid() = teacher_id);
+revoke all on public.student_portal_review_rounds from anon, authenticated;
+grant select on public.student_portal_review_rounds to authenticated;
+
+-- شاهد الحذف (كالرسائل): الاسترجاع من السلة لا يقبل جولة إلا كما حُذفت — لا تُكتب نتيجة باسم الطالب لم يحققها
+create or replace function public.portal_review_digest(p_student uuid, p_review uuid, p_questions jsonb, p_answers jsonb, p_step integer, p_self boolean, p_score integer, p_total integer, p_result jsonb, p_at timestamptz)
+returns text language sql immutable set search_path = '' as $b$
+  select public.portal_message_digest(p_student, 'review:' || coalesce(p_review::text, ''), concat_ws('|', coalesce(p_questions::text, ''), coalesce(p_answers::text, ''),
+    coalesce(p_step::text, ''), coalesce(p_self::text, ''), coalesce(p_score::text, ''), coalesce(p_total::text, ''), coalesce(p_result::text, '')), p_at)
+$b$;
+revoke execute on function public.portal_review_digest(uuid, uuid, jsonb, jsonb, integer, boolean, integer, integer, jsonb, timestamptz) from public, anon, authenticated;
+
+create or replace function public.portal_review_tombstone() returns trigger
+language plpgsql security definer set search_path = '' as $b$
+begin
+  insert into public.student_portal_message_tombstones (id, teacher_id, digest)
+    values (old.id, old.teacher_id, public.portal_review_digest(old.student_id, old.review_id, old.questions, old.answers, old.step, old.self_solved, old.score, old.total, old.result, old.started_at))
+    on conflict (id) do update set teacher_id = excluded.teacher_id, digest = excluded.digest, deleted_at = now();
+  return old;
+end $b$;
+revoke execute on function public.portal_review_tombstone() from public, anon, authenticated;
+drop trigger if exists trg_portal_review_tombstone on public.student_portal_review_rounds;
+create trigger trg_portal_review_tombstone before delete on public.student_portal_review_rounds for each row execute function public.portal_review_tombstone();
+
+-- الخادم فقط: المراجعة المفتوحة لشعبة صاحب الجلسة (الأحدث)، أو null
+create or replace function public.portal_review_for(p_teacher uuid, p_student uuid)
+returns uuid language sql stable security definer set search_path = '' as $b$
+  select r.id from public.student_portal_reviews r
+  join public.classroom_students s on s.id = p_student and s.teacher_id = p_teacher
+  where r.teacher_id = p_teacher and r.is_open and s.section_id = any(r.section_ids)
+  order by r.created_at desc limit 1
+$b$;
+revoke execute on function public.portal_review_for(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.portal_review_for(uuid, uuid) to service_role;
+
+-- الخادم فقط: حال الطالب في المراجعة — جولته المفتوحة ونتائجه السابقة. p_bank: مع البنك وما رآه (لبدء جولة)
+create or replace function public.portal_review_state(p_account uuid, p_sv integer, p_bank boolean)
+returns jsonb language plpgsql stable security definer set search_path = '' as $b$
+declare a public.student_portal_accounts; v_id uuid; v_out jsonb;
+begin
+  a := public.portal_session_account(p_account, p_sv);
+  if a.id is null then return jsonb_build_object('status', 'gone'); end if;
+  v_id := public.portal_review_for(a.teacher_id, a.student_id);
+  if v_id is null then return jsonb_build_object('status', 'off'); end if;
+  select jsonb_build_object('status', 'ok', 'id', r.id, 'title', r.title) into v_out from public.student_portal_reviews r where r.id = v_id;
+  v_out := v_out || jsonb_build_object(
+    'round', (select jsonb_build_object('id', x.id, 'step', x.step, 'questions', x.questions, 'answers', x.answers)
+      from public.student_portal_review_rounds x where x.teacher_id = a.teacher_id and x.student_id = a.student_id and x.review_id = v_id and x.finished_at is null),
+    'count', (select count(*) from public.student_portal_review_rounds x where x.teacher_id = a.teacher_id and x.student_id = a.student_id and x.review_id = v_id and x.finished_at is not null),
+    'history', (select coalesce(jsonb_agg(jsonb_build_object('id', h.id, 'score', h.score, 'total', h.total, 'self', h.self_solved, 'result', h.result, 'at', h.finished_at) order by h.finished_at desc), '[]'::jsonb)
+      from (select * from public.student_portal_review_rounds x where x.teacher_id = a.teacher_id and x.student_id = a.student_id and x.review_id = v_id and x.finished_at is not null
+            order by x.finished_at desc limit 10) h));
+  if p_bank then
+    v_out := v_out || jsonb_build_object('bank', (select r.bank from public.student_portal_reviews r where r.id = v_id),
+      'seen', (select coalesce(jsonb_agg(i), '[]'::jsonb) from public.student_portal_review_rounds x, unnest(x.item_ids) i
+        where x.teacher_id = a.teacher_id and x.student_id = a.student_id and x.review_id = v_id));
+  end if;
+  return v_out;
+end $b$;
+revoke execute on function public.portal_review_state(uuid, integer, boolean) from public, anon, authenticated;
+grant execute on function public.portal_review_state(uuid, integer, boolean) to service_role;
+
+-- الخادم فقط: بدء جولة. جولة مفتوحة سابقة تبقى هي (نقرة مزدوجة أو جهازان = جولة واحدة)، و15 جولة في اليوم على الأكثر
+create or replace function public.portal_review_start(p_account uuid, p_sv integer, p_review uuid, p_questions jsonb, p_ids text[])
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare a public.student_portal_accounts;
+begin
+  a := public.portal_session_account(p_account, p_sv);
+  if a.id is null then return jsonb_build_object('status', 'gone'); end if;
+  perform 1 from public.student_portal_accounts x where x.id = a.id for update;
+  if p_review is distinct from public.portal_review_for(a.teacher_id, a.student_id) then return jsonb_build_object('status', 'off'); end if;
+  if exists (select 1 from public.student_portal_review_rounds x where x.teacher_id = a.teacher_id and x.student_id = a.student_id and x.review_id = p_review and x.finished_at is null) then
+    return jsonb_build_object('status', 'ok');
+  end if;
+  if (select count(*) from public.student_portal_review_rounds x where x.teacher_id = a.teacher_id and x.student_id = a.student_id and x.started_at > now() - interval '1 day') >= 15 then
+    return jsonb_build_object('status', 'limit');
+  end if;
+  if p_questions is null or jsonb_typeof(p_questions) <> 'array' or jsonb_array_length(p_questions) <> 4 then return jsonb_build_object('status', 'bad'); end if;
+  insert into public.student_portal_review_rounds (teacher_id, student_id, review_id, questions, item_ids)
+    values (a.teacher_id, a.student_id, p_review, p_questions, coalesce(p_ids, '{}'));
+  return jsonb_build_object('status', 'ok');
+end $b$;
+revoke execute on function public.portal_review_start(uuid, integer, uuid, jsonb, text[]) from public, anon, authenticated;
+grant execute on function public.portal_review_start(uuid, integer, uuid, jsonb, text[]) to service_role;
+
+-- الخادم فقط: حفظ إجابات القسم الحالي (p_check: تحقّق منها فيُقفل القسم وينتقل). قسم تحقّق منه لا يُعدَّل بعدها:
+-- حفظ تلقائي متأخر أو تبويب قديم يعود 'stale' ولا يكتب
+create or replace function public.portal_review_save(p_account uuid, p_sv integer, p_round uuid, p_step integer, p_answers jsonb, p_check boolean)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare a public.student_portal_accounts; r public.student_portal_review_rounds; v_n integer;
+begin
+  a := public.portal_session_account(p_account, p_sv);
+  if a.id is null then return jsonb_build_object('status', 'gone'); end if;
+  select * into r from public.student_portal_review_rounds x where x.id = p_round and x.teacher_id = a.teacher_id and x.student_id = a.student_id for update;
+  if r.id is null then return jsonb_build_object('status', 'bad'); end if;
+  if r.review_id is distinct from public.portal_review_for(a.teacher_id, a.student_id) then return jsonb_build_object('status', 'off'); end if;
+  if r.finished_at is not null or p_step is null or r.step <> p_step or p_step > 3 then return jsonb_build_object('status', 'stale'); end if;
+  v_n := jsonb_array_length(r.questions->p_step->'q');
+  if p_answers is null or jsonb_typeof(p_answers) <> 'array' or jsonb_array_length(p_answers) <> v_n
+     or exists (select 1 from jsonb_array_elements(p_answers) e where not (jsonb_typeof(e) = 'null' or (jsonb_typeof(e) = 'number' and e::text ~ '^[0-9]{1,2}$'))) then
+    return jsonb_build_object('status', 'bad');
+  end if;
+  if coalesce(p_check, false) and p_answers @> '[null]'::jsonb then return jsonb_build_object('status', 'missing'); end if;
+  -- حفظ جزئي: الفارغ لا يمحو إجابة محفوظة (القسم نفسه مفتوح في جهاز أو تبويب آخر)
+  if not coalesce(p_check, false) then
+    select jsonb_agg(case when jsonb_typeof(e.v) = 'null' then coalesce(r.answers->p_step->(e.n::int - 1), 'null'::jsonb) else e.v end order by e.n)
+      into p_answers from jsonb_array_elements(p_answers) with ordinality e(v, n);
+  end if;
+  update public.student_portal_review_rounds x set answers = jsonb_set(r.answers, array[p_step::text], p_answers), updated_at = now(),
+      step = case when coalesce(p_check, false) then r.step + 1 else r.step end
+    where x.id = r.id;
+  return jsonb_build_object('status', 'ok');
+end $b$;
+revoke execute on function public.portal_review_save(uuid, integer, uuid, integer, jsonb, boolean) from public, anon, authenticated;
+grant execute on function public.portal_review_save(uuid, integer, uuid, integer, jsonb, boolean) to service_role;
+
+-- الخادم فقط: إنهاء جولة تحقّق الطالب من أقسامها الأربعة. الإعادة لا تغيّر نتيجة ولا جوابه «حللت بنفسي»
+create or replace function public.portal_review_finish(p_account uuid, p_sv integer, p_round uuid, p_self boolean, p_score integer, p_total integer, p_result jsonb)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare a public.student_portal_accounts; r public.student_portal_review_rounds;
+begin
+  a := public.portal_session_account(p_account, p_sv);
+  if a.id is null then return jsonb_build_object('status', 'gone'); end if;
+  select * into r from public.student_portal_review_rounds x where x.id = p_round and x.teacher_id = a.teacher_id and x.student_id = a.student_id for update;
+  if r.id is null or p_self is null or p_score is null or p_total is null or p_score < 0 or p_score > p_total then return jsonb_build_object('status', 'bad'); end if;
+  if r.finished_at is not null then return jsonb_build_object('status', 'ok'); end if;
+  if r.review_id is distinct from public.portal_review_for(a.teacher_id, a.student_id) then return jsonb_build_object('status', 'off'); end if;
+  if r.step <> 4 then return jsonb_build_object('status', 'stale'); end if;
+  update public.student_portal_review_rounds x set self_solved = p_self, score = p_score, total = p_total, result = p_result, finished_at = now(), updated_at = now() where x.id = r.id;
+  return jsonb_build_object('status', 'ok');
+end $b$;
+revoke execute on function public.portal_review_finish(uuid, integer, uuid, boolean, integer, integer, jsonb) from public, anon, authenticated;
+grant execute on function public.portal_review_finish(uuid, integer, uuid, boolean, integer, integer, jsonb) to service_role;
+
 -- ============================================================
 -- النسخة الاحتياطية الشاملة للمسؤول (app-07: exportFullBackup)
 -- سياسات الجداول تمنع المسؤول من قراءة بيانات المعلمين في أغلب جداول إدارة الصف (خصوصية مقصودة للشاشات)،
@@ -2672,7 +2867,7 @@ returns text[] language sql immutable set search_path = '' as $fn$
     'survey_campaigns', 'survey_campaign_sections', 'survey_invites', 'survey_responses',
     'leader_followups', 'leader_templates', 'classroom_improvements', 'classroom_improvement_scores',
     'classroom_grade_extra', 'classroom_grade_extra_moves', 'student_portal_permissions', 'student_portal_messages',
-    'student_portal_self_assessments', 'student_portal_homework_files'
+    'student_portal_self_assessments', 'student_portal_homework_files', 'student_portal_reviews', 'student_portal_review_rounds'
   ]::text[]
 $fn$;
 
@@ -2755,7 +2950,8 @@ begin
     'survey_responses', 'tasks', 'user_app_settings', 'grade_history', 'classroom_improvements', 'classroom_improvement_scores',
     'classroom_grade_extra', 'classroom_grade_extra_moves', 'student_portal_accounts', 'student_portal_snapshots',
     'student_portal_permissions', 'student_portal_messages', 'student_portal_message_tombstones',
-    'student_portal_self_assessments', 'student_portal_homework_files', 'student_portal_homework_orphans', 'student_portal_card_codes'
+    'student_portal_self_assessments', 'student_portal_homework_files', 'student_portal_homework_orphans', 'student_portal_card_codes',
+    'student_portal_reviews', 'student_portal_review_rounds'
   ] loop
     if to_regclass(format('public.%I', v_t)) is null then continue; end if;
     execute format('drop policy if exists %I on public.%I', 'block_disabled_accounts', v_t);

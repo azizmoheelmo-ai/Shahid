@@ -520,6 +520,7 @@ function buildStudentReportHtml2(ctx){
         return `<tr><td>${e(String(f.created_at || '').slice(0, 10))}</td><td>${e(f.reason_text)}${nums}${next}</td><td class="n">${st}</td></tr>`;
       }).join('')}</tbody></table></div>`;
     }
+    if(ctx.reviewHtml) body += ctx.reviewHtml; /* المراجعة قبل الاختبار (app-63) */
     if(ctx.portal) body += srPortalHtml(ctx.portal, ctx.portalNoNote);
     body += `<div class="sec"><h2>الخطوة التالية المتفق عليها</h2><div class="lines"><div></div><div></div><div></div></div></div>`;
     body += srSignHtml('analytical', ctx.to, prefs, teacher);
@@ -739,11 +740,13 @@ async function srBuildReport(studentId, version, to, opts){
   /* ما أرسله الطالب من صفحته (المرحلة 2-د): للنسخة التحليلية فقط، وبخيار المعلم (الأصل بدونه) */
   const wantPortal = analytic && (opts.portal !== undefined ? !!opts.portal : (typeof reportPortalOn === 'function' && reportPortalOn()));
   const portal = !wantPortal ? null : opts.portalPre ? srPortalPick(opts.portalPre, studentId, extra.followups) : await srPortalData(studentId, term, extra.followups);
+  /* جولات المراجعة قبل الاختبار (app-63): في التحليلية دائمًا بقرار المالك، خارج الدرجات والتشخيص */
+  const reviewHtml = analytic && typeof rvReportFetch === 'function' ? rvReportHtml(opts.reviewPre || await rvReportFetch([studentId], term), studentId) : '';
   const html = buildStudentReportHtml2(Object.assign({
     version, student: { name: student.full_name, label: label.grade + ' — الشعبة ' + label.section }, term, date: localIsoDate(), prefs,
     logo: await gradeReportLogoData(), schoolLogo: await gradeReportSchoolLogoData(), to, rows, rules, overall, dx,
     noDx: opts.noDx !== undefined ? !!opts.noDx : !(typeof reportDxOn === 'function' ? reportDxOn() : true)
-  }, extra, { portal, portalNoNote: !!opts.portalNoNote }));
+  }, extra, { portal, reviewHtml, portalNoNote: !!opts.portalNoNote }));
   return { html, mark: gradeReportMark(prefs, analytic ? 'تقرير أداء الطالب التحليلي' : 'تقرير أداء الطالب', student.full_name) };
 }
 
