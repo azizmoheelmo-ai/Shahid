@@ -222,3 +222,11 @@ test('شاشة المعلم: الأعداد مهرّبة ومنفصلة عن ط�
   assert.match(runInAppContext(app, 'rvHtml(spState)'), /انتهى تاريخه[\s\S]*غيّر تاريخ الإغلاق/);
   assert.doesNotMatch(read('app/app-34-grade-report.js') + read('app/app-58-student-portal.js'), /review_link/, 'لا تدخل التقارير ولا الصفحات المنشورة');
 });
+
+test('لا تقول الصفحتان ولا نص الواتساب إن المراجعة على مواضيع الاختبار أو بطريقته (قرار المالك 2026-12-24)', async () => {
+  const R = require('../api/_review.js'), re = /مواضيع الاختبار|بطريقته/;
+  const rv = R.normalizeReview({ status: 'ok', id: RV_ID, title: 'المراجعة', history: [] });
+  const page = R.reviewBody(rv, {}).html;
+  assert.match(page, /40 سؤالًا في أربعة أقسام\. هذه مراجعة/);
+  [page, R.entryHtml(rv), (await hit(fakeDb())).body, loadApp().rlWaText('المراجعة', CODE)].forEach(t => assert.doesNotMatch(t, re));
+});

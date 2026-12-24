@@ -34,7 +34,7 @@ function rlCheck(groups, day, nowMs){
 }
 function rlLive(link, nowMs){ return !!link && link.is_open && Date.parse(link.closes_at) > (nowMs == null ? Date.now() : nowMs); }
 function rlWaText(title, code){
-  return `السلام عليكم\n${title}: أسئلة تدريبية على مواضيع الاختبار، وفي النهاية تعرف هل أنت جاهز.\n${rlUrl(code)}\nاختر فصلك وابدأ، بلا حساب ولا كلمة مرور. إجاباتك تُحفظ على جهازك فتكمل متى شئت.`;
+  return `السلام عليكم\n${title}: أسئلة تدريبية، وفي النهاية تعرف هل أنت جاهز.\n${rlUrl(code)}\nاختر فصلك وابدأ، بلا حساب ولا كلمة مرور. إجاباتك تُحفظ على جهازك فتكمل متى شئت.`;
 }
 
 /* دالة صرفة: ملخص كل فصل من صفوف review_link_stats. الجهاز هنا مكان الطالب في rvSummary، فالحكم نفسه */
