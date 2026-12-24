@@ -794,7 +794,7 @@ function buildStudentPage(data, nonce, meta){
 function buildReviewPage(rv, nonce, o){
   const r = RV.reviewBody(rv, Object.assign({}, o, { note: msgBox(o && o.msg) }));
   return head(rv.title, nonce).replace('</style>', RV.CSS + '</style>')
-    + `<body><main><header class="top rv-top"><h1>${escapeHtml(rv.title)}</h1><p class="who">مراجعة وليست اختبارًا · <a href="/m">صفحتي</a></p></header><div class="wrap" id="rvw">${r.html}</div></main>`
+    + `<body><main><header class="top rv-top"><h1>${escapeHtml(rv.title)}</h1><p class="who">مراجعة وليست اختبارًا${rv.at ? '' : ' · <a href="/m">صفحتي</a>'}</p></header><div class="wrap" id="rvw">${r.html}${(rv.at && rv.at.foot) || ''}</div></main>`
     + (r.script ? `<script nonce="${escapeHtml(nonce)}">${RV.SCRIPT}</script>` : '') + '</body></html>';
 }
 
@@ -1056,8 +1056,8 @@ function createHandler(opts){
       const cardLogin = queryLogin(req);
       if(!sess) return sendPage(res, 200, buildLoginPage(nonce, cardLogin ? MSG.card : null, cardLogin), nonce, readCookie(req, COOKIE) ? clear : null);
       if(queryStr(req, 'p') === 'review'){
-        const v = queryStr(req, 'v'), d = queryStr(req, 'd');
-        return showReview({ view: /^[0-3]$/.test(v) ? Number(v) : null, done: UUID_RE.test(d) ? d : '', msg: queryStr(req, 'ok') === 'saved' ? MSG.rvSaved : null });
+        const w = RV.readView(k => queryStr(req, k));
+        return showReview({ view: w.view, done: w.done, msg: w.saved ? MSG.rvSaved : null });
       }
       const ok = queryOk(req);
       return showStudent(null, null, cardLogin, '', ok === 'sent' ? MSG.sent : null, ok === 'agreed' ? MSG.agreed : (ok === 'talk' ? MSG.talk : null), null, ok === 'self' ? MSG.self : null, null, ok === 'hw' ? MSG.hw : null, ok === 'hw' ? queryHw(req) : '');
@@ -1158,50 +1158,16 @@ function createHandler(opts){
     }
 
     /* المراجعة: بدء جولة، حفظ (تلقائي أو بالزر)، تحقق من قسم، إنهاء */
-    if(act === 'rv-auto'){
+    if(RV.ACTS.includes(act)){
       const plain = (status, text) => { res.status(status); res.setHeader('Cache-Control', 'no-store, max-age=0'); res.setHeader('Content-Type', 'text/plain; charset=utf-8'); res.send(text); };
-      if(!sess) return plain(401, 'gone');
-      const d = await rvCall('portal_review_state', { p_bank: false });
-      const rv = RV.normalizeReview(d);
-      if(!rv) return plain(d.status === 'gone' ? 401 : 503, 'down');
-      if(!rv.round || rv.round.id !== f.r || String(rv.round.step) !== f.st || rv.round.step > 3) return plain(200, 'stale');
-      const r = await rvCall('portal_review_save', { p_round: rv.round.id, p_step: rv.round.step, p_answers: RV.readAnswers(rv.round.questions[rv.round.step], f), p_check: false });
-      return plain(r.status === 'ok' || r.status === 'stale' ? 200 : 503, r.status === 'ok' || r.status === 'stale' ? r.status : 'down');
-    }
-    if(act === 'rv-start' || act === 'rv-save' || act === 'rv-check' || act === 'rv-finish'){
-      if(!sess) return sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
-      const d = await rvCall('portal_review_state', { p_bank: act === 'rv-start' });
-      const rv = RV.normalizeReview(d);
-      if(!rv) return rvFail(d.status === 'ok' ? 'down' : d.status);
-      const again = (msg, more) => sendPage(res, 200, buildReviewPage(rv, nonce, Object.assign({ msg }, more)), nonce, null, true);
-      if(act === 'rv-start'){
-        if(rv.round) return redirect(res, null, '/m?p=review');
-        const made = RV.buildRound(d.bank, Array.isArray(d.seen) ? d.seen : []);
-        if(!made) return rvFail('down');
-        const r = await rvCall('portal_review_start', { p_review: rv.id, p_questions: made.questions, p_ids: made.ids });
-        if(r.status === 'ok') return redirect(res, null, '/m?p=review');
-        return r.status === 'limit' ? again(MSG.rvLimit) : rvFail(r.status === 'bad' ? 'down' : r.status);
-      }
-      if(act === 'rv-finish'){
-        const old = rv.history.find(h => h.id === f.r);
-        if(old) return redirect(res, null, '/m?p=review&d=' + old.id); /* نقرة مزدوجة أو رجوع */
-        if(!rv.round || rv.round.id !== f.r || rv.round.step < 4 || (f.v !== '1' && f.v !== '0')) return again(MSG.rvStale);
-        const sc = RV.scoreRound(rv.round.questions, rv.round.answers);
-        const r = await rvCall('portal_review_finish', { p_round: rv.round.id, p_self: f.v === '1', p_score: sc.score, p_total: sc.total, p_result: sc.result });
-        return r.status === 'ok' ? redirect(res, null, '/m?p=review&d=' + rv.round.id) : (r.status === 'stale' ? again(MSG.rvStale) : rvFail(r.status === 'bad' ? 'down' : r.status));
-      }
-      if(!rv.round || rv.round.id !== f.r || String(rv.round.step) !== f.st || rv.round.step > 3){
-        /* إعادة إرسال «تحقق» لقسم أُقفل للتو (نقرتان أو انقطاع): تصحيحه لا رسالة خطأ */
-        if(act === 'rv-check' && rv.round && rv.round.id === f.r && /^[0-3]$/.test(f.st) && Number(f.st) === rv.round.step - 1) return redirect(res, null, '/m?p=review&v=' + f.st);
-        return again(MSG.rvStale);
-      }
-      const step = rv.round.step, answers = RV.readAnswers(rv.round.questions[step], f), check = act === 'rv-check';
-      const missing = check && answers.includes(null);
-      const r = await rvCall('portal_review_save', { p_round: rv.round.id, p_step: step, p_answers: answers, p_check: check && !missing });
-      if(r.status === 'stale') return check ? redirect(res, null, '/m?p=review&v=' + step) : showReview({ msg: MSG.rvStale });
-      if(r.status !== 'ok') return r.status === 'gone' || r.status === 'off' ? rvFail(r.status) : again(MSG.down, { draft: answers });
-      if(missing) return showReview({ msg: MSG.rvMiss, marks: true }); /* من القاعدة: قد حُفظ بعضها من جهاز آخر */
-      return redirect(res, null, check ? '/m?p=review&v=' + step : '/m?p=review&ok=saved');
+      if(!sess) return act === 'rv-auto' ? plain(401, 'gone') : sendPage(res, 200, buildLoginPage(nonce, null), nonce, clear);
+      return RV.runAct(act, f, {
+        msg: MSG, plain, show: showReview, fail: rvFail,
+        call: (fn, args) => rvCall('portal_review_' + fn, args),
+        start: (d, rv) => ({ p_review: rv.id }),
+        page: (d, rv, o) => sendPage(res, 200, buildReviewPage(rv, nonce, o), nonce, null, true),
+        go: q => redirect(res, null, '/m?p=review' + (q ? '&' + q : ''))
+      });
     }
 
     if(act === 'password'){
@@ -1284,6 +1250,8 @@ module.exports.normLogin = normLogin;
 module.exports.normSecret = normSecret;
 module.exports.loadSession = loadSession;
 module.exports.LOGIN_RE = LOGIN_RE;
+/* للرابط المفتوح (v.js) */
+Object.assign(module.exports, { head, buildReviewPage, sendPage, readForm, readCookie, queryStr, isLocalHost, BodyError, RV_MSG: MSG });
 module.exports.queryLogin = queryLogin;
 module.exports.normalizeInbox = normalizeInbox;
 module.exports.chatHtml = chatHtml;

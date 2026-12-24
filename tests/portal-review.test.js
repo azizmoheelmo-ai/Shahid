@@ -172,7 +172,7 @@ test('بطاقة الصفحة الرئيسية: تظهر حين تُفتح ال�
 const fnDef = n => { const i = SQL.indexOf('function public.' + n + '('); return SQL.slice(i, SQL.indexOf('$b$;', SQL.indexOf('$b$', i) + 3)); };
 
 test('القاعدة: المعلم يقرأ ويفتح/يغلق فقط، والكتابة للخادم وحده، والشعبة والملكية مفحوصتان، وبنفس مرآة buildSchemaSql', () => {
-  const a = SQL.indexOf('-- ============ صفحة الطالب — المراجعة قبل الاختبار'), blk = SQL.slice(a, SQL.indexOf('-- النسخة الاحتياطية الشاملة للمسؤول', a));
+  const a = SQL.indexOf('-- ============ صفحة الطالب — المراجعة قبل الاختبار'), blk = SQL.slice(a, SQL.indexOf('-- ============ المراجعة برابط مفتوح', a));
   assert.ok(blk.length > 5000);
   assert.ok(runInAppContext(loadApp({}), 'buildSchemaSql()').includes(blk.trim()));
   assert.match(blk, /grant select on public\.student_portal_reviews to authenticated;\s+grant update \(is_open\) on public\.student_portal_reviews to authenticated;/);
@@ -235,11 +235,11 @@ function teacherApp(log){
 
 test('الحفظ التلقائي في المتصفح: طلب واحد في الوقت، ثم آخر حال؛ والإرسال المتعثر لا يجمّد الصفحة', async () => {
   const sent = [], timers = [], on = {}; let state = '0', prevented = 0;
-  const form = { addEventListener: (k, f) => { on[k] = f; } }, status = { textContent: '' };
+  const form = { getAttribute: () => '/m', addEventListener: (k, f) => { on[k] = f; } }, status = { textContent: '' };
   const document = { getElementById: id => id === 'rv' ? form : status, addEventListener(){}, visibilityState: 'visible' };
   const window = { fetch: 1, URLSearchParams, addEventListener(){} };
   const FormData = function(){ this.forEach = cb => cb(state, 'q0'); };
-  const fetch = (u, o) => new Promise(r => sent.push({ q0: o.body.get('q0'), ok: () => r({ ok: true, text: async () => 'ok' }) }));
+  const fetch = (u, o) => new Promise(r => sent.push({ u, q0: o.body.get('q0'), ok: () => r({ ok: true, text: async () => 'ok' }) }));
   new Function('document', 'window', 'FormData', 'fetch', 'setTimeout', 'clearTimeout', R.SCRIPT)(document, window, FormData, fetch, f => timers.push(f), () => {});
   const settle = () => new Promise(r => setImmediate(r));
   on.change(); timers.pop()();
@@ -249,6 +249,7 @@ test('الحفظ التلقائي في المتصفح: طلب واحد في ال
   assert.deepEqual(sent.map(x => x.q0), ['0', '1']);
   sent[1].ok(); await settle();
   assert.match(status.textContent, /حُفظت/);
+  assert.ok(sent.every(x => x.u === '/m'), 'إلى عنوان النموذج نفسه');
   const e = { preventDefault: () => { prevented++; } };
   on.submit(e); on.submit(e);
   assert.equal(prevented, 1, 'نقرة ثانية لا ترسل');

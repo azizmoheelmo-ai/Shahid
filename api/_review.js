@@ -140,21 +140,30 @@ const CSS = "#rvw{padding-top:14px}progress{width:100%;height:9px;accent-color:#
 /* حفظ تلقائي بعد كل اختيار، وعند إخفاء الصفحة؛ طلب واحد في الوقت كي لا يصل الأقدم بعد الأحدث، والإرسال المتعثر يعود متاحًا بعد 8 ثوانٍ. الفشل لا يوقف الحل: الزر يحفظ أيضًا */
 const SCRIPT = "(function(){var f=document.getElementById('rv');if(!f||!window.fetch||!window.URLSearchParams)return;var s=document.getElementById('rvs'),t=0,d=false,busy=false,out=false;"
   + "function body(){var p=new URLSearchParams();new FormData(f).forEach(function(v,k){p.append(k,v)});p.set('a','rv-auto');return p}"
-  + "function send(){if(!d||out||busy)return;d=false;busy=true;var bad=false;fetch('/m',{method:'POST',body:body(),credentials:'same-origin',keepalive:true}).then(function(r){return r.ok?r.text():Promise.reject()})"
+  + "function send(){if(!d||out||busy)return;d=false;busy=true;var bad=false;fetch(f.getAttribute('action'),{method:'POST',body:body(),credentials:'same-origin',keepalive:true}).then(function(r){return r.ok?r.text():Promise.reject()})"
   + ".then(function(x){if(x==='stale'){s.textContent='تابعت هذا القسم من جهاز آخر. حدّث الصفحة.';return}if(x!=='ok')return Promise.reject();if(!d)s.textContent='حُفظت إجاباتك. تستطيع أن تكمل لاحقًا.'})"
   + "['catch'](function(){bad=true;d=true;s.textContent='لم تُحفظ آخر إجابة. تأكد من الاتصال، أو اضغط «احفظ وأكمل لاحقًا».'}).then(function(){busy=false;if(d&&!bad)send()})}"
   + "f.addEventListener('change',function(){d=true;clearTimeout(t);t=setTimeout(send,900)});"
   + "document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden'){clearTimeout(t);send()}});"
   + "f.addEventListener('submit',function(e){if(out){e.preventDefault();return}out=true;clearTimeout(t);setTimeout(function(){out=false},8000)});window.addEventListener('pageshow',function(e){if(e.persisted)out=false})})();";
 
+/* أين تعيش المراجعة: صفحة الطالب (/m) افتراضًا، أو الرابط المفتوح (/v/<رمز>، يضعه v.js في rv.at) */
+const PORTAL = { post: '/m', page: '/m?p=review', sep: '&', home: '/m', keep: 'إجاباتك تُحفظ، فتستطيع أن تتوقف وتكمل لاحقًا.', eye: 'ويرى معلمك جولاتك وما تحتاج مراجعته.', groups: null };
+const at = rv => rv.at || PORTAL;
+const linkTo = (rv, q) => escapeHtml(at(rv).page + (q ? at(rv).sep + q : ''));
+
 const steps = n => `<div class="rv-st" role="img" aria-label="أنهيت ${n} من 4 أقسام">${KINDS.map((_, i) => `<i${i < n ? ' class="on"' : ''}></i>`).join('')}</div>`;
 const card = html => `<section class="sec">${html}</section>`;
 const passage = s => s.passage ? card(`<h2 class="en">${escapeHtml(s.title || '')}</h2><div class="en">${escapeHtml(String(s.passage).replace(/\( (\d+) \)/g, '(\u00a0$1\u00a0)'))}</div>`) : '';
-const startForm = label => `<form method="post" action="/m"><input type="hidden" name="a" value="rv-start"><button type="submit">${escapeHtml(label)}</button></form>`;
-const backLink = '<a class="btn lite" href="/m">العودة لصفحتي</a>';
+/* pick: اختيار الفصل قبل الجولة الأولى (الرابط المفتوح وحده) */
+const startForm = (rv, label, pick) => { const g = pick && at(rv).groups;
+  return `<form method="post" action="${escapeHtml(at(rv).post)}"><input type="hidden" name="a" value="rv-start">`
+    + (g ? `<label for="rvg">فصلك</label><select id="rvg" name="g" required><option value="">اختر فصلك</option>${g.map(x => `<option value="${escapeHtml(x)}"${x === at(rv).group ? ' selected' : ''}>${escapeHtml(x)}</option>`).join('')}</select>` : '')
+    + `<button type="submit">${escapeHtml(label)}</button></form>`; };
+const backLink = rv => at(rv).home ? `<a class="btn lite" href="${at(rv).home}">العودة لصفحتي</a>` : '';
 
 /* روابط لتصحيح الأقسام المنتهية في هذه الجولة */
-const pastHtml = r => r.step > 0 ? card(`<h2>راجع ما أنهيته</h2>${r.questions.slice(0, r.step).map((s, i) => `<a class="btn lite" href="/m?p=review&amp;v=${i}">${escapeHtml(NAMES[s.kind])}</a>`).join('')}`) : '';
+const pastHtml = (rv, r = rv.round) => r.step > 0 ? card(`<h2>راجع ما أنهيته</h2>${r.questions.slice(0, r.step).map((s, i) => `<a class="btn lite" href="${linkTo(rv, 'v=' + i)}">${escapeHtml(NAMES[s.kind])}</a>`).join('')}`) : '';
 
 /* قسم يُحل: إجاباته المحفوظة مختارة. marks: علّم ما لم يُجب (بعد «تحقق» ناقص) */
 function sectionHtml(rv, note, draft, marks){
@@ -167,9 +176,9 @@ function sectionHtml(rv, note, draft, marks){
       : `<div class="ro en">${o.map((t, j) => `<label><input type="radio" name="q${i}" value="${j}"${saved[i] === j ? ' checked' : ''}><span>${escapeHtml(t)}</span></label>`).join('')}</div>`;
     return `<fieldset class="rq${(draft || marks) && !has(i) ? ' miss' : ''}"><legend class="en">${escapeHtml(q.t)}</legend>${field}</fieldset>`;
   }).join('');
-  return steps(si) + (note || '') + passage(s) + `<form method="post" action="/m" id="rv"><input type="hidden" name="r" value="${escapeHtml(r.id)}"><input type="hidden" name="st" value="${si}">`
+  return steps(si) + (note || '') + passage(s) + `<form method="post" action="${escapeHtml(at(rv).post)}" id="rv"><input type="hidden" name="r" value="${escapeHtml(r.id)}"><input type="hidden" name="st" value="${si}">`
     + card(`<h2>${escapeHtml(NAMES[s.kind])}</h2><p class="ev">${escapeHtml(HEADS[s.kind])}</p>${rows}`)
-    + '<button type="submit" name="a" value="rv-check">أنهيت القسم: صحّح إجاباتي</button><p class="rv-s">بعد التصحيح لا تتغير إجابات هذا القسم.</p><button type="submit" name="a" value="rv-save" class="lite">احفظ وأكمل لاحقًا</button><div class="rv-s" id="rvs" role="status"></div></form>' + pastHtml(r);
+    + '<button type="submit" name="a" value="rv-check">أنهيت القسم: صحّح إجاباتي</button><p class="rv-s">بعد التصحيح لا تتغير إجابات هذا القسم.</p><button type="submit" name="a" value="rv-save" class="lite">احفظ وأكمل لاحقًا</button><div class="rv-s" id="rvs" role="status"></div></form>' + pastHtml(rv);
 }
 
 /* قسم تحقّق منه الطالب: إجابته والصحيح وسببه */
@@ -183,13 +192,13 @@ function checkedHtml(rv, si){
       + `<p class="why"><b class="${good ? 'g' : ''}">${good ? 'صحيح.' : `الصحيح: <bdi>${escapeHtml(o[q.c])}</bdi>`}</b> ${escapeHtml(q.w)}</p></div>`;
   }).join('');
   return steps(si + 1) + card(`<h2>${escapeHtml(NAMES[s.kind])}: ${ok} من ${s.q.length}</h2><p class="ev">راجع أسباب الأخطاء قبل أن تكمل.</p>`) + passage(s) + card(rows)
-    + `<a class="btn" href="/m?p=review">${si < r.step - 1 ? 'العودة إلى حيث وصلت' : (si < 3 ? 'القسم التالي' : 'عرض النتيجة')}</a>${backLink}`;
+    + `<a class="btn" href="${linkTo(rv)}">${si < r.step - 1 ? 'العودة إلى حيث وصلت' : (si < 3 ? 'القسم التالي' : 'عرض النتيجة')}</a>${backLink(rv)}`;
 }
 
 function askHtml(rv){
   return steps(4) + card(`<h2>سؤال أخير: كيف حللت؟</h2><p>جوابك لا يغيّر الدرجة، لكنه يحدد معنى النتيجة. كن صريحًا مع نفسك.</p>`
-    + `<form method="post" action="/m"><input type="hidden" name="a" value="rv-finish"><input type="hidden" name="r" value="${escapeHtml(rv.round.id)}">`
-    + '<button type="submit" name="v" value="1">حللت بنفسي</button><button type="submit" name="v" value="0" class="lite">استعنت بغيري أو بالكتاب</button></form>') + pastHtml(rv.round);
+    + `<form method="post" action="${escapeHtml(at(rv).post)}"><input type="hidden" name="a" value="rv-finish"><input type="hidden" name="r" value="${escapeHtml(rv.round.id)}">`
+    + '<button type="submit" name="v" value="1">حللت بنفسي</button><button type="submit" name="v" value="0" class="lite">استعنت بغيري أو بالكتاب</button></form>') + pastHtml(rv);
 }
 
 const day = iso => { const t = Date.parse(iso); return isFinite(t) ? new Date(t + 3 * 3600000).toISOString().slice(0, 10) : ''; };
@@ -198,15 +207,15 @@ function resultHtml(rv, h){
   return card(`<h2>${lv[0]}</h2><p class="rv-n"><bdi>${h.score} / ${h.total}</bdi></p><p>${lv[1]}</p>`)
     + card(`<h2>نتيجتك في كل قسم</h2>${h.s.map(x => `<div class="it"><div class="it-h"><b>${escapeHtml(x[0])}</b><span>${x[1]} من ${x[2]}</span></div><progress max="${x[2] || 1}" value="${x[1]}"></progress></div>`).join('')}`)
     + (h.t.length ? card(`<h2>راجع هذه المواضيع</h2>${h.t.map(x => `<div class="it"><div class="it-h"><b>${escapeHtml(x[0])}</b><span class="ev">الأخطاء: ${x[1]}</span></div></div>`).join('')}`) : '')
-    + startForm('ابدأ جولة جديدة بأسئلة مختلفة') + backLink;
+    + startForm(rv, 'ابدأ جولة جديدة بأسئلة مختلفة') + backLink(rv);
 }
 
 function introHtml(rv, note){
   const hist = rv.history.map(h => { const lv = LEVEL[levelKey(h.score, h.total, h.self)];
     return `<div class="it"><div class="it-h"><b><bdi>${h.score} / ${h.total}</bdi> <span class="ev">${escapeHtml(day(h.at))}</span></b><span class="chip ${lv[2]}">${h.self ? lv[0] : 'بمساعدة'}</span></div></div>`; }).join('');
   return (note || '') + card('<h2>كيف تعمل المراجعة؟</h2><p>40 سؤالًا في أربعة أقسام، على مواضيع الاختبار وبطريقته. هذه مراجعة وليست اختبارًا: بلا وقت، ولا تدخل في درجاتك.</p>'
-    + '<p>بعد كل قسم ترى الصحيح وسببه. إجاباتك تُحفظ، فتستطيع أن تتوقف وتكمل لاحقًا.</p><p><b>حلّها بنفسك</b> لتعرف هل أنت جاهز فعلًا. ويرى معلمك جولاتك وما تحتاج مراجعته.</p>'
-    + startForm(rv.count ? 'ابدأ جولة جديدة بأسئلة مختلفة' : 'ابدأ المراجعة')) + (hist ? card(`<h2>جولاتي السابقة</h2>${hist}`) : '') + backLink;
+    + '<p>بعد كل قسم ترى الصحيح وسببه. ' + at(rv).keep + '</p><p><b>حلّها بنفسك</b> لتعرف هل أنت جاهز فعلًا. ' + at(rv).eye + '</p>'
+    + startForm(rv, rv.count ? 'ابدأ جولة جديدة بأسئلة مختلفة' : 'ابدأ المراجعة', true)) + (hist ? card(`<h2>جولاتي السابقة</h2>${hist}`) : '') + backLink(rv);
 }
 
 /* محتوى صفحة المراجعة ← { html, script }. o: { view: رقم قسم تحقّق منه، done: رقم جولة منتهية، note, draft } */
@@ -228,4 +237,55 @@ function entryHtml(rv){
   return `<p>${escapeHtml(line)}</p><a class="btn" href="/m?p=review">${rv.round ? 'أكمل من حيث وقفت' : (h ? 'جولة جديدة' : 'ابدأ المراجعة')}</a><div class="fn">مراجعة وليست اختبارًا، ولا تدخل في درجاتك.</div>`;
 }
 
-module.exports = { BTN_CSS, KINDS, NAMES, READY, NEAR, CSS, SCRIPT, buildRound, readAnswers, scoreRound, levelKey, normalizeReview, reviewBody, entryHtml };
+/* ---------- أفعال المراجعة: منطق واحد لصفحة الطالب (m.js) وللرابط المفتوح (v.js) ----------
+   io: { call(الدالة، المعاملات) ← رد القاعدة، at?, start? معاملات بدء إضافية، show(o)، page(rv, o)، fail(الحال)، go(لاحقة العنوان)، plain(حالة، نص)، msg } */
+const ACTS = ['rv-auto', 'rv-start', 'rv-save', 'rv-check', 'rv-finish'];
+async function runAct(act, f, io){
+  const d = await io.call('state', { p_bank: act === 'rv-start' });
+  const rv = normalizeReview(d), MSG = io.msg;
+  if(act === 'rv-auto'){
+    if(!rv) return io.plain(d.status === 'gone' ? 401 : 503, 'down');
+    if(!rv.round || rv.round.id !== f.r || String(rv.round.step) !== f.st || rv.round.step > 3) return io.plain(200, 'stale');
+    const r = await io.call('save', { p_round: rv.round.id, p_step: rv.round.step, p_answers: readAnswers(rv.round.questions[rv.round.step], f), p_check: false });
+    return io.plain(r.status === 'ok' || r.status === 'stale' ? 200 : 503, r.status === 'ok' || r.status === 'stale' ? r.status : 'down');
+  }
+  const fail = st => io.fail(st === 'ok' || st === 'bad' ? 'down' : st);
+  if(!rv) return fail(d.status);
+  const again = (msg, more) => io.page(d, rv, Object.assign({ msg }, more));
+  if(act === 'rv-start'){
+    if(rv.round) return io.go('');
+    const made = buildRound(d.bank, Array.isArray(d.seen) ? d.seen : []);
+    if(!made) return io.fail('down');
+    const r = await io.call('start', Object.assign({ p_questions: made.questions, p_ids: made.ids }, io.start(d, rv, f)));
+    if(r.status === 'ok') return io.go('');
+    return r.status === 'limit' ? again(MSG.rvLimit) : (r.status === 'group' ? again(MSG.rvGroup) : (r.status === 'busy' ? again(MSG.rvBusy) : fail(r.status)));
+  }
+  if(act === 'rv-finish'){
+    const old = rv.history.find(h => h.id === f.r);
+    if(old) return io.go('d=' + old.id); /* نقرة مزدوجة أو رجوع */
+    if(!rv.round || rv.round.id !== f.r || rv.round.step < 4 || (f.v !== '1' && f.v !== '0')) return again(MSG.rvStale);
+    const sc = scoreRound(rv.round.questions, rv.round.answers);
+    const r = await io.call('finish', { p_round: rv.round.id, p_self: f.v === '1', p_score: sc.score, p_total: sc.total, p_result: sc.result });
+    return r.status === 'ok' ? io.go('d=' + rv.round.id) : (r.status === 'stale' ? again(MSG.rvStale) : fail(r.status));
+  }
+  if(!rv.round || rv.round.id !== f.r || String(rv.round.step) !== f.st || rv.round.step > 3){
+    /* إعادة إرسال «تحقق» لقسم أُقفل للتو (نقرتان أو انقطاع): تصحيحه لا رسالة خطأ */
+    if(act === 'rv-check' && rv.round && rv.round.id === f.r && /^[0-3]$/.test(f.st) && Number(f.st) === rv.round.step - 1) return io.go('v=' + f.st);
+    return again(MSG.rvStale);
+  }
+  const step = rv.round.step, answers = readAnswers(rv.round.questions[step], f), check = act === 'rv-check';
+  const missing = check && answers.includes(null);
+  const r = await io.call('save', { p_round: rv.round.id, p_step: step, p_answers: answers, p_check: check && !missing });
+  if(r.status === 'stale') return check ? io.go('v=' + step) : io.show({ msg: MSG.rvStale });
+  if(r.status !== 'ok') return r.status === 'gone' || r.status === 'off' ? io.fail(r.status) : again(MSG.down, { draft: answers });
+  if(missing) return io.show({ msg: MSG.rvMiss, marks: true }); /* من القاعدة: قد حُفظ بعضها من جهاز آخر */
+  return io.go(check ? 'v=' + step : 'ok=saved');
+}
+
+/* عرض مطلوب من العنوان: ?v= قسم مصحَّح، ?d= جولة منتهية، ?ok=saved */
+function readView(q){
+  const v = q('v'), d = q('d');
+  return { view: /^[0-3]$/.test(v) ? Number(v) : null, done: UUID_RE.test(d) ? d : '', saved: q('ok') === 'saved' };
+}
+
+module.exports = { ACTS, runAct, readView, BTN_CSS, KINDS, NAMES, READY, NEAR, CSS, SCRIPT, buildRound, readAnswers, scoreRound, levelKey, normalizeReview, reviewBody, entryHtml };
