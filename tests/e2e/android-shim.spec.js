@@ -169,6 +169,10 @@ test('«نقل إلى مدرستي» في ورقة الحضور: بعد الحف
     const crmGradeLevels = [{ id: 'g', name: 'ثاني ثانوي' }];
     function crmSectionById(){ return { id: 'x', name: '1', grade_level_id: 'g' }; }
     function crmSectionLabel(){ return 'ثاني ثانوي — الشعبة 1'; }
+    let crmTimetableSlots = []; const SL = (weekday, period) => ({ section_id: 'x', weekday, period });
+    async function loadCrmTimetable(){ crmTimetableSlots = [SL(2, 3), SL(3, 5)]; }
+    window.__lessons = [{ period: 3 }]; window.__eq = {};
+    const sb = { from: () => ({ select: () => { const q = { eq: (k, v) => { window.__eq[k] = v; return q; }, then: f => f({ data: window.__lessons, error: window.__err || null }) }; return q; } }) };
     function crmStudentsOfSection(){ return [{ id: 'a', full_name: 'أ وهمي' }, { id: 'b', full_name: 'ب وهمي' }]; }
     function renderCrmLessonSheet(){ document.getElementById('body').innerHTML = '<div><button id="crmSheetSaveBtn">حفظ</button></div>'; }
     </script>` }));
@@ -182,7 +186,14 @@ test('«نقل إلى مدرستي» في ورقة الحضور: بعد الحف
   const jobs = () => page.evaluate(() => window.__calls.filter(c => c.method === 'madrasatiOpen').map(c => c.args.job));
   expect(await jobs()).toEqual([]);
   await page.evaluate(() => { crmSheet.dirty = false; }); await page.click('#madrasatiSendBtn');
+  await expect.poll(async () => (await jobs()).length).toBe(1);
   const [j] = await jobs();
+  /* حصة واحدة للفصل ذلك اليوم. حصة ثانية مسجلة أو في الجدول، أو تعذّر الفحص = يُسأل المعلم */
+  expect(j.once).toBe(true); expect(await page.evaluate(() => window.__eq)).toEqual({ teacher_id: 'T', section_id: 'x', lesson_date: '2026-12-22' });
+  const again = async f => { const n = (await jobs()).length; await page.evaluate(f); await page.click('#madrasatiSendBtn'); await expect.poll(async () => (await jobs()).length).toBe(n + 1); return (await jobs()).at(-1).once; };
+  expect(await again(() => { window.__lessons = [{ period: 3 }, { period: 6 }]; })).toBe(false);
+  expect(await again(() => { window.__lessons = [{ period: 3 }]; window.__err = { message: 'x' }; })).toBe(false);
+  expect(await again(() => { window.__err = null; crmTimetableSlots.push(SL(2, 6)); })).toBe(false);
   expect(await page.evaluate(() => window.__calls.filter(c => c.method === 'madrasatiOpen').at(-1).args.user)).toBe('T');
   expect(j).toMatchObject({ lessonId: 'L1', dateIso: '2026-12-22', period: 3, grade: 'ثاني ثانوي', section: '1',
     students: [{ id: 'a', name: 'أ وهمي', status: 'present' }, { id: 'b', name: 'ب وهمي', status: 'late' }] });

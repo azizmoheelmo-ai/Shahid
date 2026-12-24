@@ -429,13 +429,31 @@
       say(done === list.length ? 'اعتمد شاهد أسماء مدرستي (' + done + ')' : 'اعتُمد ' + done + ' من ' + list.length + '. الباقي يُعاد عند النقل القادم', done === list.length ? 'ok' : 'error');
     }catch(e){} finally{ mdrNaming = false; }
   }
-  function mdrSend(b){
+  /* هل للفصل حصة واحدة ذلك اليوم في شاهد (الجدول والحصص المسجلة)؟ عندها يكفي الفصل واليوم لمعرفتها في مدرستي ولو اختلف رقمها.
+     ما لم يتأكد = لا، فيُسأل المعلم */
+  async function mdrOnce(s){
+    try{
+      if(!crmTimetableSlots.length) await loadCrmTimetable();
+      var day = new Date(s.dateIso + 'T12:00:00Z').getUTCDay(), ks = {}; ks[s.period] = 1;
+      var mine = crmTimetableSlots.filter(function(x){ return x.section_id === s.sectionId && x.weekday === day && x.period; });
+      if(!mine.length) return false;
+      var r = await Promise.race([sb.from('classroom_lessons').select('period').eq('teacher_id', currentUser.id).eq('section_id', s.sectionId).eq('lesson_date', s.dateIso),
+        new Promise(function(done){ setTimeout(done, 4000); })]);
+      if(!r || r.error || !r.data) return false;
+      mine.concat(r.data).forEach(function(x){ ks[x.period || 0] = 1; });
+      return Object.keys(ks).length === 1;
+    }catch(e){ return false; }
+  }
+  async function mdrSend(b){
     var s = mdrSheet(); if(!s) return;
     if(s.dirty){ say('احفظ الرصد في شاهد أولًا، ثم انقله', 'error'); return; }
     var sec = crmSectionById(s.sectionId), g = sec && crmGradeLevels.find(function(x){ return x.id === sec.grade_level_id; });
     if(!sec || !g){ say('حدّد الصف والشعبة لهذا الفصل أولًا', 'error'); return; }
     b.disabled = true;
-    N.madrasatiOpen({user: mdrUser(), job: {
+    var user = mdrUser(), once = await mdrOnce(s);
+    if(mdrUser() !== user || mdrSheet() !== s || s.dirty){ b.disabled = false; return; }   // تغيّرت الورقة أثناء الفحص
+    N.madrasatiOpen({user: user, job: {
+      once: once,
       lessonId: s.lessonId, sectionId: s.sectionId, dateIso: s.dateIso, period: s.period, grade: g.name, section: String(sec.name), label: crmSectionLabel(s.sectionId), sig: mdrHash(mdrSig(s)),
       students: crmStudentsOfSection(s.sectionId).map(function(x){ return {id: x.id, name: x.full_name, status: s.states[x.id] || 'present'}; })
     }}).catch(function(){ say('تعذّر فتح مدرستي', 'error'); }).then(function(){ b.disabled = false; });
