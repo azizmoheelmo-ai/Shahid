@@ -209,7 +209,7 @@ public class MadrasatiActivity extends AppCompatActivity {
             if (job != null && !failed) note("سجّل دخولك في مدرستي، ويبدأ النقل وحده بعد الدخول.");
             return;
         }
-        if (job == null) return;
+        if (job == null || job.optBoolean("done")) return;
         try {
             job.put("links", new JSONObject(prefs().getString("links", "{}")));
             web.evaluateJavascript(script() + "\n;window.__shMdr.start(" + JSONObject.quote(job.toString()) + ");\nwindow.__shMdr.state();", this::take);
@@ -294,6 +294,7 @@ public class MadrasatiActivity extends AppCompatActivity {
             remember(phase);
         } else if (phase.equals("saved")) {
             remember("saved");
+            job.put("done", true);   // انتهى النقل: لا يعود في الصفحات التالية
         } else if (phase.equals("stopped") && job.has("targets")) {   // تراجع
             job.remove("targets");
             prefs().edit().remove("st_" + job.getString("lessonId")).commit();
