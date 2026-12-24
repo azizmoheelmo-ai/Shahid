@@ -17,13 +17,17 @@
       "destination": "/api/p?c=:code"
     },
     {
+      "source": "/v/:code",
+      "destination": "/api/v?c=:code"
+    },
+    {
       "source": "/m",
       "destination": "/api/m"
     }
   ],
   "headers": [
     {
-      "source": "/((?!s/|f/|p/|m$).*)",
+      "source": "/((?!s/|f/|p/|v/|m$).*)",
       "headers": [
         {
           "key": "X-Frame-Options",

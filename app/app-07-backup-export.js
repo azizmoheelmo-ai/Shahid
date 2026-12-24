@@ -4701,6 +4701,193 @@ end $b$;
 revoke execute on function public.portal_review_finish(uuid, integer, uuid, boolean, integer, integer, jsonb) from public, anon, authenticated;
 grant execute on function public.portal_review_finish(uuid, integer, uuid, boolean, integer, integer, jsonb) to service_role;
 
+-- ============ المراجعة برابط مفتوح لفصول أخرى (STUDENT-PORTAL.md §6، قرار المالك 2026-12-24: «أعداد بلا أسماء») ============
+-- رابط /v/<رمز> لطلاب ليسوا في شاهد: بلا حساب ولا اسم. الطالب يختار فصله من قائمة المعلم، والجهاز يُعرف برقم عشوائي في كوكي.
+-- لا يصل هذا الرابط لأي بيانات طلاب: دواله لا تقرأ إلا المراجعة نفسها وجولات الرابط، وبمفتاح الخادم وحده.
+create table if not exists public.review_links (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  review_id uuid not null unique,
+  code text not null unique check (code ~ '^[a-z2-9]{14}$'),
+  groups text[] not null check (cardinality(groups) between 1 and 12 and array_position(groups, null) is null and octet_length(groups::text) <= 1200),
+  is_open boolean not null default true,
+  closes_at timestamptz not null,
+  created_at timestamptz not null default now(),
+  unique (id, teacher_id),
+  foreign key (review_id, teacher_id) references public.student_portal_reviews(id, teacher_id) on update cascade on delete cascade
+);
+create index if not exists review_links_teacher_idx on public.review_links(teacher_id);
+alter table public.review_links enable row level security;
+drop policy if exists "review links: owner read" on public.review_links;
+create policy "review links: owner read" on public.review_links for select using (auth.uid() = teacher_id);
+drop policy if exists "review links: owner create" on public.review_links;
+create policy "review links: owner create" on public.review_links for insert with check (auth.uid() = teacher_id);
+drop policy if exists "review links: owner edit" on public.review_links;
+create policy "review links: owner edit" on public.review_links for update using (auth.uid() = teacher_id) with check (auth.uid() = teacher_id);
+revoke all on public.review_links from anon, authenticated;
+grant select on public.review_links to authenticated;
+grant insert (teacher_id, review_id, code, groups, closes_at) on public.review_links to authenticated;
+grant update (groups, is_open, closes_at) on public.review_links to authenticated;
+
+-- جولات الرابط: بلا اسم ولا رقم. المعلم لا يقرأ الجدول مباشرة (رقم الجهاز مفتاح جولته)، بل review_link_stats
+create table if not exists public.review_link_rounds (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null references auth.users(id) on delete cascade,
+  link_id uuid not null,
+  visitor uuid not null,
+  group_name text not null check (char_length(group_name) between 1 and 60),
+  questions jsonb not null check (jsonb_typeof(questions) = 'array' and octet_length(questions::text) <= 60000),
+  item_ids text[] not null default '{}',
+  answers jsonb not null default '[[],[],[],[]]' check (jsonb_typeof(answers) = 'array' and octet_length(answers::text) <= 1000),
+  step smallint not null default 0 check (step between 0 and 4),
+  self_solved boolean,
+  score smallint check (score is null or score between 0 and 100),
+  total smallint check (total is null or total between 1 and 100),
+  result jsonb check (result is null or octet_length(result::text) <= 6000),
+  started_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  finished_at timestamptz,
+  foreign key (link_id, teacher_id) references public.review_links(id, teacher_id) on update cascade on delete cascade
+);
+create unique index if not exists review_link_rounds_open_idx on public.review_link_rounds(link_id, visitor) where finished_at is null;
+create index if not exists review_link_rounds_visitor_idx on public.review_link_rounds(link_id, visitor);
+create index if not exists review_link_rounds_started_idx on public.review_link_rounds(link_id, started_at);
+create index if not exists review_link_rounds_teacher_idx on public.review_link_rounds(teacher_id);
+alter table public.review_link_rounds enable row level security;
+revoke all on public.review_link_rounds from anon, authenticated;
+
+-- الخادم فقط: هل الرابط يعمل الآن؟ (مفتوح، لم ينتهِ تاريخه، ومعلمه غير معطَّل)
+create or replace function public.review_link_live(l public.review_links)
+returns boolean language sql stable security definer set search_path = '' as $b$
+  select l.id is not null and l.is_open and l.closes_at > now()
+    and not coalesce((select p.disabled from public.profiles p where p.id = l.teacher_id), false)
+$b$;
+revoke execute on function public.review_link_live(public.review_links) from public, anon, authenticated;
+grant execute on function public.review_link_live(public.review_links) to service_role;
+
+-- الخادم فقط: حال الجهاز في الرابط. gone = لا رابط بهذا الرمز، off = مغلق أو انتهى تاريخه. p_visitor فارغ = زيارة أولى
+create or replace function public.review_link_state(p_code text, p_visitor uuid, p_bank boolean)
+returns jsonb language plpgsql stable security definer set search_path = '' as $b$
+declare l public.review_links; v_out jsonb;
+begin
+  select * into l from public.review_links x where x.code = p_code;
+  if l.id is null then return jsonb_build_object('status', 'gone'); end if;
+  if not public.review_link_live(l) then return jsonb_build_object('status', 'off'); end if;
+  select jsonb_build_object('status', 'ok', 'id', r.id, 'title', r.title, 'groups', to_jsonb(l.groups)) into v_out
+    from public.student_portal_reviews r where r.id = l.review_id and r.teacher_id = l.teacher_id;
+  v_out := v_out || jsonb_build_object(
+    'group', (select x.group_name from public.review_link_rounds x where x.link_id = l.id and x.visitor = p_visitor order by x.started_at desc limit 1),
+    'round', (select jsonb_build_object('id', x.id, 'step', x.step, 'questions', x.questions, 'answers', x.answers)
+      from public.review_link_rounds x where x.link_id = l.id and x.visitor = p_visitor and x.finished_at is null),
+    'count', (select count(*) from public.review_link_rounds x where x.link_id = l.id and x.visitor = p_visitor and x.finished_at is not null),
+    'history', (select coalesce(jsonb_agg(jsonb_build_object('id', h.id, 'score', h.score, 'total', h.total, 'self', h.self_solved, 'result', h.result, 'at', h.finished_at) order by h.finished_at desc), '[]'::jsonb)
+      from (select * from public.review_link_rounds x where x.link_id = l.id and x.visitor = p_visitor and x.finished_at is not null order by x.finished_at desc limit 10) h));
+  if p_bank then
+    v_out := v_out || jsonb_build_object('bank', (select r.bank from public.student_portal_reviews r where r.id = l.review_id),
+      'seen', (select coalesce(jsonb_agg(i), '[]'::jsonb) from public.review_link_rounds x, unnest(x.item_ids) i where x.link_id = l.id and x.visitor = p_visitor));
+  end if;
+  return v_out;
+end $b$;
+revoke execute on function public.review_link_state(text, uuid, boolean) from public, anon, authenticated;
+grant execute on function public.review_link_state(text, uuid, boolean) to service_role;
+
+-- الخادم فقط: بدء جولة. حدود الاستخدام: 15 جولة في اليوم للجهاز، و1000 للرابط كله، و3000 جولة غير مكتملة فيه (busy). وينظّف المهجور: ما لم يُجب عنه بعد يوم، وما لم يكتمل بعد 30 يومًا
+create or replace function public.review_link_start(p_code text, p_visitor uuid, p_group text, p_questions jsonb, p_ids text[])
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare l public.review_links;
+begin
+  select * into l from public.review_links x where x.code = p_code;
+  if l.id is null then return jsonb_build_object('status', 'gone'); end if;
+  if not public.review_link_live(l) then return jsonb_build_object('status', 'off'); end if;
+  if p_visitor is null or p_questions is null or jsonb_typeof(p_questions) <> 'array' or jsonb_array_length(p_questions) <> 4 then return jsonb_build_object('status', 'bad'); end if;
+  if p_group is null or not (p_group = any(l.groups)) then return jsonb_build_object('status', 'group'); end if;
+  delete from public.review_link_rounds x where x.link_id = l.id and x.finished_at is null
+    and (x.updated_at < now() - interval '30 days' or (x.updated_at = x.started_at and x.started_at < now() - interval '1 day'));
+  if exists (select 1 from public.review_link_rounds x where x.link_id = l.id and x.visitor = p_visitor and x.finished_at is null) then
+    return jsonb_build_object('status', 'ok');
+  end if;
+  if (select count(*) from public.review_link_rounds x where x.link_id = l.id and x.visitor = p_visitor and x.started_at > now() - interval '1 day') >= 15 then
+    return jsonb_build_object('status', 'limit');
+  end if;
+  if (select count(*) from public.review_link_rounds x where x.link_id = l.id and x.started_at > now() - interval '1 day') >= 1000
+    or (select count(*) from public.review_link_rounds x where x.link_id = l.id and x.finished_at is null) >= 3000 then
+    return jsonb_build_object('status', 'busy');
+  end if;
+  insert into public.review_link_rounds (teacher_id, link_id, visitor, group_name, questions, item_ids)
+    values (l.teacher_id, l.id, p_visitor, p_group, p_questions, coalesce(p_ids, '{}'))
+    on conflict (link_id, visitor) where finished_at is null do nothing; -- نقرة مزدوجة = جولة واحدة
+  return jsonb_build_object('status', 'ok');
+end $b$;
+revoke execute on function public.review_link_start(text, uuid, text, jsonb, text[]) from public, anon, authenticated;
+grant execute on function public.review_link_start(text, uuid, text, jsonb, text[]) to service_role;
+
+-- الخادم فقط: حفظ إجابات القسم الحالي — قواعد portal_review_save نفسها (القسم المصحَّح لا يُعدَّل، والفارغ لا يمحو محفوظًا)
+create or replace function public.review_link_save(p_code text, p_visitor uuid, p_round uuid, p_step integer, p_answers jsonb, p_check boolean)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare l public.review_links; r public.review_link_rounds; v_n integer;
+begin
+  select * into l from public.review_links x where x.code = p_code;
+  if l.id is null then return jsonb_build_object('status', 'gone'); end if;
+  if not public.review_link_live(l) then return jsonb_build_object('status', 'off'); end if;
+  select * into r from public.review_link_rounds x where x.id = p_round and x.link_id = l.id and x.visitor = p_visitor for update;
+  if r.id is null then return jsonb_build_object('status', 'bad'); end if;
+  if r.finished_at is not null or p_step is null or r.step <> p_step or p_step > 3 then return jsonb_build_object('status', 'stale'); end if;
+  v_n := jsonb_array_length(r.questions->p_step->'q');
+  if p_answers is null or jsonb_typeof(p_answers) <> 'array' or jsonb_array_length(p_answers) <> v_n
+     or exists (select 1 from jsonb_array_elements(p_answers) e where not (jsonb_typeof(e) = 'null' or (jsonb_typeof(e) = 'number' and e::text ~ '^[0-9]{1,2}$'))) then
+    return jsonb_build_object('status', 'bad');
+  end if;
+  if coalesce(p_check, false) and p_answers @> '[null]'::jsonb then return jsonb_build_object('status', 'missing'); end if;
+  if not coalesce(p_check, false) then
+    select jsonb_agg(case when jsonb_typeof(e.v) = 'null' then coalesce(r.answers->p_step->(e.n::int - 1), 'null'::jsonb) else e.v end order by e.n)
+      into p_answers from jsonb_array_elements(p_answers) with ordinality e(v, n);
+  end if;
+  update public.review_link_rounds x set answers = jsonb_set(r.answers, array[p_step::text], p_answers), updated_at = now(),
+      step = case when coalesce(p_check, false) then r.step + 1 else r.step end
+    where x.id = r.id;
+  return jsonb_build_object('status', 'ok');
+end $b$;
+revoke execute on function public.review_link_save(text, uuid, uuid, integer, jsonb, boolean) from public, anon, authenticated;
+grant execute on function public.review_link_save(text, uuid, uuid, integer, jsonb, boolean) to service_role;
+
+-- الخادم فقط: إنهاء جولة. أسئلتها وإجاباتها تُفرَّغ بعد النتيجة (تبقى الأعداد وحدها، ولا تكبر القاعدة)
+create or replace function public.review_link_finish(p_code text, p_visitor uuid, p_round uuid, p_self boolean, p_score integer, p_total integer, p_result jsonb)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $b$
+declare l public.review_links; r public.review_link_rounds;
+begin
+  select * into l from public.review_links x where x.code = p_code;
+  if l.id is null then return jsonb_build_object('status', 'gone'); end if;
+  if not public.review_link_live(l) then return jsonb_build_object('status', 'off'); end if;
+  select * into r from public.review_link_rounds x where x.id = p_round and x.link_id = l.id and x.visitor = p_visitor for update;
+  if r.id is null or p_self is null or p_score is null or p_total is null or p_score < 0 or p_score > p_total then return jsonb_build_object('status', 'bad'); end if;
+  if r.finished_at is not null then return jsonb_build_object('status', 'ok'); end if;
+  if r.step <> 4 then return jsonb_build_object('status', 'stale'); end if;
+  update public.review_link_rounds x set self_solved = p_self, score = p_score, total = p_total, result = p_result, questions = '[]'::jsonb, answers = '[]'::jsonb,
+    finished_at = now(), updated_at = now() where x.id = r.id;
+  return jsonb_build_object('status', 'ok');
+end $b$;
+revoke execute on function public.review_link_finish(text, uuid, uuid, boolean, integer, integer, jsonb) from public, anon, authenticated;
+grant execute on function public.review_link_finish(text, uuid, uuid, boolean, integer, integer, jsonb) to service_role;
+
+-- صاحب الرابط: لكل جهاز (برقم تسلسلي لا برقمه الحقيقي) آخر جولة، وآخر جولة أكملها، وآخر جولة حلّها بنفسه. بلا أسئلة ولا إجابات،
+-- ولا وقت: at ترتيب جولات الجهاز فقط (وقت الإنهاء قد يدل على صاحبه)
+create or replace function public.review_link_stats(p_link uuid)
+returns jsonb language sql stable security definer set search_path = '' as $b$
+  select coalesce(jsonb_agg(jsonb_build_object('v', q.v, 'g', q.g, 'step', q.step, 'self', q.self_solved, 'score', q.score, 'total', q.total, 't', q.result->'t', 'at', case when q.finished_at is not null then lpad(q.seq::text, 6, '0') end)), '[]'::jsonb)
+  from (select x.*, dense_rank() over (order by md5(x.visitor::text || p_link::text)) as v,
+      first_value(x.group_name) over (partition by x.visitor order by x.started_at desc) as g,
+      row_number() over (partition by x.visitor order by x.finished_at) as seq,
+      row_number() over (partition by x.visitor order by x.started_at desc) as n_any,
+      row_number() over (partition by x.visitor, x.finished_at is not null order by x.finished_at desc) as n_done,
+      row_number() over (partition by x.visitor, coalesce(x.self_solved, false) order by x.finished_at desc nulls last) as n_self
+    from public.review_link_rounds x
+    where x.link_id = p_link and x.teacher_id = (select auth.uid())
+      and not coalesce((select p.disabled from public.profiles p where p.id = (select auth.uid())), false)) q
+  where q.n_any = 1 or (q.finished_at is not null and q.n_done = 1) or (q.self_solved and q.n_self = 1)
+$b$;
+revoke execute on function public.review_link_stats(uuid) from public, anon;
+grant execute on function public.review_link_stats(uuid) to authenticated;
+
 -- ============================================================
 -- النسخة الاحتياطية الشاملة للمسؤول (app-07: exportFullBackup)
 -- سياسات الجداول تمنع المسؤول من قراءة بيانات المعلمين في أغلب جداول إدارة الصف (خصوصية مقصودة للشاشات)،
@@ -4708,6 +4895,7 @@ grant execute on function public.portal_review_finish(uuid, integer, uuid, boole
 -- لغرض النسخ فقط، وللمسؤول وحده (is_admin)، ولا تغيّر صلاحيات أي شاشة.
 -- - قائمة بيضاء ثابتة: لا اسم جدول من الطلب يُنفَّذ إلا إن كان فيها. خارجها عمدًا: رموز الموصل (personal_access_tokens)
 --   ومحاولات الدخول وروابط التقارير المؤقتة (student_report_shares) — لا قيمة لاستعادتها.
+--   ورابط المراجعة المفتوح وجولاته (review_links/review_link_rounds): رابط مؤقت وأعداد بلا أسماء.
 -- - روابط الاستبانة تُصدَّر بلا رمز (code = null)، فلا تُحيي النسخةُ المستعادة روابطَ قديمة (SURVEYS.md).
 -- - كل نسخة تُسجَّل في audit_log بأعداد الجداول.
 -- ============================================================
@@ -4812,7 +5000,7 @@ begin
     'classroom_grade_extra', 'classroom_grade_extra_moves', 'student_portal_accounts', 'student_portal_snapshots',
     'student_portal_permissions', 'student_portal_messages', 'student_portal_message_tombstones',
     'student_portal_self_assessments', 'student_portal_homework_files', 'student_portal_homework_orphans', 'student_portal_card_codes',
-    'student_portal_reviews', 'student_portal_review_rounds'
+    'student_portal_reviews', 'student_portal_review_rounds', 'review_links', 'review_link_rounds'
   ] loop
     if to_regclass(format('public.%I', v_t)) is null then continue; end if;
     execute format('drop policy if exists %I on public.%I', 'block_disabled_accounts', v_t);

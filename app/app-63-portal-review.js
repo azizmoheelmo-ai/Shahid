@@ -94,7 +94,7 @@ function rvOpen(id){
   const st = spState;
   if(!st || !spOpen() || !rvVisible(st).some(r => r.id === id)) return;
   phSetTab('students');
-  st.tab = 'review'; st.rvId = id; st.rvRow = null; st.rvSure = false;
+  st.tab = 'review'; st.rvId = id; st.rvRow = null; st.rvSure = false; st.rl = null;
   spRender();
 }
 function rvRow(studentId){ const st = spState; if(!st || !spOpen()) return; st.rvRow = st.rvRow === studentId ? null : studentId; spRender(); }
@@ -134,6 +134,7 @@ function rvHtml(st){
   const r = rvVisible(st).find(x => x.id === st.rvId);
   const back = `<button type="button" class="tlx-crumb" onclick="phSetTab('students')">› الطلاب</button>`;
   if(!r) return back + (st.review && st.review.error ? '<p class="tlx-note">تعذّر تحميل المراجعة. تحقق من الاتصال وأعد فتح الشاشة.</p>' : '<div class="tlx-box tlx-empty"><b>لا مراجعة لهذه الشعبة</b></div>');
+  if(st.rl && st.rl.reviewId === r.id) return rlHtml(st, r); /* الرابط المفتوح (app-64) */
   const sum = rvSummary(rvStudentsOf(r), rvRoundsOf(st, r)), n = sum.n, total = sum.list.length;
   const btn = st.rvBusy ? 'جارٍ الحفظ...' : (r.is_open ? (st.rvSure ? 'تأكيد: إغلاقها عن الطلاب' : 'إغلاق المراجعة') : (st.rvSure ? `تأكيد: تظهر الآن لـ${total} طالبًا` : 'فتح المراجعة للطلاب'));
   const rows = sum.list.map(x => {
@@ -153,6 +154,7 @@ function rvHtml(st){
     ${st.review.error ? '<p class="tlx-note">تعذّر تحميل جولات الطلاب. تحقق من الاتصال وأعد فتح الشاشة.</p>' : ''}
     <div class="tlx-strip"><span>أكمل جولة<b>${sum.tried}</b></span><span>بدأ ولم يكمل<b>${n.started}</b></span><span>لم يبدأ<b>${n.none}</b></span></div>
     ${sum.topics.length ? `<div class="tlx-sec">أكثر ما يحتاج شرحًا</div><div class="tlx-box">${sum.topics.slice(0, 5).map(([t, c]) => `<div class="tlx-ans"><div class="tlx-ans-top"><span>${escapeHtml(t)}</span><span class="tlx-pill">${escapeHtml(arabicCountPhrase(c, CRM_STUDENT_COUNT_FORMS))}</span></div></div>`).join('')}</div><p class="sp-txt">عدد من أخطأ في الموضوع في آخر جولة له.</p>` : ''}
+    ${rlEntryHtml()}
     <div class="tlx-sec">الطلاب (${total})</div>
     <div class="tlx-box">${rows || '<div class="tlx-ans"><small>لا طلاب في الشعبة.</small></div>'}</div>`;
 }
