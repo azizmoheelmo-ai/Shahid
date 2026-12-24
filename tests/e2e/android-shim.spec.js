@@ -170,6 +170,7 @@ test('«نقل إلى مدرستي» في ورقة الحضور: بعد الحف
     function crmSectionById(){ return { id: 'x', name: '1', grade_level_id: 'g' }; }
     function crmSectionLabel(){ return 'ثاني ثانوي — الشعبة 1'; }
     function crmStudentsOfSection(){ return [{ id: 'a', full_name: 'أ وهمي' }, { id: 'b', full_name: 'ب وهمي' }]; }
+    function paintCrmSheetCounts(){}
     function renderCrmLessonSheet(){ document.getElementById('body').innerHTML = '<div><button id="crmSheetSaveBtn">حفظ</button></div>'; }
     </script>` }));
   await page.goto('https://trial.test/');
@@ -177,7 +178,11 @@ test('«نقل إلى مدرستي» في ورقة الحضور: بعد الحف
   const draw = () => page.evaluate(() => renderCrmLessonSheet());
   await draw(); await expect(page.locator('#madrasatiSendBtn')).toHaveCount(0);          /* لم يُحفظ في شاهد بعد */
   await page.evaluate(() => { crmSheet.lessonId = 'L1'; }); await draw();
-  await expect(page.locator('#madrasatiSendState')).toHaveText('لم يُنقل');
+  await expect(page.locator('#madrasatiSendState')).toHaveText('حُفظ في شاهد. الخطوة التالية: النقل');
+  await expect(page.locator('#madrasatiSendBtn')).toHaveClass(/btn-primary/); await expect(page.locator('#crmSheetSaveBtn')).toHaveClass(/btn-outline/);
+  await page.evaluate(() => { crmSheet.dirty = true; paintCrmSheetCounts(); });                    /* تعديل بعد الحفظ: الحفظ هو التالي */
+  await expect(page.locator('#crmSheetSaveBtn')).toHaveClass(/btn-primary/); await expect(page.locator('#madrasatiSendBtn')).toHaveClass(/btn-outline/);
+  await expect(page.locator('#madrasatiSendState')).toHaveText('احفظ التعديل أولًا، ثم انقله');
   await page.evaluate(() => { crmSheet.dirty = true; }); await page.click('#madrasatiSendBtn');
   const jobs = () => page.evaluate(() => window.__calls.filter(c => c.method === 'madrasatiOpen').map(c => c.args.job));
   expect(await jobs()).toEqual([]);
@@ -187,7 +192,11 @@ test('«نقل إلى مدرستي» في ورقة الحضور: بعد الحف
   expect(j).toMatchObject({ lessonId: 'L1', dateIso: '2026-12-22', period: 3, grade: 'ثاني ثانوي', section: '1',
     students: [{ id: 'a', name: 'أ وهمي', status: 'present' }, { id: 'b', name: 'ب وهمي', status: 'late' }] });
   await page.evaluate(sig => { window.__st = JSON.stringify({ phase: 'saved', sig, left: 1 }); }, j.sig); await draw();
-  await expect(page.locator('#madrasatiSendState')).toHaveText('تم الحفظ، وبقي 1 يحتاج انتباهك');
+  await expect(page.locator('#madrasatiSendState')).toHaveText('✓ تم الحفظ في مدرستي، وبقي 1 يحتاج انتباهك');
+  await page.evaluate(sig => { window.__st = JSON.stringify({ phase: 'same', sig, left: 0 }); }, j.sig); await draw();
+  await expect(page.locator('#madrasatiSendState')).toHaveText('✓ مطابق لمدرستي'); await expect(page.locator('#madrasatiSendBtn')).toHaveClass(/btn-outline/);
+  await page.evaluate(sig => { window.__st = JSON.stringify({ phase: 'unsaved', sig, left: 0 }); }, j.sig); await draw();
+  await expect(page.locator('#madrasatiSendState')).toContainText('ولم يتأكد حفظها'); await expect(page.locator('#madrasatiSendBtn')).toHaveClass(/btn-primary/);
   await page.evaluate(() => { crmSheet.states.b = 'absent'; }); await draw();
   await expect(page.locator('#madrasatiSendState')).toContainText('لم يُنقل');
 });

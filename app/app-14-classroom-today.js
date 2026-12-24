@@ -974,7 +974,9 @@ function renderCrmLessonSheet(students, draftRestored){
     <div class="crm-sheet-head">${header}</div>
     ${typeof crmSheetModeSwitchHtml === 'function' ? crmSheetModeSwitchHtml() : ''}
     ${notes.map(n => `<div class="crm-sheet-note">${n}</div>`).join('')}
-    <div id="crmSheetCounts" class="crm-sheet-counts"></div>
+    <div class="crm-sheet-top"><div id="crmSheetCounts" class="crm-sheet-counts"></div>
+      <button type="button" class="tlx-btn is-ghost" id="crmAllPresentBtn" onclick="markAllCrmPresent()">الكل حاضر</button></div>
+    <div id="crmSheetUndo" role="status"></div>
     ${crmSheetMarkSummaryHtml(s)}
     <p style="font-size:11px;color:var(--muted);margin:0 0 8px;">الكل حاضر افتراضيًا — اضغط على الطالب لتبديل حالته: غائب ← متأخر ← مستأذن ← حاضر. و⋯ لموقف رسمي أو ⭐ أو ملف الطالب.</p>
     <div class="crm-att-grid">
@@ -986,7 +988,6 @@ function renderCrmLessonSheet(students, draftRestored){
     </div>
     <div class="crm-sheet-bar">
       <button class="btn btn-primary" id="crmSheetSaveBtn" style="flex:1;" onclick="saveCrmLessonSheet()">${s.lessonId ? 'حفظ التعديل' : 'حفظ الرصد'}</button>
-      <button class="btn btn-outline" onclick="markAllCrmPresent()">الكل حاضر</button>
       <button class="btn btn-outline" onclick="closeCrmLessonSheet()">رجوع</button>
     </div>
     ${s.lessonId ? `<div style="margin-top:14px;text-align:center;"><a href="#" style="font-size:11.5px;color:#8A2C2C;" onclick="event.preventDefault();deleteCrmLesson()">حذف هذا الرصد (رُصد بالخطأ)</a></div>` : ''}`;
@@ -1024,10 +1025,13 @@ function paintCrmSheetCounts(){
   if(!el || !crmSheet) return;
   const c = attendanceCounts(crmSheet.states);
   el.textContent = `غائب ${c.absent} · متأخر ${c.late} · مستأذن ${c.permitted_exit}`;
+  const undo = document.getElementById('crmSheetUndo'), u = crmSheet.undoAll;
+  if(undo) undo.innerHTML = u ? `<div class="crm-undo"><span>صار الكل حاضرًا (كان غير الحاضرين ${u.count})</span><button type="button" onclick="undoAllCrmPresent()">تراجع</button></div>` : '';
 }
 
 function cycleCrmAttendance(studentId){
   if(!crmSheet || crmSheetSaving) return;
+  crmSheet.undoAll = null; /* عدّل بعدها: التراجع كان سيمحو تعديله */
   crmSheet.states[studentId] = nextAttendanceState(crmSheet.states[studentId] || 'present');
   crmSheet.dirty = true;
   writeLessonDraft(crmSheet.sectionId, crmSheet.dateIso, crmSheet.period, crmSheet.states);
@@ -1037,9 +1041,23 @@ function cycleCrmAttendance(studentId){
 
 function markAllCrmPresent(){
   if(!crmSheet || crmSheetSaving) return;
+  const count = Object.values(crmSheet.states).filter(x => x !== 'present').length;
+  if(!count) return; /* الكل حاضر أصلًا: لا تعديل */
+  crmSheet.undoAll = { states: { ...crmSheet.states }, dirty: crmSheet.dirty, count };
   Object.keys(crmSheet.states).forEach(id => { crmSheet.states[id] = 'present'; paintCrmAttendance(id); });
   crmSheet.dirty = true;
   writeLessonDraft(crmSheet.sectionId, crmSheet.dateIso, crmSheet.period, crmSheet.states);
+  paintCrmSheetCounts();
+}
+
+function undoAllCrmPresent(){
+  if(!crmSheet || crmSheetSaving || !crmSheet.undoAll) return;
+  const u = crmSheet.undoAll;
+  crmSheet.undoAll = null;
+  Object.keys(u.states).forEach(id => { crmSheet.states[id] = u.states[id]; paintCrmAttendance(id); });
+  crmSheet.dirty = u.dirty;
+  if(u.dirty) writeLessonDraft(crmSheet.sectionId, crmSheet.dateIso, crmSheet.period, crmSheet.states);
+  else clearLessonDraft(crmSheet.sectionId, crmSheet.dateIso, crmSheet.period);
   paintCrmSheetCounts();
 }
 
@@ -1387,6 +1405,7 @@ async function saveCrmLessonSheet(){
     if(error) throw error;
     clearLessonDraft(sheet.sectionId, sheet.dateIso, sheet.period);
     sheet.dirty = false;
+    sheet.undoAll = null;
     invalidateAttention();
     refreshAttention();
     showCrmAttendanceSummary(sheet);

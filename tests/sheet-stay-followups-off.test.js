@@ -123,3 +123,25 @@ test('ملف الطالب — المتابعات موقوفة (المفتاح fa
   assert.doesNotMatch(html, /crm-status-key">المتابعة/);
   assert.doesNotMatch(html, /اتفاق مع الطالب/);
 });
+
+test('«الكل حاضر» في ورقة الحضور: «تراجع» يُرجع الغياب كما كان، ويسقط مع أول تعديل بعده', () => {
+  const app = loadApp({ supabaseClient: client({}, []), currentUser: { id: 'u1' } });
+  const run = c => runInAppContext(app, c);
+  run(`window.__d = []; writeLessonDraft = (a, b, c, st) => window.__d.push(JSON.stringify(st)); clearLessonDraft = () => window.__d.push('clear');
+    paintCrmAttendance = () => {};
+    window.__u = { innerHTML: '' }; const _g = document.getElementById; document.getElementById = id => id === 'crmSheetUndo' ? window.__u : id === 'crmSheetCounts' ? {} : _g(id);
+    crmSheet = { sectionId: 'S', dateIso: '2026-12-24', period: 3, states: { a: 'absent', b: 'present', c: 'late' }, dirty: false };`);
+  run('markAllCrmPresent()');
+  assert.equal(get(app, 'JSON.stringify(crmSheet.states)'), '{"a":"present","b":"present","c":"present"}');
+  assert.match(get(app, 'window.__u.innerHTML'), /كان غير الحاضرين 2.*undoAllCrmPresent/);
+  run('markAllCrmPresent()');                        /* ضغطة ثانية لا تمحو ما يُتراجع إليه */
+  run('undoAllCrmPresent()');
+  assert.equal(get(app, 'JSON.stringify(crmSheet.states)'), '{"a":"absent","b":"present","c":"late"}');
+  assert.equal(get(app, 'crmSheet.dirty'), false);
+  assert.equal(get(app, 'window.__d.at(-1)'), 'clear', 'لا مسودة لورقة عادت كما حُفظت');
+  assert.equal(get(app, 'window.__u.innerHTML'), '');
+  run("markAllCrmPresent(); cycleCrmAttendance('b'); undoAllCrmPresent();");
+  assert.equal(get(app, 'JSON.stringify(crmSheet.states)'), '{"a":"present","b":"absent","c":"present"}');
+  run("markAllCrmPresent(); crmSheetSaving = true; undoAllCrmPresent();");
+  assert.equal(get(app, 'crmSheet.states.b'), 'present', 'لا تراجع أثناء الحفظ');
+});

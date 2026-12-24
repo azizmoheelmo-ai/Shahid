@@ -379,24 +379,39 @@
   function mdrSheetButton(){
     var draw0 = window.renderCrmLessonSheet;
     if(typeof draw0 !== 'function') return;
+    var last = {id: '', o: null};   // آخر حالة نقل قُرئت: تُعرض فورًا مع كل تعديل بلا سؤال التطبيق
+    /* الخطوة التالية هي الزر الكحلي: «حفظ» ما دام في الورقة تعديل، ثم «نقل» حتى يُنقل */
+    var show = function(){
+      var s = mdrSheet(), save = $('crmSheetSaveBtn'), b = $('madrasatiSendBtn'), t = $('madrasatiSendState');
+      if(!s || !save || !b || !t) return;
+      var o = last.id === s.lessonId ? last.o : null, ok = !!o && o.sig === mdrHash(mdrSig(s)), done = ok && /^(saved|same)$/.test(o.phase);
+      var next = !s.dirty && !done;
+      save.className = 'btn ' + (next ? 'btn-outline' : 'btn-primary'); b.className = 'btn ' + (next ? 'btn-primary' : 'btn-outline');
+      t.className = done ? 'tlx-pill is-ok' : ''; t.style.cssText = 'margin-top:8px;' + (done ? 'display:inline-block;' : 'font-size:12px;color:var(--muted);');
+      t.textContent = s.dirty ? 'احفظ التعديل أولًا، ثم انقله' : !o ? 'حُفظ في شاهد. الخطوة التالية: النقل' : !ok ? 'لم يُنقل (تغيّر الحضور بعد آخر نقل)'
+        : (o.phase === 'same' ? '✓ مطابق لمدرستي' : o.phase === 'saved' ? (o.approval ? '✓ أُرسل للموافقة' : '✓ تم الحفظ في مدرستي')
+          : o.phase === 'unsaved' ? 'الحالات صحيحة في مدرستي، ولم يتأكد ' + (o.approval ? 'إرسالها' : 'حفظها') : (o.approval ? 'عُبّئ ولم يُرسل' : 'عُبّئ ولم يُحفظ')) + (o.left ? '، وبقي ' + o.left + ' يحتاج انتباهك' : '');
+    };
     var paint = function(){
       var s = mdrSheet(), save = $('crmSheetSaveBtn'), old = $('madrasatiSendBox');
       if(old) old.remove();
       if(!s || !save || !s.lessonId || !s.period) return;
       var wrap = document.createElement('div'); wrap.id = 'madrasatiSendBox'; wrap.style.cssText = 'margin-top:10px;text-align:center;';
-      var b = document.createElement('button'); b.type = 'button'; b.className = 'btn btn-outline'; b.id = 'madrasatiSendBtn'; b.style.width = '100%';
-      b.textContent = '🏫 نقل إلى مدرستي';
-      var t = document.createElement('div'); t.id = 'madrasatiSendState'; t.style.cssText = 'font-size:12px;color:var(--muted);margin-top:4px;'; t.textContent = 'لم يُنقل';
+      var b = document.createElement('button'); b.type = 'button'; b.id = 'madrasatiSendBtn'; b.style.cssText = 'width:100%;justify-content:center;min-height:46px;border-radius:var(--ui-r-btn);';
+      b.textContent = 'نقل إلى مدرستي';
+      var t = document.createElement('div'); t.id = 'madrasatiSendState';
       b.addEventListener('click', function(){ mdrSend(b); });
       wrap.appendChild(b); wrap.appendChild(t); save.parentElement.insertAdjacentElement('afterend', wrap);
+      show();
       N.madrasatiState({lessonId: s.lessonId}).then(function(r){
         var o = null; try{ o = JSON.parse(r.state); }catch(e){}
-        if(!o || mdrSheet() !== s) return;
-        t.textContent = o.sig !== mdrHash(mdrSig(s)) ? 'لم يُنقل (تغيّر الحضور بعد آخر نقل)'
-          : (o.phase === 'saved' ? (o.approval ? 'أُرسل للموافقة' : 'تم الحفظ') : (o.approval ? 'عُبّئ ولم يُرسل' : 'عُبّئ ولم يُحفظ')) + (o.left ? '، وبقي ' + o.left + ' يحتاج انتباهك' : '');
+        if(mdrSheet() !== s) return;
+        last = {id: s.lessonId, o: o}; show();
       }).catch(function(){});
     };
     window.renderCrmLessonSheet = function(){ var r = draw0.apply(this, arguments); try{ paint(); }catch(e){} return r; };
+    var counts0 = window.paintCrmSheetCounts;   // تُستدعى مع كل تغيير حالة
+    if(typeof counts0 === 'function') window.paintCrmSheetCounts = function(){ var r = counts0.apply(this, arguments); try{ show(); }catch(e){} return r; };
     document.addEventListener('visibilitychange', function(){ if(document.hidden) return; if($('madrasatiSendBox')) try{ paint(); }catch(e){} mdrNames(); });
   }
   // اسم مدرستي هو المعتمد: بعد الربط والعودة إلى شاهد، يأخذ شاهد الأسماء الكاملة بتأكيد واحد. الاسم فقط، والسجلات مربوطة بالمعرّف.
