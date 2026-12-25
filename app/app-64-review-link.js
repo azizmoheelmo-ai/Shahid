@@ -152,7 +152,7 @@ function rlEntryHtml(){
 function rlFormHtml(rl){
   const dis = rl.busy ? 'disabled' : '', sure = rl.sure === 'save';
   return `<div class="tlx-box"><div class="tlx-ans">
-    <label class="tlx-lbl" for="rlNames">الفصول، وبينها فاصلة</label><input id="rlNames" class="tlx-inp" type="text" maxlength="500" placeholder="ثالث 1، ثالث 2" value="${escapeHtml(rl.names)}" oninput="rlSet('names', this.value)" ${dis}>
+    <label class="tlx-lbl" for="rlNames">الفصول، وبينها فاصلة</label><input id="rlNames" class="tlx-inp" type="text" maxlength="500" placeholder="فصل 1، فصل 2" value="${escapeHtml(rl.names)}" oninput="rlSet('names', this.value)" ${dis}>
     <label class="tlx-lbl" for="rlDay">يُغلق الرابط وحده في نهاية يوم</label><input id="rlDay" class="tlx-inp" type="date" value="${escapeHtml(rl.day)}" min="${rlDayAfter(0)}" max="${rlDayAfter(RL_MAX_DAYS)}" onchange="rlSet('day', this.value)" ${dis}>
     <div class="tlx-btns"><button type="button" id="rlSaveBtn" class="tlx-btn is-navy${sure ? ' is-confirm' : ''}" ${dis} onclick="rlSave()">${rl.busy ? 'جارٍ الحفظ...' : (sure ? (rl.link ? 'تأكيد الحفظ' : 'تأكيد: يعمل الرابط فورًا') : (rl.link ? 'حفظ' : 'إنشاء الرابط'))}</button>
     ${rl.link ? `<button type="button" class="tlx-btn is-ghost" ${dis} onclick="rlEdit(false)">إلغاء</button>` : ''}</div></div></div>`;

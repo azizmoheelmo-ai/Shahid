@@ -10,7 +10,8 @@
      الحد على بدء الجولات وحده: واسع للعنوان هنا (أفضل جهد، لكل نسخة من الدالة)، والأساس في القاعدة (15 للجهاز و1000 للرابط في اليوم).
    ============================================================ */
 const nodeCrypto = require('crypto');
-const { createFailureLimiter, clientIp, escapeHtml, GONE_TITLE, GONE_MSG } = require('./s.js');
+const { createFailureLimiter, clientIp, escapeHtml, GONE_TITLE } = require('./s.js');
+const GONE_MSG = 'هذا الرابط غير صحيح أو أُلغي. اطلب الرابط من معلمك مرة أخرى.';
 const RV = require('./_review.js');
 const M = require('./m.js');
 

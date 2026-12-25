@@ -37,6 +37,17 @@ test('السحب: 40 سؤالًا (10/12/8/10)، موضوع واحد لكل سؤ
   }
 });
 
+test('السحب: عدد التعبيرات من البنك (matchN)، وبدونه أو بقيمة فاسدة يبقى 10', () => {
+  const b = Object.assign({}, BANK, { matchN: 9, grammar: BANK.grammar.concat({ id: 'g12-0', topic: 'موضوع 12', t: 'q12 ……', o: ['a', 'OK'], c: 1, w: 'w' }) });
+  for(let i = 0; i < 50; i++){
+    const r = R.buildRound(b, []);
+    assert.deepEqual(r.questions.map(s => s.q.length), [10, 13, 8, 9]);
+    assert.equal(new Set(r.questions[3].o).size, 10, 'معنى زائد واحد');
+    assert.equal(R.scoreRound(r.questions, perfect(r)).score, 40);
+  }
+  [0, 99, '9', null, 2.5].forEach(n => assert.equal(R.buildRound(Object.assign({}, BANK, { matchN: n }), []).questions[3].q.length, 10, String(n)));
+});
+
 test('السحب: لا تتكرر قطعة قبل أن تُستهلك كلها، وبنك ناقص يُرفض', () => {
   let seen = [];
   const tf = seq(3, () => { const r = R.buildRound(BANK, seen); seen = seen.concat(r.ids); return r.ids.find(x => x[0] === 't'); });
@@ -274,6 +285,21 @@ test('شاشة المعلم: تصفية المعلم في كل استعلام، 
   await runInAppContext(app, `Promise.all([rvToggle('${RV_ID}'), rvToggle('${RV_ID}')])`);
   assert.equal(log.length, 1);
   assert.deepEqual(plain([log[0].val, log[0].f]), [{ is_open: true }, [['teacher_id', 'u1'], ['id', RV_ID]]]);
+});
+
+test('شاشة المعلم: مراجعة لأكثر من شعبة تُعرض أعدادها للشعبة المختارة وحدها، والفتح يقول إنه للكل', () => {
+  const app = loadApp();
+  runInAppContext(app, `crmGradeLevels = [{ id: 'g', name: 'ثاني' }]; crmSections = [{ id: 'a', name: '1 <i>', grade_level_id: 'g' }, { id: 'b', name: '6', grade_level_id: 'g' }];
+    crmStudents = [{ id: 's1', full_name: 'أحمد', section_id: 'a' }, { id: 's2', full_name: 'بدر', section_id: 'b' }, { id: 's3', full_name: 'سعد', section_id: 'c' }];
+    spState = { sectionId: 'a', tab: 'review', rvId: 'r', review: { reviews: [{ id: 'r', title: 'م', section_ids: ['a', 'b'], is_open: false }], rounds: [] } };`);
+  let h = runInAppContext(app, 'rvHtml(spState)');
+  assert.match(h, /أحمد[\s\S]*/);
+  assert.doesNotMatch(h, /بدر|سعد/);
+  assert.match(h, /للشعب الـ2 معًا/);
+  assert.match(runInAppContext(app, 'spState.rvSure = true; rvHtml(spState)'), /تظهر الآن لـ2 طالبًا/);
+  h = runInAppContext(app, 'spState.sectionId = null; rvHtml(spState)');
+  assert.match(h, /أحمد<\/b><small>[^<]*1 &lt;i&gt;[\s\S]*بدر|بدر[\s\S]*أحمد<\/b><small>[^<]*1 &lt;i&gt;/);
+  assert.doesNotMatch(h, /سعد/);
 });
 
 test('التقرير التحليلي: الجولات المكتملة خارج الدرجات، مهرّبة، ولفصل المراجعة وحده؛ ولا تدخل الصفحة المنشورة', async () => {
