@@ -69,8 +69,9 @@ async function rvLoad(uid){
   } catch(e){ return { reviews: [], rounds: [], error: e }; }
 }
 
-function rvStudentsOf(review){
-  const ids = new Set(review.section_ids || []);
+/* طلاب المراجعة: في الشعبة المختارة وحدها إن أُعطيت (المراجعة قد تكون لأكثر من شعبة)، أو كلهم */
+function rvStudentsOf(review, sectionId){
+  const ids = new Set((review.section_ids || []).filter(x => !sectionId || x === sectionId));
   return (typeof crmStudents !== 'undefined' ? crmStudents : []).filter(s => ids.has(s.section_id));
 }
 function rvRoundsOf(st, review){ return st.review.rounds.filter(r => r.review_id === review.id); }
@@ -84,7 +85,7 @@ function rvEntryHtml(st){
   const list = rvVisible(st);
   if(!list.length) return '';
   return `<div class="tlx-box rv-entry">${list.map(r => {
-    const sum = rvSummary(rvStudentsOf(r), rvRoundsOf(st, r));
+    const sum = rvSummary(rvStudentsOf(r, st.sectionId), rvRoundsOf(st, r));
     const sub = sum.tried ? `أكمل جولة ${sum.tried} من ${sum.list.length} · جاهز ${sum.n.ready}` : (r.is_open ? 'لم يكمل أحد جولة بعد' : 'لا يراها الطلاب حتى تفتحها');
     return `<button type="button" class="tlx-row" onclick="rvOpen('${phId(r.id)}')"><span class="tlx-row-main"><b>${escapeHtml(r.title)}</b><small>${escapeHtml(sub)}</small></span><span class="tlx-pill ${r.is_open ? 'is-ok' : ''}">${r.is_open ? 'مفتوحة' : 'مغلقة'}</span><span class="tlx-chev" aria-hidden="true">‹</span></button>`;
   }).join('')}</div>`;
@@ -135,12 +136,14 @@ function rvHtml(st){
   const back = `<button type="button" class="tlx-crumb" onclick="phSetTab('students')">› الطلاب</button>`;
   if(!r) return back + (st.review && st.review.error ? '<p class="tlx-note">تعذّر تحميل المراجعة. تحقق من الاتصال وأعد فتح الشاشة.</p>' : '<div class="tlx-box tlx-empty"><b>لا مراجعة لهذه الشعبة</b></div>');
   if(st.rl && st.rl.reviewId === r.id) return rlHtml(st, r); /* الرابط المفتوح (app-64) */
-  const sum = rvSummary(rvStudentsOf(r), rvRoundsOf(st, r)), n = sum.n, total = sum.list.length;
-  const btn = st.rvBusy ? 'جارٍ الحفظ...' : (r.is_open ? (st.rvSure ? 'تأكيد: إغلاقها عن الطلاب' : 'إغلاق المراجعة') : (st.rvSure ? `تأكيد: تظهر الآن لـ${total} طالبًا` : 'فتح المراجعة للطلاب'));
+  const sum = rvSummary(rvStudentsOf(r, st.sectionId), rvRoundsOf(st, r)), n = sum.n, total = sum.list.length;
+  /* الفتح والإغلاق لكل شعب المراجعة، ولو كانت المعروضة واحدة */
+  const secs = (r.section_ids || []).length, everyone = rvStudentsOf(r).length, sameFor = secs > 1 ? ` الفتح والإغلاق للشعب الـ${secs} معًا.` : '';
+  const btn = st.rvBusy ? 'جارٍ الحفظ...' : (r.is_open ? (st.rvSure ? 'تأكيد: إغلاقها عن الطلاب' : 'إغلاق المراجعة') : (st.rvSure ? `تأكيد: تظهر الآن لـ${everyone} طالبًا` : 'فتح المراجعة للطلاب'));
   const rows = sum.list.map(x => {
     const weak = rvTopics(x.last).slice(0, 3).map(t => t[0]);
-    const sub = [x.done.length ? `${x.done.length === 1 ? 'جولة واحدة' : (x.done.length === 2 ? 'جولتان' : x.done.length + ' جولات')} · آخرها ${Number(x.last.score) || 0} من ${Number(x.last.total) || 0}` : '',
-      x.open ? `في جولة الآن: أنهى ${Number(x.open.step) || 0} من 4 أقسام` : '', weak.length ? 'ضعفه: ' + weak.map(rvBdi).join('، ') : ''].filter(Boolean).join(' · '); /* آمن: أرقام ونص ثابت وrvBdi */
+    const sub = [secs > 1 && !st.sectionId ? escapeHtml(crmSectionLabel(x.s.section_id)) : '', x.done.length ? `${x.done.length === 1 ? 'جولة واحدة' : (x.done.length === 2 ? 'جولتان' : x.done.length + ' جولات')} · آخرها ${Number(x.last.score) || 0} من ${Number(x.last.total) || 0}` : '',
+      x.open ? `في جولة الآن: أنهى ${Number(x.open.step) || 0} من 4 أقسام` : '', weak.length ? 'ضعفه: ' + weak.map(rvBdi).join('، ') : ''].filter(Boolean).join(' · '); /* آمن: أرقام ونص ثابت واسم شعبة مهرّب وrvBdi */
     const on = st.rvRow === x.s.id, can = x.done.length > 0;
     return `<button type="button" class="tlx-row" ${can ? `aria-expanded="${on}" onclick="rvRow('${phId(x.s.id)}')"` : 'disabled'}><span class="tlx-row-main"><b>${escapeHtml(x.s.full_name)}</b>${sub ? `<small>${sub}</small>` : ''}</span><span class="tlx-pill ${RV_LEVELS[x.key][1]}">${RV_LEVELS[x.key][0]}</span></button>${on ? x.done.slice(0, 10).map(rvRoundHtml).join('') : ''}`;
   }).join('');
@@ -149,7 +152,7 @@ function rvHtml(st){
       <div class="tlx-status-top"><div class="tlx-ring" role="img" aria-label="جاهز ${n.ready} من ${total}"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="52"/>${n.ready ? `<circle class="is-fill${n.ready === total ? ' is-ok' : ''}" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="${Math.round(n.ready / total * 1000) / 10} 100"/>` : ''}</svg><span><b>${n.ready}</b><small>من ${total}</small></span></div>
         <div><b class="tlx-status-t">${escapeHtml(r.title)}</b><small>${r.is_open ? 'مفتوحة لطلابك الآن' : 'مغلقة: لا يراها الطلاب'}</small><small>الجاهز: 36 من 40 فأكثر وحلّها بنفسه</small></div></div>
       <button type="button" id="rvToggleBtn" class="tlx-btn ${r.is_open ? 'is-ghost' : 'is-navy is-main'}${st.rvSure ? ' is-confirm' : ''}" ${st.rvBusy ? 'disabled' : ''} onclick="rvToggle('${phId(r.id)}')">${btn}</button>
-      <p class="tlx-status-h">خارج الدرجات، وتظهر نتائجها في تقرير الطالب التحليلي.</p>
+      <p class="tlx-status-h">خارج الدرجات، وتظهر نتائجها في تقرير الطالب التحليلي.${sameFor}</p>
     </section>
     ${st.review.error ? '<p class="tlx-note">تعذّر تحميل جولات الطلاب. تحقق من الاتصال وأعد فتح الشاشة.</p>' : ''}
     <div class="tlx-strip"><span>أكمل جولة<b>${sum.tried}</b></span><span>بدأ ولم يكمل<b>${n.started}</b></span><span>لم يبدأ<b>${n.none}</b></span></div>

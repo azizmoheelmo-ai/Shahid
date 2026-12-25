@@ -14,7 +14,9 @@ const KINDS = ['tf', 'grammar', 'cloze', 'match'];
 const NAMES = { tf: 'فهم القطعة', grammar: 'القواعد', cloze: 'إكمال القطعة', match: 'التعبيرات (Real Talk)' };
 const HEADS = { tf: 'اقرأ القطعة ثم اختر صح (True) أو خطأ (False)', grammar: 'اختر الإجابة الصحيحة',
   cloze: 'اقرأ القطعة واختر الكلمة المناسبة لكل فراغ', match: 'اختر المعنى المناسب لكل تعبير (يوجد معنى زائد)' };
+/* عدد التعبيرات في الجولة: من البنك (matchN) إن حدده، وإلا 10؛ والمعاني تزيد واحدًا */
 const MATCH_N = 10;
+const matchN = b => Number.isInteger(b.matchN) && b.matchN >= 1 && b.matchN <= 20 ? b.matchN : MATCH_N;
 /* حدود الجاهزية من 100 — مرآتها RV_READY/RV_NEAR في app-63 (اختبار يقارن) */
 const READY = 90, NEAR = 75;
 
@@ -47,15 +49,15 @@ function buildRound(bank, seenIds, rnd){
   const topics = [...new Set(b.grammar.map(x => x.topic))];
   const gr = shuffle(topics.map(t => fresh(b.grammar.filter(x => x.topic === t), seen, rnd)[0]), rnd);
   /* التعبيرات: لا يجتمع في جولة اثنان من مجموعة متقاربة (g)، ولا المعنى الزائد — وإلا صحّ لتعبير جوابان */
-  const picked = [], groups = new Set(), means = new Set();
+  const n = matchN(b), picked = [], groups = new Set(), means = new Set();
   for(const x of fresh(b.match, seen, rnd)){
-    if(picked.length > MATCH_N) break;
+    if(picked.length > n) break;
     if((x.g && groups.has(x.g)) || means.has(x.m)) continue;
     if(x.g) groups.add(x.g);
     means.add(x.m); picked.push(x);
   }
-  if(picked.length !== MATCH_N + 1) return null;
-  const left = picked.slice(0, MATCH_N), right = shuffle(picked.map(x => x.m), rnd);
+  if(picked.length !== n + 1) return null;
+  const left = picked.slice(0, n), right = shuffle(picked.map(x => x.m), rnd);
   return {
     ids: [tf.id, cl.id, ...gr.map(x => x.id), ...left.map(x => x.id)],
     questions: [
